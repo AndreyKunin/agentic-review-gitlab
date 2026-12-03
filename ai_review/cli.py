@@ -33,13 +33,13 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, BinaryIO, TextIO
+from typing import Any, BinaryIO, Protocol, TextIO
 
 import httpx
 import uvicorn
 import yaml
 
-from ai_review import __version__, admin_client, ci_client, ci_job, sandbox
+from ai_review import __version__, admin_client, ci_client, ci_job, logs, sandbox
 from ai_review.adapters.clock import SystemClock
 from ai_review.adapters.config.candidate import ConfigCandidateChecker
 from ai_review.adapters.config.env import (
@@ -84,6 +84,7 @@ from ai_review.application.question_handler import (
 )
 from ai_review.application.reconfigure import Reconfiguration, plan_start, start_failed, start_succeeded
 from ai_review.application.retention import RetentionPolicy, run_daily
+from ai_review.application.review_orchestrator import CURRENT_STEP
 from ai_review.application.review_process import ChildPorts, JobSpec, encode, run_job
 from ai_review.application.service import ReviewService
 from ai_review.application.supervisor import (
@@ -325,6 +326,14 @@ def main(
     err = err or sys.stderr
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command in (
+        "run",
+        "submit",
+        "admin",
+        "secrets",
+    ):  # people read these lines in a job log or terminal
+        logs.configure(collect_environment(environ), stream=err, json_lines=False, default_level="WARNING")
+        logs.protect_environment(collect_environment(environ))
     if args.command == "run":
         return _run(args, collect_environment(environ), out, err, http)
     if args.command == "review-process":
@@ -369,11 +378,46 @@ def main(
 # ── ai-review review-process (Tier 2, internal) ──────────────────────────────
 
 
+class _Lines(Protocol):
+    def readline(self) -> bytes: ...
+
+
+class _FdLines:
+    """Lines from a file descriptor, read with ``os.read`` — not through Python's buffered reader, whose lock
+    a thread blocked in ``readline`` would hold while the interpreter shuts down, which aborts the process
+    ("Fatal Python error: _enter_buffered_busy"; found by plan step 18)."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+        self._buffer = bytearray()
+
+    def readline(self) -> bytes:
+        while b"\n" not in self._buffer:
+            chunk = os.read(self._fd, 65_536)
+            if not chunk:
+                break
+            self._buffer += chunk
+        end = self._buffer.find(b"\n")
+        end = len(self._buffer) if end < 0 else end + 1
+        line = bytes(self._buffer[:end])
+        del self._buffer[:end]
+        return line
+
+
+def _line_reader(stdin: BinaryIO) -> _Lines:
+    """The process's standard input as lines: from its file descriptor when it has one (a pipe), so the
+    spec and the control messages after it come from one reader and nothing read ahead is lost."""
+    try:
+        return _FdLines(stdin.fileno())
+    except OSError, ValueError, AttributeError:  # an in-memory stream (tests)
+        return stdin
+
+
 class _StdioChannel:
     """The review process's pipes: messages out on standard output, control messages in on standard input.
     Standard input is read by a daemon thread, so a blocked read never keeps the process from exiting."""
 
-    def __init__(self, stdin: BinaryIO, stdout: BinaryIO) -> None:
+    def __init__(self, stdin: _Lines, stdout: BinaryIO) -> None:
         self._stdout = stdout
         self._lines: asyncio.Queue[bytes] = asyncio.Queue()
         loop = asyncio.get_running_loop()
@@ -398,14 +442,24 @@ class _StdioChannel:
         return None
 
 
+def _stdio_channel(stdin: _Lines, stdout: BinaryIO) -> _StdioChannel:
+    return _StdioChannel(stdin, stdout)
+
+
+def _current_step() -> str | None:
+    """The review step the current task is in, as the engine records it — for its log lines."""
+    current = CURRENT_STEP.get()
+    return current[0].value if current is not None else None
+
+
 def review_process_main(
     environ: Mapping[str, str], stdin: BinaryIO | None = None, stdout: BinaryIO | None = None
 ) -> int:
     """One review process: the job spec is the first line of standard input (design §4.7)."""
-    stdin = stdin or sys.stdin.buffer
+    lines = _line_reader(stdin or sys.stdin.buffer)
     stdout = stdout or sys.stdout.buffer
     sys.stdout = sys.stderr  # nothing but protocol messages may reach standard output
-    first = stdin.readline()
+    first = lines.readline()
     if not first:
         print("review-process: no job spec on standard input", file=sys.stderr)
         return EXIT_ENVIRONMENT
@@ -416,6 +470,9 @@ def review_process_main(
         return EXIT_ENVIRONMENT
     # its secrets come with the spec, never from the environment (design §8.8)
     secrets = {name: SecretValue(value.get_secret_value()) for name, value in spec.secrets.items()}
+    logs.configure(environ, step=_current_step)
+    logs.protect_environment(environ)
+    logs.protect(value.reveal() for value in secrets.values())
     try:
         env = load_environment(with_secrets(environ, secrets), Role.RUN)
     except EnvironmentInvalid as error:
@@ -455,7 +512,8 @@ def review_process_main(
                 tool_factory=read_only_tools,
                 submission_factory=SubmitTool,
             )
-            await run_job(spec, ports, _StdioChannel(stdin, stdout))
+            with logs.bound(review_id=spec.review_id, project=spec.project_id, mr=spec.mr_iid):
+                await run_job(spec, ports, _stdio_channel(lines, stdout))
 
     asyncio.run(go())
     return EXIT_OK
@@ -465,10 +523,10 @@ def question_process_main(
     environ: Mapping[str, str], stdin: BinaryIO | None = None, stdout: BinaryIO | None = None
 ) -> int:
     """One question process: the question spec is the first line of standard input (plan step 15)."""
-    stdin = stdin or sys.stdin.buffer
+    lines = _line_reader(stdin or sys.stdin.buffer)
     stdout = stdout or sys.stdout.buffer
     sys.stdout = sys.stderr  # nothing but protocol messages may reach standard output
-    first = stdin.readline()
+    first = lines.readline()
     if not first:
         print("question-process: no question spec on standard input", file=sys.stderr)
         return EXIT_ENVIRONMENT
@@ -479,6 +537,9 @@ def question_process_main(
         return EXIT_ENVIRONMENT
     # its secrets come with the spec, never from the environment (design §8.8)
     secrets = {name: SecretValue(value.get_secret_value()) for name, value in spec.secrets.items()}
+    logs.configure(environ)
+    logs.protect_environment(environ)
+    logs.protect(value.reveal() for value in secrets.values())
     try:
         env = load_environment(with_secrets(environ, secrets), Role.RUN)
     except EnvironmentInvalid as error:
@@ -517,7 +578,8 @@ def question_process_main(
                 tool_factory=read_only_tools,
                 submission_factory=SubmitTool,
             )
-            await run_question(spec, ports, _StdioChannel(stdin, stdout))
+            with logs.bound(step="question", project=spec.project_id, mr=spec.mr_iid):
+                await run_question(spec, ports, _stdio_channel(lines, stdout))
 
     asyncio.run(go())
     return EXIT_OK
@@ -622,11 +684,8 @@ def serve_main(environ: Mapping[str, str]) -> int:
         print(message, file=sys.stderr)
     if not verdict.allowed:
         return EXIT_ENVIRONMENT
-    logging.basicConfig(
-        level=environ.get("LOG_LEVEL") or "INFO",
-        stream=sys.stderr,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    logs.configure(environ)
+    logs.protect_environment(environ)
     code = asyncio.run(_serve(environ))
     if code == RESTART:
         logging.getLogger("ai_review.serve").info("restarting with the new configuration")
@@ -669,6 +728,7 @@ async def _run_service(
     prepared: _Prepared,
 ) -> int:
     defaults, service_secrets, env = prepared.defaults, prepared.secrets, prepared.env
+    logs.protect(value.reveal() for value in service_secrets.values())  # from its provider (design §8.8)
     clock = SystemClock()
     url, token = env.text("GITLAB_URL"), env.secret("GITLAB_API_TOKEN")
     secret = env.secret("GITLAB_WEBHOOK_SECRET")
@@ -776,6 +836,7 @@ async def _run_service(
                 host="0.0.0.0",
                 port=int(env.text("PORT") or 8080),
                 log_level=(env.text("LOG_LEVEL") or "INFO").lower(),
+                log_config=None,  # its lines go through our handler: JSON and redacted (design §3.7)
                 lifespan="off",
             )
         )

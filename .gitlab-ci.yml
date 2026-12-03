@@ -1,4 +1,5 @@
-# The repository's own pipeline (plan step 0): lint and unit tests.
+# The repository's own pipeline (plan step 0): lint and unit tests; the product image built and scanned
+# (plan step 18).
 
 default:
   image: python:3.15-slim
@@ -16,7 +17,7 @@ variables:
   UV_PYTHON_DOWNLOADS: "never"   # use the image's Python 3.15
   UV_LINK_MODE: copy
 
-stages: [test]
+stages: [test, image, scan]
 
 # GitLab Secret Detection on every push: the second line after the secret scan in test-unit (test plan §7).
 include:
@@ -35,3 +36,47 @@ test-unit:
 secret_detection:
   before_script: []   # the analyser's own image: not the Python set-up of `default`
   cache: []
+
+# The product image (design §8.1 "Scanned in CI"). BuildKit without a Docker daemon: a daemon started in a job
+# on a host-network runner manages the host's own interfaces (it removed docker0 when tried, 2026-12-03), while
+# BuildKit with --oci-worker-net=host creates no interface — its build steps use the job's network. Needs a
+# privileged runner, and only this job gets one: the runner tagged `image-build` takes no untagged job, so
+# lint, tests and every Tier 1 `ai-review` job stay on unprivileged runners (user's decision, 2026-12-03).
+image-build:
+  stage: image
+  tags: [image-build]
+  image:
+    name: moby/buildkit:v0.35.1
+    entrypoint: [""]
+  before_script: []
+  cache: []
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-net=host
+  script:
+    - >-
+      buildctl-daemonless.sh build --frontend dockerfile.v0 --local context=. --local dockerfile=.
+      --opt target=runtime --output type=docker,name=ai-review:$CI_COMMIT_SHORT_SHA,dest=image.tar
+  artifacts:
+    paths: [image.tar]
+    expire_in: 1 day
+
+# Fails on any HIGH or CRITICAL vulnerability that has a fix; the full report is kept either way.
+image-scan:
+  stage: scan
+  needs: [image-build]
+  image:
+    name: aquasec/trivy:0.77.0
+    entrypoint: [""]
+  before_script: []
+  cache: []
+  variables:
+    GIT_STRATEGY: none   # it scans the image, not the sources
+  script:
+    - |
+      trivy image --quiet --cache-dir .trivy --input image.tar --severity HIGH,CRITICAL --ignore-unfixed \
+        --exit-code 1 --format json --output trivy-report.json \
+      || { trivy convert --format table trivy-report.json; exit 1; }
+  artifacts:
+    when: always
+    paths: [trivy-report.json]
+    expire_in: 30 days

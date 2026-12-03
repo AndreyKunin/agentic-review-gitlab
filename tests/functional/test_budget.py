@@ -110,6 +110,11 @@ def test_f_bud_04_five_reviews_at_once_with_room_for_three(env: Harness) -> None
     env.start_service(defaults=defaults)
     try:
         env.scenario({"rules": SCENARIO["rules"] * 5})
+        # the reviews that start hold their reservations while the others ask: a review that had already
+        # ended would have released its reservation, and a 4th start would then be right, not an overrun
+        env.llm_faults(
+            {"kind": "slow", "delay_s": 8, "match": {"system_contains": "Review step: review"}, "times": 100}
+        )
         mrs = [env.mr() for _ in range(5)]
         with concurrent.futures.ThreadPoolExecutor(5) as pool:
             jobs = list(pool.map(lambda mr: env.submit(mr), mrs))

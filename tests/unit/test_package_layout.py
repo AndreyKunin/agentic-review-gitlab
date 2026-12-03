@@ -25,6 +25,7 @@ DESIGN_MODULES = [
     "ai_review.ci_client",
     "ai_review.admin_client",
     "ai_review.sandbox",
+    "ai_review.logs",
     "ai_review.application",
     "ai_review.application.review_orchestrator",
     "ai_review.application.agent_loop",
