@@ -24,6 +24,7 @@ lint:
 	$(UV) run --locked ruff check .
 	$(UV) run --locked ruff format --check .
 	$(UV) run --locked mypy
+	$(UV) run --locked mypy --platform linux
 
 format:
 	$(UV) run --locked ruff format .

@@ -645,9 +645,8 @@ def test_resident_memory_is_read_from_proc() -> None:
     assert proc_memory(2**22 + 12345) is None  # no such process
 
 
+@pytest.mark.skipif(sys.platform.startswith("linux"), reason="/proc exists here")
 def test_resident_memory_is_unknown_without_proc() -> None:
-    if sys.platform.startswith("linux"):
-        pytest.skip("/proc exists here")
     assert proc_memory(os.getpid()) is None
 
 
