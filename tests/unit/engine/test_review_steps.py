@@ -1,0 +1,388 @@
+"""Step 5 and the pipeline (plan R6): verify and recheck in one call or in groups, resume, digests,
+tracked findings."""
+
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+from ai_review.adapters.tools import read_only_tools
+from ai_review.adapters.tools.submit_tools import SubmitTool
+from ai_review.application.budget_guard import ReviewLimitReached
+from ai_review.application.review_orchestrator import NOTHING_NEW, MemoryStepCache, digest, run_whole_review
+from ai_review.application.steps.model import (
+    ComponentData,
+    FindingData,
+    OpenFinding,
+    PreparedReview,
+    ScopeResult,
+)
+from ai_review.application.steps.prepare import prepare
+from ai_review.application.steps.verify import Item, groups, merge_duplicates, verify
+from ai_review.domain.findings import Finding, FindingState, Severity, Side
+from ai_review.domain.fingerprints import FindingId
+from ai_review.domain.review_state import GateState, ReviewState, TrackedFinding
+from ai_review.domain.scope import ToolScope
+from ai_review.ports.llm import TextPart
+from tests.support import git_commits
+from tests.support.fakes import FakeClock
+from tests.support.scripted import ScriptedAdapter, result, submitting
+from tests.unit.engine.conftest import MakeContext, sample_config, workspace
+
+SQL_LINE = '    return conn.execute("SELECT * FROM users WHERE id = \'" + user_id + "\'")'
+
+
+def candidate(**changes: Any) -> dict[str, Any]:
+    return {
+        "severity": "critical",
+        "category": "security",
+        "file": "services/pipeline/db.py",
+        "line": 2,
+        "title": "SQL built by concatenation",
+        "explanation_md": "Injection.",
+        "evidence": SQL_LINE,
+    } | changes
+
+
+def data(**changes: Any) -> FindingData:
+    values = candidate(**changes)
+    finding = Finding.create(
+        severity=Severity(values["severity"]),
+        category=values["category"],
+        component=None,
+        file=values["file"],
+        line=values["line"],
+        side=Side(values.get("side", "new")),
+        title=values["title"],
+        explanation_md=values["explanation_md"],
+        evidence=values["evidence"],
+        suggestion=None,
+        rule_id=None,
+    )
+    return FindingData.of(finding, values.get("source", "review"))
+
+
+async def _prepared(repo: Path, head: str = "planted", **options: Any) -> PreparedReview:
+    values: dict[str, Any] = {
+        "ignore": (),
+        "full": False,
+        "state": None,
+        "threads": (),
+        "secret_report": None,
+    } | options
+    return (await prepare(workspace=workspace(repo, head), **values)).review
+
+
+def _scope(prepared: PreparedReview) -> ScopeResult:
+    return ScopeResult(
+        affected=(ComponentData(component="data-pipeline", reason="r", paths=("services/pipeline/**",)),),
+        excluded=(),
+        changed_files=tuple(prepared.changed_paths),
+    )
+
+
+def _with_scope(context: Any, prepared: PreparedReview) -> Any:
+    context.tool_scope = ToolScope(_scope(prepared).scope(), 2)
+    return context
+
+
+# ── step 5: verify and recheck ───────────────────────────────────────────────
+
+
+def test_duplicates_keep_the_highest_severity_and_first_source() -> None:
+    low = data(severity="medium", source="review")
+    high = data(severity="critical", source="secret detection")
+    (merged,) = merge_duplicates([low, high])
+    assert (merged.severity, merged.source) == ("critical", "review")
+
+
+async def _verify(context: Any, prepared: PreparedReview, candidates: list[FindingData], **options: Any):  # type: ignore[no-untyped-def]
+    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set()} | options
+    return await verify(context, prepared, candidates, values["secret_findings"], values["tracked_ids"])
+
+
+def verdicts(*items: tuple[str, str, str, str], rechecks: list[dict[str, Any]] | None = None) -> Any:
+    return submitting(
+        "submit_verdicts",
+        verdicts=[{"id": i, "verdict": v, "severity": s, "reason": r} for i, v, s, r in items],
+        rechecks=rechecks or [],
+    )
+
+
+async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
+    make_context: MakeContext, repo: Path
+) -> None:
+    prepared = await _prepared(repo)
+    real = data()
+    lowered = data(
+        file="services/pipeline/routes/exports.py",
+        title="Query id",
+        evidence="request.query_params['user_id']",
+    )
+    doubtful = data(
+        file="services/pipeline/export.py", line=9, severity="low", title="Swallowed", evidence="pass"
+    )
+    raised = data(file="services/pipeline/export.py", line=5, severity="medium", title="Try", evidence="try:")
+    outside = data(file="README.md", line=1, title="Readme", evidence="# sample-monorepo")
+    old_side = data(line=2, side="old", title="Old line", evidence="(user_id,)")
+    tracked = data(title="Known", evidence="known evidence")
+    adapter = ScriptedAdapter(
+        verdicts(
+            ("C1", "confirmed", "critical", "Real."),
+            ("C2", "confirmed", "medium", "Internal only."),
+            ("C3", "rejected", "low", "Intended."),
+            ("C4", "confirmed", "critical", "Worse than said."),  # never raised
+            ("C5", "confirmed", "critical", "Real."),
+        )
+    )
+    outcome = await _verify(
+        _with_scope(make_context(adapter), prepared),
+        prepared,
+        [real, lowered, doubtful, raised, outside, old_side, tracked],
+        tracked_ids={tracked.id},
+    )
+    assert {f.title: f.severity for f in outcome.confirmed} == {
+        "SQL built by concatenation": "critical",
+        "Query id": "medium",
+        "Try": "medium",
+        "Old line": "critical",
+    }
+    assert {r.id: r.reason for r in outcome.rejected} == {
+        outside.id: "outside the review range",
+        tracked.id: "already reported in this MR",
+        doubtful.id: "Intended.",
+    }
+    (request,) = adapter.requests  # all five in one call (D3)
+    assert request.model == "v" and request.system.startswith("Review step: verify\n")
+    text = request.messages[0].text
+    assert "## New findings to check\n### C1\n" in text and "### C5\n" in text and "Readme" not in text
+    assert "Code (head):\n    1 def find_user(conn, user_id):" in text  # the code around it is given
+    assert "Code (base):" in text  # the old side's code is from the start of the range
+
+
+async def test_many_findings_are_checked_in_groups(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    many = [data(category=f"c{n}", title=f"Problem {n}") for n in range(11)]
+    # labels are unique across the groups (C1-C11); each call answers for its own
+    adapter = ScriptedAdapter(verdicts(*((f"C{n}", "confirmed", "critical", "Real.") for n in range(1, 12))))
+    outcome = await _verify(_with_scope(make_context(adapter), prepared), prepared, many)
+    assert len(adapter.requests) == 2  # 10 and 1 (review.verify.max_items_per_call)
+    assert len(outcome.confirmed) == 11
+
+
+def _item(label: str, file: str, size: int = 10) -> Item:
+    return Item(label=label, file=file, text="x" * (4 * size))
+
+
+def test_groups_keep_a_files_findings_together() -> None:
+    items = [_item("C1", "a.py"), _item("C2", "b.py"), _item("C3", "a.py"), _item("C4", "c.py")]
+    assert [[i.label for i in g] for g in groups(items, 10, 1_000)] == [
+        ["C1", "C2", "C3", "C4"]
+    ]  # all fit: one
+    split = groups(items, 3, 1_000)
+    assert [[i.label for i in g] for g in split] == [["C1", "C3", "C2"], ["C4"]]  # a.py's two together
+    by_tokens = groups(items, 10, 25)
+    assert [[i.label for i in g] for g in by_tokens] == [["C1", "C3"], ["C2", "C4"]]
+    big = [_item(f"C{n}", "a.py") for n in range(1, 6)]
+    assert [len(g) for g in groups(big, 2, 1_000)] == [2, 2, 1]  # one file larger than a group is split
+    assert groups([], 10, 1_000) == []
+
+
+async def test_a_finding_without_a_verdict_is_rejected(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    two = [data(), data(category="other", title="Second")]
+    adapter = ScriptedAdapter(verdicts(("C1", "confirmed", "critical", "Real.")))
+    outcome = await _verify(_with_scope(make_context(adapter), prepared), prepared, two)
+    assert [f.title for f in outcome.confirmed] == ["SQL built by concatenation"]
+    assert [r.reason for r in outcome.rejected] == ["the verifier gave no valid verdict"]
+
+
+async def test_a_verifier_without_an_answer_rejects(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    adapter = ScriptedAdapter(result(TextPart("I am not sure"), stop="refused"))
+    outcome = await _verify(_with_scope(make_context(adapter), prepared), prepared, [data()])
+    assert outcome.confirmed == () and outcome.rejected[0].reason == "the verifier gave no valid verdict"
+    assert outcome.usage.input_tokens == 100
+
+
+async def test_a_group_over_the_review_limit_leaves_its_findings_unverified(
+    make_context: MakeContext, repo: Path
+) -> None:
+    class Stop:
+        def before_call(self) -> None:
+            raise ReviewLimitReached("input_tokens", "confirming")
+
+        def record(self, usage: Any) -> None:
+            pass
+
+    prepared = await _prepared(repo)
+    finding = _open("services/pipeline/db.py", "not there any more")
+    prepared = prepared.model_copy(update={"open_findings": (finding,)})
+    context = _with_scope(make_context(ScriptedAdapter(verdicts()), budget=Stop()), prepared)
+    outcome = await _verify(context, prepared, [data()])
+    assert outcome.unverified == (data().id,) and outcome.unrechecked == (finding.id,)
+    assert outcome.confirmed == () and outcome.rejected == ()
+
+
+async def test_secret_findings_skip_the_verifier(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    secret = data(
+        file="services/pipeline/config.py",
+        line=None,
+        category="secret",
+        title="Secret",
+        evidence="AWS in config",
+    )
+    known = data(
+        file="services/pipeline/other.py", line=None, category="secret", title="Known", evidence="known"
+    )
+    adapter = ScriptedAdapter(verdicts())
+    outcome = await _verify(
+        _with_scope(make_context(adapter), prepared), prepared, [], secret_findings=[secret, known],
+        tracked_ids={known.id},
+    )  # fmt: skip
+    assert [f.id for f in outcome.confirmed] == [secret.id] and adapter.requests == []
+
+
+def _open(file: str, evidence: str, line: int | None = 2) -> OpenFinding:
+    return OpenFinding(
+        id="F-0000000a", severity="high", file=file, line=line, title="t", key="k", evidence=evidence,
+        has_thread=True,
+    )  # fmt: skip
+
+
+async def test_rechecking_open_findings(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    present = _open(
+        "services/pipeline/routes/exports.py", "user_id   =   request.query_params['user_id']", line=7
+    )
+    gone_file = _open("services/pipeline/removed.py", "x").model_copy(update={"id": "F-0000000b"})
+    changed = _open("services/pipeline/db.py", "old code that is not there").model_copy(
+        update={"id": "F-0000000c"}
+    )
+    adapter = ScriptedAdapter(
+        verdicts(rechecks=[{"id": "O1", "status": "fixed", "reason": "Parameterised now."}])
+    )
+    prepared = prepared.model_copy(update={"open_findings": (present, gone_file, changed)})
+    outcome = await _verify(_with_scope(make_context(adapter), prepared), prepared, [])
+    assert {r.id: (r.status, r.line, r.reason) for r in outcome.rechecked} == {
+        present.id: ("still_present", 2, "the code is unchanged"),  # found by evidence, whitespace ignored
+        gone_file.id: ("obsolete", None, "the file was removed"),
+        changed.id: ("fixed", None, "Parameterised now."),
+    }
+    assert [r.id for r in outcome.rechecked] == [present.id, gone_file.id, changed.id]  # the MR's order
+    (request,) = adapter.requests
+    assert request.model == "v" and "## Earlier findings to recheck\n### O1\n" in request.messages[0].text
+
+
+async def test_a_failed_recheck_keeps_the_finding_open(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    finding = _open("services/pipeline/db.py", "not there any more")
+    prepared = prepared.model_copy(update={"open_findings": (finding,)})
+    adapter = ScriptedAdapter(result(TextPart("..."), stop="refused"))
+    outcome = await _verify(_with_scope(make_context(adapter), prepared), prepared, [])
+    assert [(r.status, r.reason) for r in outcome.rechecked] == [
+        ("still_present", "could not be rechecked; kept open")
+    ]
+
+
+# ── the pipeline ─────────────────────────────────────────────────────────────
+
+
+def _routes(**overrides: Any) -> dict[str, list[Any]]:
+    routes: dict[str, list[Any]] = {
+        "triage": [
+            submitting(
+                "submit_triage",
+                affected=[],
+                excluded=[],
+                focus=[],
+                context=[],
+                trivial=[],
+                summary="Adds a query.",
+            )
+        ],
+        "review": [submitting("submit_review", findings=[candidate()], what_changed="Adds exports.")],
+        "verify": [verdicts(("C1", "confirmed", "critical", "Real."))],
+    }
+    return routes | overrides
+
+
+async def _run(repo: Path, adapter: ScriptedAdapter, head: str = "planted", **options: Any):  # type: ignore[no-untyped-def]
+    return await run_whole_review(
+        config=options.pop("config", sample_config()),
+        adapter=adapter,
+        workspace=workspace(repo, head),
+        clock=FakeClock(),
+        tool_factory=read_only_tools,
+        submission_factory=SubmitTool,
+        **options,
+    )
+
+
+async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    evidence = 'conn.execute("SELECT'
+    finding = TrackedFinding(
+        severity=Severity.CRITICAL, state=FindingState.OPEN, file="services/pipeline/db.py", line=2,
+        title="SQL", key="security", evidence=evidence, has_thread=False, state_changed_sha=None,
+    )  # fmt: skip
+    from ai_review.domain.fingerprints import fingerprint
+
+    state = ReviewState(
+        gate=GateState.BLOCKED, gate_sha=head, last_reviewed_sha=head,
+        findings={fingerprint(finding.file, finding.key, evidence): finding},
+    )  # fmt: skip
+    adapter = ScriptedAdapter(routes=_routes())
+    outcome = await _run(repo, adapter, state=state)
+    assert outcome.prepared.kind == "recheck_only" and outcome.scope is None and outcome.triage is None
+    assert [r.status for r in outcome.verify.rechecked] == ["still_present"]
+    assert adapter.requests == [] and outcome.summary.what_changed == NOTHING_NEW
+
+
+async def test_a_changed_setting_invalidates_saved_steps(repo: Path) -> None:
+    cache = MemoryStepCache()
+    adapter = ScriptedAdapter(routes=_routes())
+    await _run(repo, adapter, cache=cache)
+    before = len(adapter.requests)
+    await _run(repo, adapter, cache=cache, config=sample_config(focus=("performance",)))
+    assert len(adapter.requests) == 2 * before  # every step ran again
+
+
+def test_digests_are_stable_and_sensitive() -> None:
+    a = digest("x", {"b": 1, "a": [1, 2]}, frozenset({"z", "y"}), data())
+    assert a == digest("x", {"a": [1, 2], "b": 1}, frozenset({"y", "z"}), data())
+    assert a != digest("x", {"a": [1, 2], "b": 2}, frozenset({"y", "z"}), data())
+    assert len(a) == 64
+
+
+async def test_tracked_ids_reach_the_verifier(repo: Path) -> None:
+    adapter = ScriptedAdapter(routes=_routes())
+    known = data()
+    finding = TrackedFinding(
+        severity=Severity.CRITICAL, state=FindingState.ACCEPTED, file=known.file, line=2, title="SQL",
+        key="security", evidence=known.evidence, has_thread=True, state_changed_sha=None,
+    )  # fmt: skip
+    last = git_commits.sha_of(repo, "refs/heads/main")
+    state = ReviewState(
+        gate=GateState.CLEAR, gate_sha=last, last_reviewed_sha=last, findings={FindingId(known.id): finding}
+    )
+    outcome = await _run(repo, adapter, state=state, config=dataclasses.replace(sample_config(), full=True))
+    assert outcome.verify.confirmed == ()  # a person accepted it: never raised again
+    assert [r.reason for r in outcome.verify.rejected] == ["already reported in this MR"]
+
+
+async def test_a_fixed_finding_that_comes_back_is_confirmed_again(repo: Path) -> None:
+    # design §3.6: a fixed (or obsolete) finding that reappears is reported again, so its thread can be
+    # reopened; only open and accepted findings count as "already reported".
+    adapter = ScriptedAdapter(routes=_routes())
+    known = data()
+    fixed = TrackedFinding(
+        severity=Severity.CRITICAL, state=FindingState.FIXED, file=known.file, line=2, title="SQL",
+        key="security", evidence=known.evidence, has_thread=True, state_changed_sha="abc1234",
+    )  # fmt: skip
+    last = git_commits.sha_of(repo, "refs/heads/main")
+    state = ReviewState(
+        gate=GateState.CLEAR, gate_sha=last, last_reviewed_sha=last, findings={FindingId(known.id): fixed}
+    )
+    outcome = await _run(repo, adapter, state=state, config=dataclasses.replace(sample_config(), full=True))
+    assert [f.id for f in outcome.verify.confirmed] == [known.id]

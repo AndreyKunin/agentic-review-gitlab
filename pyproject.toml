@@ -4,7 +4,22 @@ version = "0.0.0"
 description = "AI code review for GitLab merge requests (see docs/review-plugin-design.md)"
 readme = "docs/review-plugin.md"
 requires-python = ">=3.15"
-dependencies = []
+dependencies = [
+    "azure-identity>=1.27.0",
+    "botocore>=1.44.12",
+    "cryptography>=50.0.2",
+    "fastapi>=0.165.0",
+    "google-auth>=2.63.1",
+    "httpx>=0.28.1",
+    "pydantic>=2.14.4",
+    "pyjwt>=2.15.1",
+    "pyyaml>=6.0.4",
+    "requests>=2.34.2",
+    "uvicorn>=0.54.0",
+]
+
+[project.scripts]
+ai-review = "ai_review.cli:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -25,6 +40,10 @@ extend-exclude = ["docs"]   # design documents: their code samples are illustrat
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "RUF"]
 
+[tool.ruff.lint.per-file-ignores]
+# the schema is copied verbatim from design §4.8 (a test keeps them equal), long lines included
+"ai_review/adapters/state/migrations/__init__.py" = ["E501"]
+
 # ── Type check ──────────────────────────────────────────────────────────────
 [tool.mypy]
 strict = true
@@ -32,6 +51,12 @@ files = ["ai_review", "tests"]
 mypy_path = "."
 explicit_package_bases = true   # tests/<level>/conftest.py → module tests.<level>.conftest
 warn_unreachable = true
+plugins = ["pydantic.mypy"]
+
+# botocore ships no type information; its use is limited to credentials.py and covered by tests.
+[[tool.mypy.overrides]]
+module = ["botocore", "botocore.*"]
+ignore_missing_imports = true
 
 # ── Tests ───────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]
@@ -56,4 +81,6 @@ dev = [
     "pytest-cov>=7.1.0",
     "respx>=0.23.1",
     "ruff>=0.17.6",
+    "types-pyyaml>=6.0.12.20261122",
+    "types-requests>=2.33.0.20261030",
 ]

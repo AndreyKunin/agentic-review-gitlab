@@ -12,8 +12,28 @@ htmlcov/
 dist/
 build/
 
-# Secrets — local runs only (design §3.7, §9.1)
-.env.local
+# Local only — kept on the developer's machine, never committed
+/.idea/
+/docs/
+/CLAUDE.md
+
+# Secrets — never in the repository nor in an image (test plan §7, Test credentials). Keep test credentials
+# outside the repository (%USERPROFILE%/.ai-review/); these patterns are the safety net.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+**/application_default_credentials.json
+**/*service-account*.json
+**/*service_account*.json
+**/credentials.json
+.aws/
+.gcloud/
+.secrets/
 
 # Test run artifacts (test plan §5.6)
 tests/integration/out/

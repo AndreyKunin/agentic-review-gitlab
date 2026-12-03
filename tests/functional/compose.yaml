@@ -1,0 +1,68 @@
+# The functional test environment (test plan §4.1). Started by tests/functional/run.sh:
+#
+#   gitlab-emu, llm-emu   the emulators (dev image)
+#   tests                 the functional suite (dev image); starts each CI job as a container of the product
+#                         image through the Docker socket, on this project's network
+#   ai-review             the product image, built here and run by the tests — never started by compose
+#   openbao               a real OpenBao server in dev mode (secret provider "vault", plan step 16 part B)
+#   moto                  the open-source AWS mock: Secrets Manager for the "aws" provider (LocalStack now
+#                         needs an account token — checked 2026-12-01)
+#
+# Sample repositories, defaults files and reports live in the "repos" volume: gitlab-emu serves the
+# repositories from it; job containers mount it read-only for their defaults.yaml and reports.
+name: ai-review-functional
+
+x-dev-image: &dev-image
+  image: ai-review:functional-dev
+  build:
+    context: ../..
+    target: dev
+
+services:
+  gitlab-emu:
+    <<: *dev-image
+    command:
+      - python
+      - -m
+      - tests.emulators.gitlab_emu
+      - --host=0.0.0.0
+      - --port=8090
+      - --control-port=8091
+      - --base-url=http://gitlab-emu:8090
+    volumes:
+      - repos:/repos
+
+  llm-emu:
+    <<: *dev-image
+    command: [python, -m, tests.emulators.llm_emu, --host=0.0.0.0, --port=8080, --control-port=8081]
+
+  openbao:
+    image: openbao/openbao:2.7.2
+    command: [server, -dev, -dev-root-token-id=functional-root, "-dev-listen-address=0.0.0.0:8200"]
+
+  moto:
+    image: motoserver/moto:5.2.4
+
+  tests:
+    <<: *dev-image
+    profiles: [tests]
+    depends_on: [gitlab-emu, llm-emu, openbao, moto]
+    volumes:
+      - repos:/repos
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      AI_REVIEW_FUNCTIONAL: "1"
+      FUNCTIONAL_NETWORK: ai-review-functional_default
+      FUNCTIONAL_REPOS_VOLUME: ai-review-functional_repos
+      FUNCTIONAL_JOB_IMAGE: ai-review:functional
+    command: [python, -m, pytest, tests/functional, -p, no:cacheprovider]
+
+  ai-review:
+    image: ai-review:functional
+    profiles: [job]
+    build:
+      context: ../..
+      target: runtime
+
+volumes:
+  repos: {}

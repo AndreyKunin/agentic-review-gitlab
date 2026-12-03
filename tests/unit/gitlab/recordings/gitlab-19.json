@@ -1,0 +1,4304 @@
+{
+  "exchanges": {
+    "bad_token": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "message": "401 Unauthorized"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCKQW9AFQR05JTV3M1QN7F"
+        },
+        "status": 401
+      }
+    },
+    "current_user": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/user",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "avatar_url": "[scrubbed]",
+          "bio": "[scrubbed]",
+          "bot": false,
+          "can_create_group": true,
+          "can_create_project": true,
+          "color_scheme_id": 1,
+          "commit_email": "[scrubbed]",
+          "confirmed_at": "2026-11-27T05:45:50.473Z",
+          "created_at": "2026-11-27T05:45:50.842Z",
+          "current_sign_in_at": "2026-11-27T05:54:13.902Z",
+          "discord": "[scrubbed]",
+          "email": "[scrubbed]",
+          "external": false,
+          "github": "[scrubbed]",
+          "id": 3,
+          "identities": [],
+          "job_title": "[scrubbed]",
+          "last_activity_on": "2026-12-01",
+          "last_sign_in_at": "2026-11-27T05:54:13.902Z",
+          "linkedin": "[scrubbed]",
+          "local_time": null,
+          "location": "[scrubbed]",
+          "locked": false,
+          "name": "[scrubbed]",
+          "organization": "[scrubbed]",
+          "preferred_language": "en",
+          "private_profile": false,
+          "projects_limit": 100000,
+          "pronouns": null,
+          "public_email": null,
+          "state": "active",
+          "theme_id": 3,
+          "twitter": "[scrubbed]",
+          "two_factor_enabled": false,
+          "username": "ai-review-bot",
+          "web_url": "http://localhost/ai-review-bot",
+          "website_url": "[scrubbed]",
+          "work_information": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAB69JS7MM83037J1JACV"
+        },
+        "status": 200
+      }
+    },
+    "discussion_after_reply_and_resolve": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions/76fa4a2db081d16b14f95c450609e36d66443d77",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "id": "76fa4a2db081d16b14f95c450609e36d66443d77",
+          "individual_note": false,
+          "notes": [
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+              "commands_changes": {},
+              "commit_id": null,
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:41.310Z",
+              "id": 47,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "position": {
+                "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                "line_range": null,
+                "new_line": 2,
+                "new_path": "app.py",
+                "old_line": null,
+                "old_path": "app.py",
+                "position_type": "text",
+                "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+              },
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": true,
+              "resolved_at": "2026-12-01T08:42:41.916Z",
+              "resolved_by": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "suggestions": [],
+              "system": false,
+              "type": "DiffNote",
+              "updated_at": "2026-12-01T08:42:41.916Z"
+            },
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "\u2705 Fixed in abc1234",
+              "commands_changes": {},
+              "commit_id": null,
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:41.876Z",
+              "id": 49,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "position": {
+                "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                "line_range": null,
+                "new_line": 2,
+                "new_path": "app.py",
+                "old_line": null,
+                "old_path": "app.py",
+                "position_type": "text",
+                "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+              },
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": true,
+              "resolved_at": "2026-12-01T08:42:41.916Z",
+              "resolved_by": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "suggestions": [],
+              "system": false,
+              "type": "DiffNote",
+              "updated_at": "2026-12-01T08:42:41.916Z"
+            }
+          ],
+          "resolvable": true,
+          "resolved": true
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAEWNBMEPCQVDDENXJVKS"
+        },
+        "status": 200
+      }
+    },
+    "discussion_reopen": {
+      "request": {
+        "json": null,
+        "method": "PUT",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions/76fa4a2db081d16b14f95c450609e36d66443d77",
+        "query": {
+          "resolved": "false"
+        }
+      },
+      "response": {
+        "body": {
+          "id": "76fa4a2db081d16b14f95c450609e36d66443d77",
+          "individual_note": false,
+          "notes": [
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+              "commands_changes": {},
+              "commit_id": null,
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:41.310Z",
+              "id": 47,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "position": {
+                "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                "line_range": null,
+                "new_line": 2,
+                "new_path": "app.py",
+                "old_line": null,
+                "old_path": "app.py",
+                "position_type": "text",
+                "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+              },
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": false,
+              "resolved_at": null,
+              "resolved_by": null,
+              "suggestions": [],
+              "system": false,
+              "type": "DiffNote",
+              "updated_at": "2026-12-01T08:42:42.042Z"
+            },
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "\u2705 Fixed in abc1234",
+              "commands_changes": {},
+              "commit_id": null,
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:41.876Z",
+              "id": 49,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "position": {
+                "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                "line_range": null,
+                "new_line": 2,
+                "new_path": "app.py",
+                "old_line": null,
+                "old_path": "app.py",
+                "position_type": "text",
+                "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+              },
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": false,
+              "resolved_at": null,
+              "resolved_by": null,
+              "suggestions": [],
+              "system": false,
+              "type": "DiffNote",
+              "updated_at": "2026-12-01T08:42:42.042Z"
+            }
+          ],
+          "resolvable": true,
+          "resolved": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAEY9R627PB7VCRFAMTAW"
+        },
+        "status": 200
+      }
+    },
+    "discussion_reply": {
+      "request": {
+        "json": {
+          "body": "Answer to a question"
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions/76fa4a2db081d16b14f95c450609e36d66443d77/notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author": {
+            "avatar_url": "[scrubbed]",
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "body": "Answer to a question",
+          "commands_changes": {},
+          "commit_id": null,
+          "confidential": false,
+          "created_at": "2026-12-01T08:42:42.666Z",
+          "id": 51,
+          "imported": false,
+          "imported_from": "none",
+          "internal": false,
+          "noteable_id": 10,
+          "noteable_iid": 10,
+          "noteable_type": "MergeRequest",
+          "position": {
+            "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+            "line_range": null,
+            "new_line": 2,
+            "new_path": "app.py",
+            "old_line": null,
+            "old_path": "app.py",
+            "position_type": "text",
+            "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+          },
+          "project_id": 2,
+          "resolvable": true,
+          "resolved": true,
+          "resolved_at": "2026-12-01T08:42:42.659Z",
+          "resolved_by": {
+            "avatar_url": "[scrubbed]",
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "suggestions": [],
+          "system": false,
+          "type": "DiffNote",
+          "updated_at": "2026-12-01T08:42:42.659Z"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAFHWPAAV717C721V69H2"
+        },
+        "status": 201
+      }
+    },
+    "discussion_resolve": {
+      "request": {
+        "json": null,
+        "method": "PUT",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions/76fa4a2db081d16b14f95c450609e36d66443d77",
+        "query": {
+          "resolved": "true"
+        }
+      },
+      "response": {
+        "body": {
+          "id": "76fa4a2db081d16b14f95c450609e36d66443d77",
+          "individual_note": false,
+          "notes": [
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+              "commands_changes": {},
+              "commit_id": null,
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:41.310Z",
+              "id": 47,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "position": {
+                "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                "line_range": null,
+                "new_line": 2,
+                "new_path": "app.py",
+                "old_line": null,
+                "old_path": "app.py",
+                "position_type": "text",
+                "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+              },
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": true,
+              "resolved_at": "2026-12-01T08:42:42.143Z",
+              "resolved_by": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "suggestions": [],
+              "system": false,
+              "type": "DiffNote",
+              "updated_at": "2026-12-01T08:42:42.143Z"
+            },
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "\u2705 Fixed in abc1234",
+              "commands_changes": {},
+              "commit_id": null,
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:41.876Z",
+              "id": 49,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "position": {
+                "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                "line_range": null,
+                "new_line": 2,
+                "new_path": "app.py",
+                "old_line": null,
+                "old_path": "app.py",
+                "position_type": "text",
+                "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+              },
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": true,
+              "resolved_at": "2026-12-01T08:42:42.143Z",
+              "resolved_by": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "suggestions": [],
+              "system": false,
+              "type": "DiffNote",
+              "updated_at": "2026-12-01T08:42:42.143Z"
+            }
+          ],
+          "resolvable": true,
+          "resolved": true
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAF1AC21Q76E40WVBHANS"
+        },
+        "status": 200
+      }
+    },
+    "discussions_after_first_publish": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions",
+        "query": {
+          "per_page": 100
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "id": "76fa4a2db081d16b14f95c450609e36d66443d77",
+            "individual_note": false,
+            "notes": [
+              {
+                "author": {
+                  "avatar_url": "[scrubbed]",
+                  "id": 3,
+                  "locked": false,
+                  "name": "[scrubbed]",
+                  "public_email": null,
+                  "state": "active",
+                  "username": "ai-review-bot",
+                  "web_url": "http://localhost/ai-review-bot"
+                },
+                "body": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+                "commands_changes": {},
+                "commit_id": null,
+                "confidential": false,
+                "created_at": "2026-12-01T08:42:41.310Z",
+                "id": 47,
+                "imported": false,
+                "imported_from": "none",
+                "internal": false,
+                "noteable_id": 10,
+                "noteable_iid": 10,
+                "noteable_type": "MergeRequest",
+                "position": {
+                  "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                  "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                  "line_range": null,
+                  "new_line": 2,
+                  "new_path": "app.py",
+                  "old_line": null,
+                  "old_path": "app.py",
+                  "position_type": "text",
+                  "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+                },
+                "project_id": 2,
+                "resolvable": true,
+                "resolved": false,
+                "resolved_at": null,
+                "resolved_by": null,
+                "suggestions": [],
+                "system": false,
+                "type": "DiffNote",
+                "updated_at": "2026-12-01T08:42:41.310Z"
+              }
+            ],
+            "resolvable": true,
+            "resolved": false
+          },
+          {
+            "id": "7debeb318a9c83870b59ad22e13a10cab7e8f4ff",
+            "individual_note": false,
+            "notes": [
+              {
+                "author": {
+                  "avatar_url": "[scrubbed]",
+                  "id": 3,
+                  "locked": false,
+                  "name": "[scrubbed]",
+                  "public_email": null,
+                  "state": "active",
+                  "username": "ai-review-bot",
+                  "web_url": "http://localhost/ai-review-bot"
+                },
+                "body": "Finding B (no line)\n\n<!-- ai-review:finding F-bbbbbbbb -->",
+                "commands_changes": {},
+                "confidential": false,
+                "created_at": "2026-12-01T08:42:41.515Z",
+                "id": 48,
+                "imported": false,
+                "imported_from": "none",
+                "internal": false,
+                "noteable_id": 10,
+                "noteable_iid": 10,
+                "noteable_type": "MergeRequest",
+                "project_id": 2,
+                "resolvable": true,
+                "resolved": false,
+                "resolved_at": null,
+                "resolved_by": null,
+                "system": false,
+                "type": "DiscussionNote",
+                "updated_at": "2026-12-01T08:42:41.515Z"
+              }
+            ],
+            "resolvable": true,
+            "resolved": false
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/merge_requests/10/discussions?id=2&noteable_id=10&page=1&per_page=100>; rel=\"first\", <http://localhost/api/v4/projects/2/merge_requests/10/discussions?id=2&noteable_id=10&page=1&per_page=100>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "100",
+          "x-request-id": "01M8RCAEHT60TJP9Q2KZ5D32VJ",
+          "x-total": "2",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "discussions_page_size_1": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions",
+        "query": {
+          "per_page": 1
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "id": "76fa4a2db081d16b14f95c450609e36d66443d77",
+            "individual_note": false,
+            "notes": [
+              {
+                "author": {
+                  "avatar_url": "[scrubbed]",
+                  "id": 3,
+                  "locked": false,
+                  "name": "[scrubbed]",
+                  "public_email": null,
+                  "state": "active",
+                  "username": "ai-review-bot",
+                  "web_url": "http://localhost/ai-review-bot"
+                },
+                "body": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+                "commands_changes": {},
+                "commit_id": null,
+                "confidential": false,
+                "created_at": "2026-12-01T08:42:41.310Z",
+                "id": 47,
+                "imported": false,
+                "imported_from": "none",
+                "internal": false,
+                "noteable_id": 10,
+                "noteable_iid": 10,
+                "noteable_type": "MergeRequest",
+                "position": {
+                  "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                  "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                  "line_range": null,
+                  "new_line": 2,
+                  "new_path": "app.py",
+                  "old_line": null,
+                  "old_path": "app.py",
+                  "position_type": "text",
+                  "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+                },
+                "project_id": 2,
+                "resolvable": true,
+                "resolved": true,
+                "resolved_at": "2026-12-01T08:42:42.143Z",
+                "resolved_by": {
+                  "avatar_url": "[scrubbed]",
+                  "id": 3,
+                  "locked": false,
+                  "name": "[scrubbed]",
+                  "public_email": null,
+                  "state": "active",
+                  "username": "ai-review-bot",
+                  "web_url": "http://localhost/ai-review-bot"
+                },
+                "suggestions": [],
+                "system": false,
+                "type": "DiffNote",
+                "updated_at": "2026-12-01T08:42:42.143Z"
+              },
+              {
+                "author": {
+                  "avatar_url": "[scrubbed]",
+                  "id": 3,
+                  "locked": false,
+                  "name": "[scrubbed]",
+                  "public_email": null,
+                  "state": "active",
+                  "username": "ai-review-bot",
+                  "web_url": "http://localhost/ai-review-bot"
+                },
+                "body": "\u2705 Fixed in abc1234",
+                "commands_changes": {},
+                "commit_id": null,
+                "confidential": false,
+                "created_at": "2026-12-01T08:42:41.876Z",
+                "id": 49,
+                "imported": false,
+                "imported_from": "none",
+                "internal": false,
+                "noteable_id": 10,
+                "noteable_iid": 10,
+                "noteable_type": "MergeRequest",
+                "position": {
+                  "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                  "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                  "line_range": null,
+                  "new_line": 2,
+                  "new_path": "app.py",
+                  "old_line": null,
+                  "old_path": "app.py",
+                  "position_type": "text",
+                  "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+                },
+                "project_id": 2,
+                "resolvable": true,
+                "resolved": true,
+                "resolved_at": "2026-12-01T08:42:42.143Z",
+                "resolved_by": {
+                  "avatar_url": "[scrubbed]",
+                  "id": 3,
+                  "locked": false,
+                  "name": "[scrubbed]",
+                  "public_email": null,
+                  "state": "active",
+                  "username": "ai-review-bot",
+                  "web_url": "http://localhost/ai-review-bot"
+                },
+                "suggestions": [],
+                "system": false,
+                "type": "DiffNote",
+                "updated_at": "2026-12-01T08:42:42.143Z"
+              },
+              {
+                "author": {
+                  "avatar_url": "[scrubbed]",
+                  "id": 3,
+                  "locked": false,
+                  "name": "[scrubbed]",
+                  "public_email": null,
+                  "state": "active",
+                  "username": "ai-review-bot",
+                  "web_url": "http://localhost/ai-review-bot"
+                },
+                "body": "Answer to a question",
+                "commands_changes": {},
+                "commit_id": null,
+                "confidential": false,
+                "created_at": "2026-12-01T08:42:42.666Z",
+                "id": 51,
+                "imported": false,
+                "imported_from": "none",
+                "internal": false,
+                "noteable_id": 10,
+                "noteable_iid": 10,
+                "noteable_type": "MergeRequest",
+                "position": {
+                  "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+                  "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+                  "line_range": null,
+                  "new_line": 2,
+                  "new_path": "app.py",
+                  "old_line": null,
+                  "old_path": "app.py",
+                  "position_type": "text",
+                  "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+                },
+                "project_id": 2,
+                "resolvable": true,
+                "resolved": true,
+                "resolved_at": "2026-12-01T08:42:42.659Z",
+                "resolved_by": {
+                  "avatar_url": "[scrubbed]",
+                  "id": 3,
+                  "locked": false,
+                  "name": "[scrubbed]",
+                  "public_email": null,
+                  "state": "active",
+                  "username": "ai-review-bot",
+                  "web_url": "http://localhost/ai-review-bot"
+                },
+                "suggestions": [],
+                "system": false,
+                "type": "DiffNote",
+                "updated_at": "2026-12-01T08:42:42.659Z"
+              }
+            ],
+            "resolvable": true,
+            "resolved": true
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/merge_requests/10/discussions?id=2&noteable_id=10&page=2&per_page=1>; rel=\"next\", <http://localhost/api/v4/projects/2/merge_requests/10/discussions?id=2&noteable_id=10&page=1&per_page=1>; rel=\"first\", <http://localhost/api/v4/projects/2/merge_requests/10/discussions?id=2&noteable_id=10&page=3&per_page=1>; rel=\"last\"",
+          "x-next-page": "2",
+          "x-page": "1",
+          "x-per-page": "1",
+          "x-request-id": "01M8RCAFN1K3KVBHW15S3D45WH",
+          "x-total": "3",
+          "x-total-pages": "3"
+        },
+        "status": 200
+      }
+    },
+    "draft_bulk_publish": {
+      "request": {
+        "json": null,
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes/bulk_publish",
+        "query": {}
+      },
+      "response": {
+        "body": "",
+        "headers": {
+          "x-request-id": "01M8RCAE6H066B0KKG61D2G0F5"
+        },
+        "status": 204
+      }
+    },
+    "draft_bulk_publish_reply": {
+      "request": {
+        "json": null,
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes/bulk_publish",
+        "query": {}
+      },
+      "response": {
+        "body": "",
+        "headers": {
+          "x-request-id": "01M8RCAERK2GXYQ748XMXTXSP7"
+        },
+        "status": 204
+      }
+    },
+    "draft_create_bad_position": {
+      "request": {
+        "json": {
+          "note": "bad",
+          "position": {
+            "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+            "new_line": 9999,
+            "new_path": "app.py",
+            "old_path": "app.py",
+            "position_type": "text",
+            "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+          }
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author_id": 3,
+          "commit_id": null,
+          "discussion_id": null,
+          "id": 33,
+          "line_code": null,
+          "merge_request_id": 10,
+          "note": "bad",
+          "position": {
+            "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+            "line_range": null,
+            "new_line": 9999,
+            "new_path": "app.py",
+            "old_line": null,
+            "old_path": "app.py",
+            "position_type": "text",
+            "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+          },
+          "resolve_discussion": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAE35TB3VXBMN4WQS3916"
+        },
+        "status": 201
+      }
+    },
+    "draft_create_general": {
+      "request": {
+        "json": {
+          "note": "Finding B (no line)\n\n<!-- ai-review:finding F-bbbbbbbb -->"
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author_id": 3,
+          "commit_id": null,
+          "discussion_id": null,
+          "id": 32,
+          "line_code": null,
+          "merge_request_id": 10,
+          "note": "Finding B (no line)\n\n<!-- ai-review:finding F-bbbbbbbb -->",
+          "position": {
+            "base_sha": null,
+            "head_sha": null,
+            "line_range": null,
+            "new_line": null,
+            "new_path": null,
+            "old_line": null,
+            "old_path": null,
+            "position_type": "text",
+            "start_sha": null
+          },
+          "resolve_discussion": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAE1RCH5GM7P76S4HQR0S"
+        },
+        "status": 201
+      }
+    },
+    "draft_create_leftover": {
+      "request": {
+        "json": {
+          "note": "leftover"
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author_id": 3,
+          "commit_id": null,
+          "discussion_id": null,
+          "id": 35,
+          "line_code": null,
+          "merge_request_id": 10,
+          "note": "leftover",
+          "position": {
+            "base_sha": null,
+            "head_sha": null,
+            "line_range": null,
+            "new_line": null,
+            "new_path": null,
+            "old_line": null,
+            "old_path": null,
+            "position_type": "text",
+            "start_sha": null
+          },
+          "resolve_discussion": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAF3QJMM20VZMH6JN68MH"
+        },
+        "status": 201
+      }
+    },
+    "draft_create_line_thread": {
+      "request": {
+        "json": {
+          "note": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+          "position": {
+            "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+            "new_line": 2,
+            "new_path": "app.py",
+            "old_path": "app.py",
+            "position_type": "text",
+            "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+          }
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author_id": 3,
+          "commit_id": null,
+          "discussion_id": null,
+          "id": 31,
+          "line_code": "13cce7fd076299c81b4986166f3d822791c9490e_3_2",
+          "merge_request_id": 10,
+          "note": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+          "position": {
+            "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+            "line_range": null,
+            "new_line": 2,
+            "new_path": "app.py",
+            "old_line": null,
+            "old_path": "app.py",
+            "position_type": "text",
+            "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+          },
+          "resolve_discussion": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCADZ4WW63AWKXFSWVRH1Z"
+        },
+        "status": 201
+      }
+    },
+    "draft_delete": {
+      "request": {
+        "json": null,
+        "method": "DELETE",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes/35",
+        "query": {}
+      },
+      "response": {
+        "body": "",
+        "headers": {
+          "x-request-id": "01M8RCAF58ZEJHPTQ8MJ26R6Q9"
+        },
+        "status": 204
+      }
+    },
+    "draft_list": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes",
+        "query": {}
+      },
+      "response": {
+        "body": [
+          {
+            "author_id": 3,
+            "commit_id": null,
+            "discussion_id": null,
+            "id": 31,
+            "line_code": "13cce7fd076299c81b4986166f3d822791c9490e_3_2",
+            "merge_request_id": 10,
+            "note": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+            "position": {
+              "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+              "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+              "line_range": null,
+              "new_line": 2,
+              "new_path": "app.py",
+              "old_line": null,
+              "old_path": "app.py",
+              "position_type": "text",
+              "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+            },
+            "resolve_discussion": false
+          },
+          {
+            "author_id": 3,
+            "commit_id": null,
+            "discussion_id": null,
+            "id": 32,
+            "line_code": null,
+            "merge_request_id": 10,
+            "note": "Finding B (no line)\n\n<!-- ai-review:finding F-bbbbbbbb -->",
+            "position": {
+              "base_sha": null,
+              "head_sha": null,
+              "line_range": null,
+              "new_line": null,
+              "new_path": null,
+              "old_line": null,
+              "old_path": null,
+              "position_type": "text",
+              "start_sha": null
+            },
+            "resolve_discussion": false
+          },
+          {
+            "author_id": 3,
+            "commit_id": null,
+            "discussion_id": null,
+            "id": 33,
+            "line_code": null,
+            "merge_request_id": 10,
+            "note": "bad",
+            "position": {
+              "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+              "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+              "line_range": null,
+              "new_line": 9999,
+              "new_path": "app.py",
+              "old_line": null,
+              "old_path": "app.py",
+              "position_type": "text",
+              "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+            },
+            "resolve_discussion": false
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAE53RB824SPDMVTB7E66"
+        },
+        "status": 200
+      }
+    },
+    "draft_reply_and_resolve": {
+      "request": {
+        "json": {
+          "in_reply_to_discussion_id": "76fa4a2db081d16b14f95c450609e36d66443d77",
+          "note": "\u2705 Fixed in abc1234",
+          "resolve_discussion": true
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/draft_notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author_id": 3,
+          "commit_id": null,
+          "discussion_id": "76fa4a2db081d16b14f95c450609e36d66443d77",
+          "id": 34,
+          "line_code": null,
+          "merge_request_id": 10,
+          "note": "\u2705 Fixed in abc1234",
+          "position": {
+            "base_sha": null,
+            "head_sha": null,
+            "line_range": null,
+            "new_line": null,
+            "new_path": null,
+            "old_line": null,
+            "old_path": null,
+            "position_type": "text",
+            "start_sha": null
+          },
+          "resolve_discussion": true
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAEPZ4NMVB6VS8ZTHBPN3"
+        },
+        "status": 201
+      }
+    },
+    "escape_markdown_control": {
+      "request": {
+        "json": {
+          "gfm": true,
+          "project": "ai-review-bot/ai-review-recordings",
+          "text": "Ping @developer-user about this."
+        },
+        "method": "POST",
+        "path": "/api/v4/markdown",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "html": "<p data-sourcepos=\"1:1-1:26\" dir=\"auto\">Ping <a href=\"http://localhost/developer-user\" title=\"developer-user\" class=\"gfm gfm-project_member js-user-link\" data-user=\"4\" data-original=\"@developer-user\" data-container=\"body\" data-placement=\"top\" data-reference-type=\"user\">@developer-user</a> about this.</p>"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCKN6HNHZ4YMHAXTGNXP67"
+        },
+        "status": 201
+      }
+    },
+    "escape_markdown_escaped": {
+      "request": {
+        "json": {
+          "gfm": true,
+          "project": "ai-review-bot/ai-review-recordings",
+          "text": "Ping @\u200bdeveloper-user about this.\n\n&#47;label ~ai-review-escape-check"
+        },
+        "method": "POST",
+        "path": "/api/v4/markdown",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "html": "<p data-sourcepos=\"1:1-1:29\" dir=\"auto\">Ping @\u200bdeveloper-user about this.</p>\n<p data-sourcepos=\"3:1-3:34\" dir=\"auto\">/label <span class=\"gl-label\"><a href=\"http://localhost/ai-review-bot/ai-review-recordings/-/issues?label_name=ai-review-escape-check\" title=\"\" class=\"gfm gfm-label has-tooltip gl-link gl-label-link\" data-original=\"~ai-review-escape-check\" data-link=\"false\" data-link-reference=\"false\" data-label=\"3\" data-project=\"2\" data-html=\"true\" data-container=\"body\" data-placement=\"top\" data-reference-type=\"label\"><span class=\"gl-label-text gl-label-text-light\" data-container=\"body\" data-html=\"true\" style=\"background-color: #808080\">ai-review-escape-check</span></a></span></p>"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCKN8235XPVDK8YD4D2CXM"
+        },
+        "status": 201
+      }
+    },
+    "escape_note_quick_action_control": {
+      "request": {
+        "json": {
+          "body": "/label ~ai-review-escape-control"
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "commands_changes": {
+            "add_label_ids": [
+              4
+            ]
+          },
+          "summary": [
+            "Added ~\"ai-review-escape-control\" label."
+          ]
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCKNJBF4JWVV5Q1TTS9M97"
+        },
+        "status": 202
+      }
+    },
+    "escape_note_quick_action_escaped": {
+      "request": {
+        "json": {
+          "body": "&#47;label ~ai-review-escape-check"
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author": {
+            "avatar_url": "[scrubbed]",
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "body": "&#47;label ~ai-review-escape-check",
+          "commands_changes": {},
+          "confidential": false,
+          "created_at": "2026-12-01T08:47:43.853Z",
+          "id": 55,
+          "imported": false,
+          "imported_from": "none",
+          "internal": false,
+          "noteable_id": 10,
+          "noteable_iid": 10,
+          "noteable_type": "MergeRequest",
+          "project_id": 2,
+          "resolvable": false,
+          "system": false,
+          "type": null,
+          "updated_at": "2026-12-01T08:47:43.853Z"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCKNP773PEC41GJ6PYRCPK"
+        },
+        "status": 201
+      }
+    },
+    "file_raw_missing": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/repository/files/ai-review-rules.yaml/raw",
+        "query": {
+          "ref": "main"
+        }
+      },
+      "response": {
+        "body": {
+          "message": "404 File Not Found"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCADPBN554JD87H1HSG941"
+        },
+        "status": 404
+      }
+    },
+    "file_raw_on_source": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/repository/files/services%2Fpipeline%2Froutes%2Fexports.py/raw",
+        "query": {
+          "ref": "review-1796114558"
+        }
+      },
+      "response": {
+        "body": "# exports\nVALUE = 1\n",
+        "headers": {
+          "content-type": "text/plain; charset=utf-8",
+          "x-request-id": "01M8RCADMZDER4J3A4WQRZ3BB0"
+        },
+        "status": 200
+      }
+    },
+    "get_merge_request": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "assignee": null,
+          "assignees": [],
+          "author": {
+            "avatar_url": "[scrubbed]",
+            "bot": false,
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "blocking_discussions_resolved": true,
+          "changes_count": "2",
+          "closed_at": null,
+          "closed_by": null,
+          "created_at": "2026-12-01T08:42:39.302Z",
+          "description": null,
+          "detailed_merge_status": "mergeable",
+          "diff_refs": {
+            "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+            "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+          },
+          "discussion_locked": null,
+          "downvotes": 0,
+          "draft": false,
+          "first_contribution": true,
+          "first_deployed_to_production_at": null,
+          "force_remove_source_branch": true,
+          "has_conflicts": false,
+          "head_pipeline": null,
+          "id": 10,
+          "iid": 10,
+          "imported": false,
+          "imported_from": "none",
+          "labels": [
+            "ai-review::skip",
+            "backend"
+          ],
+          "latest_build_finished_at": null,
+          "latest_build_started_at": null,
+          "merge_after": null,
+          "merge_commit_sha": null,
+          "merge_error": null,
+          "merge_status": "can_be_merged",
+          "merge_user": null,
+          "merge_when_pipeline_succeeds": false,
+          "merged_at": null,
+          "merged_by": null,
+          "milestone": null,
+          "pipeline": null,
+          "prepared_at": null,
+          "project_id": 2,
+          "reference": "!10",
+          "references": {
+            "full": "ai-review-bot/ai-review-recordings!10",
+            "relative": "!10",
+            "short": "!10"
+          },
+          "reviewers": [],
+          "sha": "d694f843817134b05f6d5f959b2d31118c529789",
+          "should_remove_source_branch": null,
+          "source_branch": "review-1796114558",
+          "source_project_id": 2,
+          "squash": false,
+          "squash_commit_sha": null,
+          "squash_on_merge": false,
+          "state": "opened",
+          "subscribed": true,
+          "target_branch": "main",
+          "target_project_id": 2,
+          "task_completion_status": {
+            "completed_count": 0,
+            "count": 0
+          },
+          "time_stats": {
+            "human_time_estimate": null,
+            "human_total_time_spent": null,
+            "time_estimate": 0,
+            "total_time_spent": 0
+          },
+          "title": "Export by user id",
+          "updated_at": "2026-12-01T08:42:39.302Z",
+          "upvotes": 0,
+          "user": {
+            "can_merge": true
+          },
+          "user_notes_count": 0,
+          "web_url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10",
+          "work_in_progress": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCADHXYXF1PD1R1CH85SEC"
+        },
+        "status": 200
+      }
+    },
+    "group_projects": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/groups/local/projects",
+        "query": {
+          "archived": "false",
+          "include_subgroups": "true",
+          "per_page": 5
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "_links": {
+              "cluster_agents": "http://localhost/api/v4/projects/1/cluster_agents",
+              "events": "http://localhost/api/v4/projects/1/events",
+              "issues": "http://localhost/api/v4/projects/1/issues",
+              "labels": "http://localhost/api/v4/projects/1/labels",
+              "members": "http://localhost/api/v4/projects/1/members",
+              "merge_requests": "http://localhost/api/v4/projects/1/merge_requests",
+              "repo_branches": "http://localhost/api/v4/projects/1/repository/branches",
+              "self": "http://localhost/api/v4/projects/1"
+            },
+            "allow_merge_on_skipped_pipeline": null,
+            "analytics_access_level": "enabled",
+            "archived": false,
+            "auto_cancel_pending_pipelines": "enabled",
+            "auto_devops_deploy_strategy": "continuous",
+            "auto_devops_enabled": true,
+            "autoclose_referenced_issues": true,
+            "automatic_rebase_enabled": false,
+            "avatar_url": null,
+            "build_git_strategy": "fetch",
+            "build_timeout": 3600,
+            "builds_access_level": "enabled",
+            "can_create_merge_request_in": true,
+            "ci_allow_fork_pipelines_to_run_in_parent_project": true,
+            "ci_config_path": null,
+            "ci_default_git_depth": 20,
+            "ci_delete_pipelines_in_seconds": null,
+            "ci_display_pipeline_variables": false,
+            "ci_forward_deployment_enabled": true,
+            "ci_forward_deployment_rollback_allowed": true,
+            "ci_id_token_sub_claim_components": [
+              "project_path",
+              "ref_type",
+              "ref"
+            ],
+            "ci_job_token_scope_enabled": false,
+            "ci_pipeline_variables_minimum_override_role": "developer",
+            "ci_push_repository_for_job_token_allowed": false,
+            "ci_separated_caches": true,
+            "ci_skip_branch_pipelines_for_mrs": false,
+            "container_expiration_policy": {
+              "cadence": "1d",
+              "enabled": false,
+              "keep_n": 10,
+              "name_regex": ".*",
+              "name_regex_keep": null,
+              "next_run_at": "2026-11-27T09:12:15.313Z",
+              "older_than": "90d"
+            },
+            "container_registry_access_level": "enabled",
+            "container_registry_enabled": true,
+            "created_at": "2026-11-26T09:12:15.301Z",
+            "creator_id": 1,
+            "default_branch": "main",
+            "description": null,
+            "description_html": "",
+            "emails_disabled": false,
+            "emails_enabled": true,
+            "empty_repo": false,
+            "enforce_auth_checks_on_uploads": true,
+            "environments_access_level": "enabled",
+            "feature_flags_access_level": "enabled",
+            "forking_access_level": "enabled",
+            "forks_count": 0,
+            "group_runners_enabled": true,
+            "http_url_to_repo": "http://localhost/local/agent-review.git",
+            "id": 1,
+            "import_status": "none",
+            "import_type": null,
+            "import_url": null,
+            "infrastructure_access_level": "enabled",
+            "issue_branch_template": null,
+            "issues_access_level": "enabled",
+            "issues_enabled": true,
+            "jobs_enabled": true,
+            "keep_latest_artifact": true,
+            "last_activity_at": "2026-11-26T09:12:15.267Z",
+            "lfs_enabled": true,
+            "marked_for_deletion_at": null,
+            "marked_for_deletion_on": null,
+            "max_artifacts_size": null,
+            "merge_commit_template": null,
+            "merge_method": "merge",
+            "merge_requests_access_level": "enabled",
+            "merge_requests_enabled": true,
+            "model_experiments_access_level": "private",
+            "model_registry_access_level": "private",
+            "monitor_access_level": "enabled",
+            "mr_default_title_template": null,
+            "name": "[scrubbed]",
+            "name_with_namespace": "local / agent-review",
+            "namespace": {
+              "avatar_url": null,
+              "full_path": "local",
+              "id": 3,
+              "kind": "group",
+              "name": "[scrubbed]",
+              "parent_id": null,
+              "path": "local",
+              "web_url": "http://localhost/groups/local"
+            },
+            "only_allow_merge_if_all_discussions_are_resolved": false,
+            "only_allow_merge_if_pipeline_succeeds": false,
+            "open_issues_count": 0,
+            "package_registry_access_level": "enabled",
+            "packages_enabled": true,
+            "pages_access_level": "private",
+            "path": "agent-review",
+            "path_with_namespace": "local/agent-review",
+            "printing_merge_request_link_enabled": true,
+            "protect_merge_request_pipelines": true,
+            "public_jobs": true,
+            "readme_url": "http://localhost/local/agent-review/-/blob/main/README.md",
+            "releases_access_level": "enabled",
+            "remove_source_branch_after_merge": true,
+            "repository_access_level": "enabled",
+            "repository_object_format": "sha1",
+            "request_access_enabled": true,
+            "resolve_outdated_diff_discussions": false,
+            "resource_group_default_process_mode": "unordered",
+            "restrict_user_defined_variables": false,
+            "runner_token_expiration_interval": null,
+            "runners_token": "GR1348941667KvGTcC46nj19yc54h",
+            "security_and_compliance_access_level": "private",
+            "service_desk_address": null,
+            "service_desk_enabled": false,
+            "shared_runners_enabled": true,
+            "shared_with_groups": [],
+            "show_diff_preview_in_email": true,
+            "snippets_access_level": "enabled",
+            "snippets_enabled": true,
+            "squash_commit_template": null,
+            "squash_option": "default_off",
+            "ssh_url_to_repo": "git@localhost:local/agent-review.git",
+            "star_count": 0,
+            "suggestion_commit_message": null,
+            "tag_list": [],
+            "topics": [],
+            "updated_at": "2026-11-26T09:26:21.334Z",
+            "visibility": "private",
+            "warn_about_potentially_unwanted_characters": true,
+            "web_url": "http://localhost/local/agent-review",
+            "wiki_access_level": "enabled",
+            "wiki_enabled": true
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/groups/local/projects?archived=false&id=local&include_ancestor_groups=false&include_subgroups=true&order_by=created_at&owned=false&page=1&per_page=5&simple=false&sort=desc&starred=false&with_custom_attributes=false&with_issues_enabled=false&with_merge_requests_enabled=false&with_shared=true>; rel=\"first\", <http://localhost/api/v4/groups/local/projects?archived=false&id=local&include_ancestor_groups=false&include_subgroups=true&order_by=created_at&owned=false&page=1&per_page=5&simple=false&sort=desc&starred=false&with_custom_attributes=false&with_issues_enabled=false&with_merge_requests_enabled=false&with_shared=true>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "5",
+          "x-request-id": "01M8RCAN1MYQ61E7M9H8P4W80Y",
+          "x-total": "1",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "hook_create": {
+      "request": {
+        "json": {
+          "enable_ssl_verification": true,
+          "note_events": true,
+          "push_events": false,
+          "token": "[scrubbed]",
+          "url": "https://ai-review.invalid/v1/gitlab-events"
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/hooks",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "alert_status": "executable",
+          "branch_filter_strategy": "wildcard",
+          "confidential_issues_events": false,
+          "confidential_note_events": null,
+          "created_at": "2026-12-01T08:42:42.870Z",
+          "custom_headers": [],
+          "custom_webhook_template": null,
+          "deployment_events": false,
+          "description": null,
+          "disabled_until": null,
+          "duo_flow_callback_enabled": false,
+          "emoji_events": false,
+          "enable_ssl_verification": true,
+          "feature_flag_events": false,
+          "id": 7,
+          "issues_events": false,
+          "job_events": false,
+          "merge_requests_events": false,
+          "milestone_events": false,
+          "name": null,
+          "note_events": true,
+          "pipeline_events": false,
+          "project_id": 2,
+          "push_events": false,
+          "push_events_branch_filter": null,
+          "releases_events": false,
+          "repository_update_events": false,
+          "resource_access_token_events": false,
+          "resource_deploy_token_events": false,
+          "signing_token_present": false,
+          "tag_push_events": false,
+          "token_present": true,
+          "url": "https://ai-review.invalid/v1/gitlab-events",
+          "url_variables": [],
+          "vulnerability_events": false,
+          "wiki_page_events": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAFPSPX96PVDAV848MKNY"
+        },
+        "status": 201
+      }
+    },
+    "hook_event_resend": {
+      "request": {
+        "json": null,
+        "method": "POST",
+        "path": "/api/v4/projects/2/hooks/7/events/16/resend",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "message": "URL is blocked: Host cannot be resolved or invalid"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCKMWBDBBTFTW6KW234KFS"
+        },
+        "status": 422
+      }
+    },
+    "hook_events": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/hooks/7/events",
+        "query": {
+          "per_page": 5
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "created_at": "2026-12-01T08:42:43.226Z",
+            "execution_duration": 0.06567242900018755,
+            "id": 14,
+            "request_data": {
+              "event_type": "note",
+              "merge_request": {
+                "assignee_id": null,
+                "assignee_ids": [],
+                "author_id": 3,
+                "blocking_discussions_resolved": true,
+                "created_at": "2026-12-01T08:42:39.302Z",
+                "description": null,
+                "detailed_merge_status": "mergeable",
+                "draft": false,
+                "file_count": 2,
+                "first_contribution": true,
+                "head_pipeline_id": null,
+                "human_time_change": null,
+                "human_time_estimate": null,
+                "human_total_time_spent": null,
+                "id": 10,
+                "iid": 10,
+                "labels": [
+                  {
+                    "color": "#6699cc",
+                    "created_at": "2026-11-27T06:06:07.389Z",
+                    "description": null,
+                    "group_id": null,
+                    "id": 2,
+                    "project_id": 2,
+                    "template": false,
+                    "title": "ai-review::skip",
+                    "type": "ProjectLabel",
+                    "updated_at": "2026-11-27T06:06:07.389Z"
+                  },
+                  {
+                    "color": "#6699cc",
+                    "created_at": "2026-11-27T06:06:07.377Z",
+                    "description": null,
+                    "group_id": null,
+                    "id": 1,
+                    "project_id": 2,
+                    "template": false,
+                    "title": "backend",
+                    "type": "ProjectLabel",
+                    "updated_at": "2026-11-27T06:06:07.377Z"
+                  }
+                ],
+                "last_commit": {
+                  "author": {
+                    "email": "[scrubbed]",
+                    "name": "[scrubbed]"
+                  },
+                  "id": "d694f843817134b05f6d5f959b2d31118c529789",
+                  "message": "export by user id",
+                  "timestamp": "2026-12-01T08:42:38+00:00",
+                  "title": "export by user id",
+                  "url": "http://localhost/ai-review-bot/ai-review-recordings/-/commit/d694f843817134b05f6d5f959b2d31118c529789"
+                },
+                "last_edited_at": null,
+                "last_edited_by_id": null,
+                "merge_commit_sha": null,
+                "merge_error": null,
+                "merge_params": {
+                  "force_remove_source_branch": true
+                },
+                "merge_status": "can_be_merged",
+                "merge_user_id": null,
+                "merge_when_pipeline_succeeds": false,
+                "merged_at": null,
+                "milestone_id": null,
+                "prepared_at": "2026-12-01T08:42:40.648Z",
+                "reviewer_ids": [],
+                "source": {
+                  "avatar_url": null,
+                  "ci_config_path": null,
+                  "default_branch": "main",
+                  "description": null,
+                  "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                  "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "id": 2,
+                  "name": "[scrubbed]",
+                  "namespace": "ai-review-bot",
+                  "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                  "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "visibility_level": 0,
+                  "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+                },
+                "source_branch": "review-1796114558",
+                "source_project_id": 2,
+                "squash_commit_sha": null,
+                "state": "opened",
+                "state_id": 1,
+                "system": false,
+                "target": {
+                  "avatar_url": null,
+                  "ci_config_path": null,
+                  "default_branch": "main",
+                  "description": null,
+                  "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                  "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "id": 2,
+                  "name": "[scrubbed]",
+                  "namespace": "ai-review-bot",
+                  "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                  "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "visibility_level": 0,
+                  "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+                },
+                "target_branch": "main",
+                "target_branch_protected": true,
+                "target_project_id": 2,
+                "time_change": 0,
+                "time_estimate": 0,
+                "title": "Export by user id",
+                "total_time_spent": 0,
+                "updated_at": "2026-12-01T08:42:40.653Z",
+                "updated_by_id": null,
+                "url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10",
+                "work_in_progress": false
+              },
+              "object_attributes": {
+                "action": "create",
+                "author_id": 3,
+                "change_position": null,
+                "commit_id": null,
+                "created_at": "2026-12-01T08:42:42.998Z",
+                "description": "/ai-review ask is the migration reversible?",
+                "discussion_id": "da4453bd2656408e0a3ef9c027ede23551c42878",
+                "id": 52,
+                "internal": false,
+                "line_code": null,
+                "note": "/ai-review ask is the migration reversible?",
+                "noteable_id": 10,
+                "noteable_type": "MergeRequest",
+                "original_position": null,
+                "position": null,
+                "project_id": 2,
+                "resolved_at": null,
+                "resolved_by_id": null,
+                "resolved_by_push": null,
+                "st_diff": null,
+                "system": false,
+                "type": null,
+                "updated_at": "2026-12-01T08:42:42.998Z",
+                "updated_by_id": null,
+                "url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10#note_52"
+              },
+              "object_kind": "note",
+              "project": {
+                "avatar_url": null,
+                "ci_config_path": null,
+                "default_branch": "main",
+                "description": null,
+                "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                "id": 2,
+                "name": "[scrubbed]",
+                "namespace": "ai-review-bot",
+                "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "visibility_level": 0,
+                "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+              },
+              "project_id": 2,
+              "repository": {
+                "description": null,
+                "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                "name": "[scrubbed]",
+                "url": "git@localhost:ai-review-bot/ai-review-recordings.git"
+              },
+              "user": {
+                "avatar_url": "[scrubbed]",
+                "email": "[scrubbed]",
+                "id": 3,
+                "name": "[scrubbed]",
+                "username": "ai-review-bot"
+              }
+            },
+            "request_headers": {
+              "Content-Type": "application/json",
+              "Idempotency-Key": "61359584-b349-4cba-949e-e12966206de2",
+              "User-Agent": "GitLab/19.6.2",
+              "X-Gitlab-Event": "Note Hook",
+              "X-Gitlab-Event-UUID": "4c4336ee-2c1b-42cf-880f-32e13f6e3211",
+              "X-Gitlab-Instance": "http://localhost",
+              "X-Gitlab-Token": "[REDACTED]",
+              "X-Gitlab-Webhook-UUID": "fc113c4e-aa1f-4fdf-8167-153468bd975b",
+              "webhook-id": "61359584-b349-4cba-949e-e12966206de2",
+              "webhook-timestamp": "1796114563"
+            },
+            "response_body": "",
+            "response_headers": {},
+            "response_status": "internal error",
+            "trigger": "note_hooks",
+            "url": "https://ai-review.invalid/v1/gitlab-events"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/hooks/7/events?id=2&page=1&per_page=5>; rel=\"first\", <http://localhost/api/v4/projects/2/hooks/7/events?id=2&page=1&per_page=5>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "5",
+          "x-request-id": "01M8RCAMVAQTJKCGRAGQHHMH95",
+          "x-total": "1",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "hook_events_later": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/hooks/7/events",
+        "query": {
+          "per_page": 20
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "created_at": "2026-12-01T08:42:48.783Z",
+            "execution_duration": 0.007753208999929484,
+            "id": 16,
+            "request_data": {
+              "event_type": "note",
+              "merge_request": {
+                "assignee_id": null,
+                "assignee_ids": [],
+                "author_id": 3,
+                "blocking_discussions_resolved": true,
+                "created_at": "2026-12-01T08:42:39.302Z",
+                "description": null,
+                "detailed_merge_status": "mergeable",
+                "draft": false,
+                "file_count": 2,
+                "first_contribution": true,
+                "head_pipeline_id": null,
+                "human_time_change": null,
+                "human_time_estimate": null,
+                "human_total_time_spent": null,
+                "id": 10,
+                "iid": 10,
+                "labels": [
+                  {
+                    "color": "#6699cc",
+                    "created_at": "2026-11-27T06:06:07.389Z",
+                    "description": null,
+                    "group_id": null,
+                    "id": 2,
+                    "project_id": 2,
+                    "template": false,
+                    "title": "ai-review::skip",
+                    "type": "ProjectLabel",
+                    "updated_at": "2026-11-27T06:06:07.389Z"
+                  },
+                  {
+                    "color": "#6699cc",
+                    "created_at": "2026-11-27T06:06:07.377Z",
+                    "description": null,
+                    "group_id": null,
+                    "id": 1,
+                    "project_id": 2,
+                    "template": false,
+                    "title": "backend",
+                    "type": "ProjectLabel",
+                    "updated_at": "2026-11-27T06:06:07.377Z"
+                  }
+                ],
+                "last_commit": {
+                  "author": {
+                    "email": "[scrubbed]",
+                    "name": "[scrubbed]"
+                  },
+                  "id": "d694f843817134b05f6d5f959b2d31118c529789",
+                  "message": "export by user id",
+                  "timestamp": "2026-12-01T08:42:38+00:00",
+                  "title": "export by user id",
+                  "url": "http://localhost/ai-review-bot/ai-review-recordings/-/commit/d694f843817134b05f6d5f959b2d31118c529789"
+                },
+                "last_edited_at": null,
+                "last_edited_by_id": null,
+                "merge_commit_sha": null,
+                "merge_error": null,
+                "merge_params": {
+                  "force_remove_source_branch": true
+                },
+                "merge_status": "can_be_merged",
+                "merge_user_id": null,
+                "merge_when_pipeline_succeeds": false,
+                "merged_at": null,
+                "milestone_id": null,
+                "prepared_at": "2026-12-01T08:42:40.648Z",
+                "reviewer_ids": [],
+                "source": {
+                  "avatar_url": null,
+                  "ci_config_path": null,
+                  "default_branch": "main",
+                  "description": null,
+                  "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                  "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "id": 2,
+                  "name": "[scrubbed]",
+                  "namespace": "ai-review-bot",
+                  "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                  "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "visibility_level": 0,
+                  "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+                },
+                "source_branch": "review-1796114558",
+                "source_project_id": 2,
+                "squash_commit_sha": null,
+                "state": "opened",
+                "state_id": 1,
+                "system": false,
+                "target": {
+                  "avatar_url": null,
+                  "ci_config_path": null,
+                  "default_branch": "main",
+                  "description": null,
+                  "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                  "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "id": 2,
+                  "name": "[scrubbed]",
+                  "namespace": "ai-review-bot",
+                  "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                  "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "visibility_level": 0,
+                  "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+                },
+                "target_branch": "main",
+                "target_branch_protected": true,
+                "target_project_id": 2,
+                "time_change": 0,
+                "time_estimate": 0,
+                "title": "Export by user id",
+                "total_time_spent": 0,
+                "updated_at": "2026-12-01T08:42:40.653Z",
+                "updated_by_id": null,
+                "url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10",
+                "work_in_progress": false
+              },
+              "object_attributes": {
+                "action": "create",
+                "author_id": 3,
+                "change_position": null,
+                "commit_id": null,
+                "created_at": "2026-12-01T08:42:48.656Z",
+                "description": "An answer.\n\n<!-- ai-review:reply 0 -->",
+                "discussion_id": "18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46",
+                "id": 54,
+                "internal": false,
+                "line_code": null,
+                "note": "An answer.\n\n<!-- ai-review:reply 0 -->",
+                "noteable_id": 10,
+                "noteable_type": "MergeRequest",
+                "original_position": null,
+                "position": null,
+                "project_id": 2,
+                "resolved_at": null,
+                "resolved_by_id": null,
+                "resolved_by_push": null,
+                "st_diff": null,
+                "system": false,
+                "type": "DiscussionNote",
+                "updated_at": "2026-12-01T08:42:48.656Z",
+                "updated_by_id": null,
+                "url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10#note_54"
+              },
+              "object_kind": "note",
+              "project": {
+                "avatar_url": null,
+                "ci_config_path": null,
+                "default_branch": "main",
+                "description": null,
+                "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                "id": 2,
+                "name": "[scrubbed]",
+                "namespace": "ai-review-bot",
+                "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "visibility_level": 0,
+                "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+              },
+              "project_id": 2,
+              "repository": {
+                "description": null,
+                "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                "name": "[scrubbed]",
+                "url": "git@localhost:ai-review-bot/ai-review-recordings.git"
+              },
+              "user": {
+                "avatar_url": "[scrubbed]",
+                "email": "[scrubbed]",
+                "id": 3,
+                "name": "[scrubbed]",
+                "username": "ai-review-bot"
+              }
+            },
+            "request_headers": {
+              "Content-Type": "application/json",
+              "Idempotency-Key": "3263261e-1cd2-40a1-a2c9-630317990f1e",
+              "User-Agent": "GitLab/19.6.2",
+              "X-Gitlab-Event": "Note Hook",
+              "X-Gitlab-Event-UUID": "e1cf3406-7634-451e-9088-9ce7a741b1d5",
+              "X-Gitlab-Instance": "http://localhost",
+              "X-Gitlab-Token": "[REDACTED]",
+              "X-Gitlab-Webhook-UUID": "82f10f4f-5e61-4c74-9d29-d0faa6892fec",
+              "webhook-id": "3263261e-1cd2-40a1-a2c9-630317990f1e",
+              "webhook-timestamp": "1796114568"
+            },
+            "response_body": "",
+            "response_headers": {},
+            "response_status": "internal error",
+            "trigger": "note_hooks",
+            "url": "https://ai-review.invalid/v1/gitlab-events"
+          },
+          {
+            "created_at": "2026-12-01T08:42:48.608Z",
+            "execution_duration": 0.01334817099996144,
+            "id": 15,
+            "request_data": {
+              "event_type": "note",
+              "merge_request": {
+                "assignee_id": null,
+                "assignee_ids": [],
+                "author_id": 3,
+                "blocking_discussions_resolved": true,
+                "created_at": "2026-12-01T08:42:39.302Z",
+                "description": null,
+                "detailed_merge_status": "mergeable",
+                "draft": false,
+                "file_count": 2,
+                "first_contribution": true,
+                "head_pipeline_id": null,
+                "human_time_change": null,
+                "human_time_estimate": null,
+                "human_total_time_spent": null,
+                "id": 10,
+                "iid": 10,
+                "labels": [
+                  {
+                    "color": "#6699cc",
+                    "created_at": "2026-11-27T06:06:07.389Z",
+                    "description": null,
+                    "group_id": null,
+                    "id": 2,
+                    "project_id": 2,
+                    "template": false,
+                    "title": "ai-review::skip",
+                    "type": "ProjectLabel",
+                    "updated_at": "2026-11-27T06:06:07.389Z"
+                  },
+                  {
+                    "color": "#6699cc",
+                    "created_at": "2026-11-27T06:06:07.377Z",
+                    "description": null,
+                    "group_id": null,
+                    "id": 1,
+                    "project_id": 2,
+                    "template": false,
+                    "title": "backend",
+                    "type": "ProjectLabel",
+                    "updated_at": "2026-11-27T06:06:07.377Z"
+                  }
+                ],
+                "last_commit": {
+                  "author": {
+                    "email": "[scrubbed]",
+                    "name": "[scrubbed]"
+                  },
+                  "id": "d694f843817134b05f6d5f959b2d31118c529789",
+                  "message": "export by user id",
+                  "timestamp": "2026-12-01T08:42:38+00:00",
+                  "title": "export by user id",
+                  "url": "http://localhost/ai-review-bot/ai-review-recordings/-/commit/d694f843817134b05f6d5f959b2d31118c529789"
+                },
+                "last_edited_at": null,
+                "last_edited_by_id": null,
+                "merge_commit_sha": null,
+                "merge_error": null,
+                "merge_params": {
+                  "force_remove_source_branch": true
+                },
+                "merge_status": "can_be_merged",
+                "merge_user_id": null,
+                "merge_when_pipeline_succeeds": false,
+                "merged_at": null,
+                "milestone_id": null,
+                "prepared_at": "2026-12-01T08:42:40.648Z",
+                "reviewer_ids": [],
+                "source": {
+                  "avatar_url": null,
+                  "ci_config_path": null,
+                  "default_branch": "main",
+                  "description": null,
+                  "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                  "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "id": 2,
+                  "name": "[scrubbed]",
+                  "namespace": "ai-review-bot",
+                  "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                  "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "visibility_level": 0,
+                  "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+                },
+                "source_branch": "review-1796114558",
+                "source_project_id": 2,
+                "squash_commit_sha": null,
+                "state": "opened",
+                "state_id": 1,
+                "system": false,
+                "target": {
+                  "avatar_url": null,
+                  "ci_config_path": null,
+                  "default_branch": "main",
+                  "description": null,
+                  "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                  "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "id": 2,
+                  "name": "[scrubbed]",
+                  "namespace": "ai-review-bot",
+                  "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                  "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "visibility_level": 0,
+                  "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+                },
+                "target_branch": "main",
+                "target_branch_protected": true,
+                "target_project_id": 2,
+                "time_change": 0,
+                "time_estimate": 0,
+                "title": "Export by user id",
+                "total_time_spent": 0,
+                "updated_at": "2026-12-01T08:42:40.653Z",
+                "updated_by_id": null,
+                "url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10",
+                "work_in_progress": false
+              },
+              "object_attributes": {
+                "action": "create",
+                "author_id": 3,
+                "change_position": null,
+                "commit_id": null,
+                "created_at": "2026-12-01T08:42:48.480Z",
+                "description": "/ai-review ask is it reversible?",
+                "discussion_id": "18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46",
+                "id": 53,
+                "internal": false,
+                "line_code": null,
+                "note": "/ai-review ask is it reversible?",
+                "noteable_id": 10,
+                "noteable_type": "MergeRequest",
+                "original_position": null,
+                "position": null,
+                "project_id": 2,
+                "resolved_at": null,
+                "resolved_by_id": null,
+                "resolved_by_push": null,
+                "st_diff": null,
+                "system": false,
+                "type": null,
+                "updated_at": "2026-12-01T08:42:48.480Z",
+                "updated_by_id": null,
+                "url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10#note_53"
+              },
+              "object_kind": "note",
+              "project": {
+                "avatar_url": null,
+                "ci_config_path": null,
+                "default_branch": "main",
+                "description": null,
+                "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                "id": 2,
+                "name": "[scrubbed]",
+                "namespace": "ai-review-bot",
+                "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "visibility_level": 0,
+                "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+              },
+              "project_id": 2,
+              "repository": {
+                "description": null,
+                "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                "name": "[scrubbed]",
+                "url": "git@localhost:ai-review-bot/ai-review-recordings.git"
+              },
+              "user": {
+                "avatar_url": "[scrubbed]",
+                "email": "[scrubbed]",
+                "id": 3,
+                "name": "[scrubbed]",
+                "username": "ai-review-bot"
+              }
+            },
+            "request_headers": {
+              "Content-Type": "application/json",
+              "Idempotency-Key": "157955f3-7c54-45c6-b605-e3242c6ee66d",
+              "User-Agent": "GitLab/19.6.2",
+              "X-Gitlab-Event": "Note Hook",
+              "X-Gitlab-Event-UUID": "15dd6e26-b816-4d18-bff4-5f410584edbb",
+              "X-Gitlab-Instance": "http://localhost",
+              "X-Gitlab-Token": "[REDACTED]",
+              "X-Gitlab-Webhook-UUID": "05c54044-2930-49a7-93db-a6171307b20c",
+              "webhook-id": "157955f3-7c54-45c6-b605-e3242c6ee66d",
+              "webhook-timestamp": "1796114568"
+            },
+            "response_body": "",
+            "response_headers": {},
+            "response_status": "internal error",
+            "trigger": "note_hooks",
+            "url": "https://ai-review.invalid/v1/gitlab-events"
+          },
+          {
+            "created_at": "2026-12-01T08:42:43.226Z",
+            "execution_duration": 0.06567242900018755,
+            "id": 14,
+            "request_data": {
+              "event_type": "note",
+              "merge_request": {
+                "assignee_id": null,
+                "assignee_ids": [],
+                "author_id": 3,
+                "blocking_discussions_resolved": true,
+                "created_at": "2026-12-01T08:42:39.302Z",
+                "description": null,
+                "detailed_merge_status": "mergeable",
+                "draft": false,
+                "file_count": 2,
+                "first_contribution": true,
+                "head_pipeline_id": null,
+                "human_time_change": null,
+                "human_time_estimate": null,
+                "human_total_time_spent": null,
+                "id": 10,
+                "iid": 10,
+                "labels": [
+                  {
+                    "color": "#6699cc",
+                    "created_at": "2026-11-27T06:06:07.389Z",
+                    "description": null,
+                    "group_id": null,
+                    "id": 2,
+                    "project_id": 2,
+                    "template": false,
+                    "title": "ai-review::skip",
+                    "type": "ProjectLabel",
+                    "updated_at": "2026-11-27T06:06:07.389Z"
+                  },
+                  {
+                    "color": "#6699cc",
+                    "created_at": "2026-11-27T06:06:07.377Z",
+                    "description": null,
+                    "group_id": null,
+                    "id": 1,
+                    "project_id": 2,
+                    "template": false,
+                    "title": "backend",
+                    "type": "ProjectLabel",
+                    "updated_at": "2026-11-27T06:06:07.377Z"
+                  }
+                ],
+                "last_commit": {
+                  "author": {
+                    "email": "[scrubbed]",
+                    "name": "[scrubbed]"
+                  },
+                  "id": "d694f843817134b05f6d5f959b2d31118c529789",
+                  "message": "export by user id",
+                  "timestamp": "2026-12-01T08:42:38+00:00",
+                  "title": "export by user id",
+                  "url": "http://localhost/ai-review-bot/ai-review-recordings/-/commit/d694f843817134b05f6d5f959b2d31118c529789"
+                },
+                "last_edited_at": null,
+                "last_edited_by_id": null,
+                "merge_commit_sha": null,
+                "merge_error": null,
+                "merge_params": {
+                  "force_remove_source_branch": true
+                },
+                "merge_status": "can_be_merged",
+                "merge_user_id": null,
+                "merge_when_pipeline_succeeds": false,
+                "merged_at": null,
+                "milestone_id": null,
+                "prepared_at": "2026-12-01T08:42:40.648Z",
+                "reviewer_ids": [],
+                "source": {
+                  "avatar_url": null,
+                  "ci_config_path": null,
+                  "default_branch": "main",
+                  "description": null,
+                  "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                  "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "id": 2,
+                  "name": "[scrubbed]",
+                  "namespace": "ai-review-bot",
+                  "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                  "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "visibility_level": 0,
+                  "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+                },
+                "source_branch": "review-1796114558",
+                "source_project_id": 2,
+                "squash_commit_sha": null,
+                "state": "opened",
+                "state_id": 1,
+                "system": false,
+                "target": {
+                  "avatar_url": null,
+                  "ci_config_path": null,
+                  "default_branch": "main",
+                  "description": null,
+                  "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                  "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                  "id": 2,
+                  "name": "[scrubbed]",
+                  "namespace": "ai-review-bot",
+                  "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                  "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                  "visibility_level": 0,
+                  "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+                },
+                "target_branch": "main",
+                "target_branch_protected": true,
+                "target_project_id": 2,
+                "time_change": 0,
+                "time_estimate": 0,
+                "title": "Export by user id",
+                "total_time_spent": 0,
+                "updated_at": "2026-12-01T08:42:40.653Z",
+                "updated_by_id": null,
+                "url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10",
+                "work_in_progress": false
+              },
+              "object_attributes": {
+                "action": "create",
+                "author_id": 3,
+                "change_position": null,
+                "commit_id": null,
+                "created_at": "2026-12-01T08:42:42.998Z",
+                "description": "/ai-review ask is the migration reversible?",
+                "discussion_id": "da4453bd2656408e0a3ef9c027ede23551c42878",
+                "id": 52,
+                "internal": false,
+                "line_code": null,
+                "note": "/ai-review ask is the migration reversible?",
+                "noteable_id": 10,
+                "noteable_type": "MergeRequest",
+                "original_position": null,
+                "position": null,
+                "project_id": 2,
+                "resolved_at": null,
+                "resolved_by_id": null,
+                "resolved_by_push": null,
+                "st_diff": null,
+                "system": false,
+                "type": null,
+                "updated_at": "2026-12-01T08:42:42.998Z",
+                "updated_by_id": null,
+                "url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/10#note_52"
+              },
+              "object_kind": "note",
+              "project": {
+                "avatar_url": null,
+                "ci_config_path": null,
+                "default_branch": "main",
+                "description": null,
+                "git_http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                "git_ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                "http_url": "http://localhost/ai-review-bot/ai-review-recordings.git",
+                "id": 2,
+                "name": "[scrubbed]",
+                "namespace": "ai-review-bot",
+                "path_with_namespace": "ai-review-bot/ai-review-recordings",
+                "ssh_url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "url": "git@localhost:ai-review-bot/ai-review-recordings.git",
+                "visibility_level": 0,
+                "web_url": "http://localhost/ai-review-bot/ai-review-recordings"
+              },
+              "project_id": 2,
+              "repository": {
+                "description": null,
+                "homepage": "http://localhost/ai-review-bot/ai-review-recordings",
+                "name": "[scrubbed]",
+                "url": "git@localhost:ai-review-bot/ai-review-recordings.git"
+              },
+              "user": {
+                "avatar_url": "[scrubbed]",
+                "email": "[scrubbed]",
+                "id": 3,
+                "name": "[scrubbed]",
+                "username": "ai-review-bot"
+              }
+            },
+            "request_headers": {
+              "Content-Type": "application/json",
+              "Idempotency-Key": "61359584-b349-4cba-949e-e12966206de2",
+              "User-Agent": "GitLab/19.6.2",
+              "X-Gitlab-Event": "Note Hook",
+              "X-Gitlab-Event-UUID": "4c4336ee-2c1b-42cf-880f-32e13f6e3211",
+              "X-Gitlab-Instance": "http://localhost",
+              "X-Gitlab-Token": "[REDACTED]",
+              "X-Gitlab-Webhook-UUID": "fc113c4e-aa1f-4fdf-8167-153468bd975b",
+              "webhook-id": "61359584-b349-4cba-949e-e12966206de2",
+              "webhook-timestamp": "1796114563"
+            },
+            "response_body": "",
+            "response_headers": {},
+            "response_status": "internal error",
+            "trigger": "note_hooks",
+            "url": "https://ai-review.invalid/v1/gitlab-events"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/hooks/7/events?id=2&page=1&per_page=20>; rel=\"first\", <http://localhost/api/v4/projects/2/hooks/7/events?id=2&page=1&per_page=20>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "20",
+          "x-request-id": "01M8RCKMTQ4P4RW0VGRJ4X7CY1",
+          "x-total": "3",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "hooks_list": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/hooks",
+        "query": {}
+      },
+      "response": {
+        "body": [
+          {
+            "alert_status": "executable",
+            "branch_filter_strategy": "wildcard",
+            "confidential_issues_events": false,
+            "confidential_note_events": null,
+            "created_at": "2026-12-01T08:42:42.870Z",
+            "custom_webhook_template": null,
+            "deployment_events": false,
+            "description": null,
+            "disabled_until": null,
+            "duo_flow_callback_enabled": false,
+            "emoji_events": false,
+            "enable_ssl_verification": true,
+            "feature_flag_events": false,
+            "id": 7,
+            "issues_events": false,
+            "job_events": false,
+            "merge_requests_events": false,
+            "milestone_events": false,
+            "name": null,
+            "note_events": true,
+            "pipeline_events": false,
+            "project_id": 2,
+            "push_events": false,
+            "push_events_branch_filter": null,
+            "releases_events": false,
+            "repository_update_events": false,
+            "resource_access_token_events": false,
+            "resource_deploy_token_events": false,
+            "signing_token_present": false,
+            "tag_push_events": false,
+            "token_present": true,
+            "url": "https://ai-review.invalid/v1/gitlab-events",
+            "vulnerability_events": false,
+            "wiki_page_events": false
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/hooks?id=2&page=1&per_page=20>; rel=\"first\", <http://localhost/api/v4/projects/2/hooks?id=2&page=1&per_page=20>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "20",
+          "x-request-id": "01M8RCAFSZCXDRPY1KQGN29281",
+          "x-total": "1",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "job_report_missing_job": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/jobs/999999999/artifacts",
+        "query": {
+          "file_type": "secret_detection"
+        }
+      },
+      "response": {
+        "body": {
+          "message": "404 Not found"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCB6BAFH0PJEXRKKS5XBDZ"
+        },
+        "status": 404
+      }
+    },
+    "job_report_sast_missing": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/jobs/8/artifacts",
+        "query": {
+          "file_type": "sast"
+        }
+      },
+      "response": {
+        "body": {
+          "message": "404 Not Found"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCB6A8Z6DAZMQJYBJGKRYA"
+        },
+        "status": 404
+      }
+    },
+    "job_report_secret_detection": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/jobs/8/artifacts",
+        "query": {
+          "file_type": "secret_detection"
+        }
+      },
+      "response": {
+        "body": {
+          "scan": {
+            "analyzer": {
+              "id": "secrets",
+              "name": "[scrubbed]",
+              "url": "https://gitlab.com/gitlab-org/security-products/analyzers/secrets",
+              "vendor": {
+                "name": "[scrubbed]"
+              },
+              "version": "7.43.2"
+            },
+            "end_time": "2026-12-01T08:43:01",
+            "observability": {
+              "events": [
+                {
+                  "bytes_scanned": 92,
+                  "commit_count": 1,
+                  "event": "collect_secrets_analyzer_scan_metrics_from_pipeline",
+                  "exit_code": 0,
+                  "git_strategy": "FetchRange",
+                  "leaks_found": 1,
+                  "pipeline_type": "FeatureBranch",
+                  "repo_size_kb": 76,
+                  "time_s": 0.384768845
+                },
+                {
+                  "custom_ruleset": false,
+                  "event": "collect_secrets_analyzer_ruleset_adoption_metrics_from_pipeline",
+                  "passthrough_auth_used": false,
+                  "passthrough_count": 0,
+                  "passthrough_types": null,
+                  "rules_version": "0.27.0"
+                }
+              ]
+            },
+            "scanner": {
+              "id": "gitleaks",
+              "name": "[scrubbed]",
+              "url": "https://github.com/gitleaks/gitleaks",
+              "vendor": {
+                "name": "[scrubbed]"
+              },
+              "version": "8.30.1"
+            },
+            "start_time": "2026-12-01T08:43:00",
+            "status": "success",
+            "type": "secret_detection"
+          },
+          "version": "15.2.4",
+          "vulnerabilities": [
+            {
+              "category": "secret_detection",
+              "confidence": "Unknown",
+              "cve": "settings.py:b34299faa47c2c5ebb4eb79441abf47c6352032ee9191f73bb4ccf5123ad4b93:AWS",
+              "description": "An AWS Access Key ID. AWS Access Key IDs come in different types: long-term IAM user access keys\n(starting with AKIA), temporary STS credentials (starting with ASIA), or AWS STS service bearer tokens. These\ncredentials are paired with Secret Access Keys to authenticate programmatic requests to AWS services. A\nmalicious actor with access to both the Access Key ID and its associated Secret Access Key can access AWS\nresources with the permissions granted to that credential, potentially leading to data breaches, resource\nmanipulation, or unauthorized charges.\n\nFor general guidance on handling security incidents with regard to leaked keys, see the GitLab\ndocumentation on\n[Credential exposure to the internet](https://docs.gitlab.com/ee/security/responding_to_security_incidents.html#credential-exposure-to-public-internet).\n\n- **For Long-term IAM Access Keys (AKIA/A3T prefix)**:\n\nTo delete a long-term IAM access key:\n\n1. Log in to the AWS Management Console at <https://console.aws.amazon.com>\n2. Navigate to the IAM service by searching for \"IAM\" in the search bar or accessing it directly at\n   <https://console.aws.amazon.com/iam>\n3. In the left navigation pane, select \"Users\" and locate the IAM user associated with the compromised key\n4. Select the username to view the user details page\n5. Navigate to the \"Security credentials\" tab\n6. In the \"Access keys\" section, find the key that matches the leaked Access Key ID\n7. Select \"Actions\" dropdown next to the key\n8. Select \"Deactivate\" to immediately disable the key, then select \"Delete\" to permanently remove it\n9. Generate a new access key pair if needed by selecting \"Create access key\"\n10. Update all applications, scripts, and systems that were using the compromised credentials with the new key\n11. Verify the old key is no longer active by checking the \"Access keys\" section shows the key as deleted\n\n- **For Temporary STS Credentials (ASIA prefix)**:\n\nTemporary credentials cannot be manually deleted but will expire automatically. To mitigate exposure:\n\n1. Log in to the AWS Management Console at <https://console.aws.amazon.com>\n2. Navigate to the IAM service at <https://console.aws.amazon.com/iam>\n3. Identify the IAM role or user that generated the temporary credentials by reviewing AWS CloudTrail logs\n4. If the credentials were generated via AssumeRole, consider attaching a deny policy to the role to prevent\n   further access until credentials expire\n5. Review and reduce the session duration policy on the role to minimize exposure window for future sessions\n6. Monitor CloudTrail logs for any unauthorized activity during the credential validity period\n7. For immediate revocation, you can revoke active sessions by attaching an inline policy to the role with\n   a condition that denies access for sessions created before the current time\n8. Update the trust policy or role permissions if the compromise indicates a broader security issue\n\n- **For All Access Key Types**:\n\nAfter remediation:\n\n1. Review AWS CloudTrail logs to identify any unauthorized activity that occurred using the compromised\n   credentials at <https://console.aws.amazon.com/cloudtrail>\n2. Check for any unauthorized resource creation, modification, or data access\n3. Implement AWS CloudWatch alarms to detect unusual API activity patterns\n4. Consider enabling Amazon GuardDuty for continuous threat detection\n5. Review and update IAM policies to follow the principle of least privilege\n\nFor information on how to manage and revoke access keys for AWS, see their\n[official documentation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_access-keys.html)\nand\n[STS temporary credentials documentation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp.html).",
+              "id": "5c1b9877c700da14dcdfc11b87bbe697fe29bc0974a2f5735b7db7e909a07366",
+              "identifiers": [
+                {
+                  "name": "[scrubbed]",
+                  "type": "gitleaks_rule_id",
+                  "value": "AWS"
+                }
+              ],
+              "location": {
+                "commit": {
+                  "author": "ai-review-bot",
+                  "date": "2026-12-01T08:42:49Z",
+                  "message": "settings with a key",
+                  "sha": "5a29f77dfb68979920960cbdc08c908d5846e939"
+                },
+                "file": "settings.py",
+                "start_line": 1
+              },
+              "name": "[scrubbed]",
+              "raw_source_code_extract": "AKIAQX4RZ7TW2YB3NM5K",
+              "scanner": {
+                "id": "gitleaks",
+                "name": "[scrubbed]"
+              },
+              "severity": "Critical"
+            }
+          ]
+        },
+        "headers": {
+          "content-type": "application/octet-stream",
+          "x-request-id": "01M8RCB68VG8VXYXD4T8B8TJC5"
+        },
+        "status": 200
+      }
+    },
+    "member_access_developer": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/local%2Fagent-review/members/all/4",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "access_level": 30,
+          "avatar_url": "[scrubbed]",
+          "created_at": "2026-11-27T05:52:45.404Z",
+          "created_by": {
+            "avatar_url": "[scrubbed]",
+            "id": 1,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "root",
+            "web_url": "http://localhost/root"
+          },
+          "expires_at": null,
+          "id": 4,
+          "locked": false,
+          "name": "[scrubbed]",
+          "public_email": null,
+          "state": "active",
+          "username": "developer-user",
+          "web_url": "http://localhost/developer-user"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCADX7Y3ZZNP6JRPGY99Q9"
+        },
+        "status": 200
+      }
+    },
+    "member_access_self": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/members/all/3",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "access_level": 50,
+          "avatar_url": "[scrubbed]",
+          "created_at": "2026-11-27T06:06:06.458Z",
+          "created_by": {
+            "avatar_url": "[scrubbed]",
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "expires_at": null,
+          "id": 3,
+          "locked": false,
+          "name": "[scrubbed]",
+          "public_email": null,
+          "state": "active",
+          "username": "ai-review-bot",
+          "web_url": "http://localhost/ai-review-bot"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCADRRSJZJ91Y3RT4DR90X"
+        },
+        "status": 200
+      }
+    },
+    "member_access_unknown": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/members/all/999999999",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "message": "404 Not found"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCADT9DFTQEPDF93YBDTP3"
+        },
+        "status": 404
+      }
+    },
+    "mr_missing": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/999999",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "message": "404 Not found"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCADVD27FJ8X2S8XWBGPMJ"
+        },
+        "status": 404
+      }
+    },
+    "mr_versions": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/versions",
+        "query": {}
+      },
+      "response": {
+        "body": [
+          {
+            "base_commit_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "created_at": "2026-12-01T08:42:39.462Z",
+            "head_commit_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+            "id": 20,
+            "merge_request_id": 10,
+            "patch_id_sha": "582b3bc1a038902cc539d333973058de89fe1a459a74f671b17813d9b67fcbaa",
+            "real_size": "2",
+            "start_commit_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "state": "collected"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/merge_requests/10/versions?id=2&merge_request_iid=10&page=1&per_page=20>; rel=\"first\", <http://localhost/api/v4/projects/2/merge_requests/10/versions?id=2&merge_request_iid=10&page=1&per_page=20>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "20",
+          "x-request-id": "01M8RCADKTHMQ07D4746PJTN6X",
+          "x-total": "1",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "note_create_summary": {
+      "request": {
+        "json": {
+          "body": "<!-- ai-review:summary -->\n### \ud83e\udd16 AI review"
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author": {
+            "avatar_url": "[scrubbed]",
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "body": "<!-- ai-review:summary -->\n### \ud83e\udd16 AI review",
+          "commands_changes": {},
+          "confidential": false,
+          "created_at": "2026-12-01T08:42:42.421Z",
+          "id": 50,
+          "imported": false,
+          "imported_from": "none",
+          "internal": false,
+          "noteable_id": 10,
+          "noteable_iid": 10,
+          "noteable_type": "MergeRequest",
+          "project_id": 2,
+          "resolvable": false,
+          "system": false,
+          "type": null,
+          "updated_at": "2026-12-01T08:42:42.421Z"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAF89M5M69A66X3KWJP75"
+        },
+        "status": 201
+      }
+    },
+    "note_get": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/notes/50",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author": {
+            "avatar_url": "[scrubbed]",
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "body": "<!-- ai-review:summary -->\n### \ud83e\udd16 AI review (updated)",
+          "commands_changes": {},
+          "confidential": false,
+          "created_at": "2026-12-01T08:42:42.421Z",
+          "id": 50,
+          "imported": false,
+          "imported_from": "none",
+          "internal": false,
+          "noteable_id": 10,
+          "noteable_iid": 10,
+          "noteable_type": "MergeRequest",
+          "project_id": 2,
+          "resolvable": false,
+          "system": false,
+          "type": null,
+          "updated_at": "2026-12-01T08:42:42.498Z"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAN4A9QA65H6HSE2TRYJT"
+        },
+        "status": 200
+      }
+    },
+    "note_get_missing": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/notes/999999999",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "message": "404 Not found"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAN5DQPBT22JVT9K3BJC3"
+        },
+        "status": 404
+      }
+    },
+    "note_update_summary": {
+      "request": {
+        "json": {
+          "body": "<!-- ai-review:summary -->\n### \ud83e\udd16 AI review (updated)"
+        },
+        "method": "PUT",
+        "path": "/api/v4/projects/2/merge_requests/10/notes/50",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author": {
+            "avatar_url": "[scrubbed]",
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "body": "<!-- ai-review:summary -->\n### \ud83e\udd16 AI review (updated)",
+          "commands_changes": {},
+          "confidential": false,
+          "created_at": "2026-12-01T08:42:42.421Z",
+          "id": 50,
+          "imported": false,
+          "imported_from": "none",
+          "internal": false,
+          "noteable_id": 10,
+          "noteable_iid": 10,
+          "noteable_type": "MergeRequest",
+          "project_id": 2,
+          "resolvable": false,
+          "system": false,
+          "type": null,
+          "updated_at": "2026-12-01T08:42:42.498Z"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAFCNEV4XHR1AM4GEG616"
+        },
+        "status": 200
+      }
+    },
+    "notes_list": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/notes",
+        "query": {
+          "per_page": 100,
+          "sort": "asc"
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "author": {
+              "avatar_url": "[scrubbed]",
+              "id": 3,
+              "locked": false,
+              "name": "[scrubbed]",
+              "public_email": null,
+              "state": "active",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "body": "Finding A\n\n<!-- ai-review:finding F-aaaaaaaa -->",
+            "commands_changes": {},
+            "commit_id": null,
+            "confidential": false,
+            "created_at": "2026-12-01T08:42:41.310Z",
+            "id": 47,
+            "imported": false,
+            "imported_from": "none",
+            "internal": false,
+            "noteable_id": 10,
+            "noteable_iid": 10,
+            "noteable_type": "MergeRequest",
+            "position": {
+              "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+              "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+              "line_range": null,
+              "new_line": 2,
+              "new_path": "app.py",
+              "old_line": null,
+              "old_path": "app.py",
+              "position_type": "text",
+              "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+            },
+            "project_id": 2,
+            "resolvable": true,
+            "resolved": true,
+            "resolved_at": "2026-12-01T08:42:42.143Z",
+            "resolved_by": {
+              "avatar_url": "[scrubbed]",
+              "id": 3,
+              "locked": false,
+              "name": "[scrubbed]",
+              "public_email": null,
+              "state": "active",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "suggestions": [],
+            "system": false,
+            "type": "DiffNote",
+            "updated_at": "2026-12-01T08:42:42.143Z"
+          },
+          {
+            "author": {
+              "avatar_url": "[scrubbed]",
+              "id": 3,
+              "locked": false,
+              "name": "[scrubbed]",
+              "public_email": null,
+              "state": "active",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "body": "Finding B (no line)\n\n<!-- ai-review:finding F-bbbbbbbb -->",
+            "commands_changes": {},
+            "confidential": false,
+            "created_at": "2026-12-01T08:42:41.515Z",
+            "id": 48,
+            "imported": false,
+            "imported_from": "none",
+            "internal": false,
+            "noteable_id": 10,
+            "noteable_iid": 10,
+            "noteable_type": "MergeRequest",
+            "project_id": 2,
+            "resolvable": true,
+            "resolved": false,
+            "resolved_at": null,
+            "resolved_by": null,
+            "system": false,
+            "type": "DiscussionNote",
+            "updated_at": "2026-12-01T08:42:41.515Z"
+          },
+          {
+            "author": {
+              "avatar_url": "[scrubbed]",
+              "id": 3,
+              "locked": false,
+              "name": "[scrubbed]",
+              "public_email": null,
+              "state": "active",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "body": "\u2705 Fixed in abc1234",
+            "commands_changes": {},
+            "commit_id": null,
+            "confidential": false,
+            "created_at": "2026-12-01T08:42:41.876Z",
+            "id": 49,
+            "imported": false,
+            "imported_from": "none",
+            "internal": false,
+            "noteable_id": 10,
+            "noteable_iid": 10,
+            "noteable_type": "MergeRequest",
+            "position": {
+              "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+              "head_sha": "d694f843817134b05f6d5f959b2d31118c529789",
+              "line_range": null,
+              "new_line": 2,
+              "new_path": "app.py",
+              "old_line": null,
+              "old_path": "app.py",
+              "position_type": "text",
+              "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+            },
+            "project_id": 2,
+            "resolvable": true,
+            "resolved": true,
+            "resolved_at": "2026-12-01T08:42:42.143Z",
+            "resolved_by": {
+              "avatar_url": "[scrubbed]",
+              "id": 3,
+              "locked": false,
+              "name": "[scrubbed]",
+              "public_email": null,
+              "state": "active",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "suggestions": [],
+            "system": false,
+            "type": "DiffNote",
+            "updated_at": "2026-12-01T08:42:42.143Z"
+          },
+          {
+            "author": {
+              "avatar_url": "[scrubbed]",
+              "id": 3,
+              "locked": false,
+              "name": "[scrubbed]",
+              "public_email": null,
+              "state": "active",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "body": "<!-- ai-review:summary -->\n### \ud83e\udd16 AI review (updated)",
+            "commands_changes": {},
+            "confidential": false,
+            "created_at": "2026-12-01T08:42:42.421Z",
+            "id": 50,
+            "imported": false,
+            "imported_from": "none",
+            "internal": false,
+            "noteable_id": 10,
+            "noteable_iid": 10,
+            "noteable_type": "MergeRequest",
+            "project_id": 2,
+            "resolvable": false,
+            "system": false,
+            "type": null,
+            "updated_at": "2026-12-01T08:42:42.498Z"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/merge_requests/10/notes?activity_filter=all_notes&id=2&noteable_id=10&order_by=created_at&page=1&per_page=100&sort=asc>; rel=\"first\", <http://localhost/api/v4/projects/2/merge_requests/10/notes?activity_filter=all_notes&id=2&noteable_id=10&order_by=created_at&page=1&per_page=100&sort=asc>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "100",
+          "x-request-id": "01M8RCAFG2Y0YA23644GSSC1GZ",
+          "x-total": "4",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "pipeline_jobs": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/pipelines/5/jobs",
+        "query": {
+          "include_retried": "true",
+          "per_page": 100
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "allow_failure": true,
+            "archived": false,
+            "artifacts": [
+              {
+                "file_format": "zip",
+                "file_type": "archive",
+                "filename": "artifacts.zip",
+                "size": 2641
+              },
+              {
+                "file_format": "gzip",
+                "file_type": "metadata",
+                "filename": "metadata.gz",
+                "size": 191
+              },
+              {
+                "file_format": "raw",
+                "file_type": "secret_detection",
+                "filename": "gl-secret-detection-report.json",
+                "size": 5458
+              }
+            ],
+            "artifacts_expire_at": "2026-12-31T08:43:01.827Z",
+            "artifacts_file": {
+              "filename": "artifacts.zip",
+              "size": 2641
+            },
+            "commit": {
+              "author_email": "[scrubbed]",
+              "author_name": "[scrubbed]",
+              "authored_date": "2026-12-01T08:42:49.000+00:00",
+              "committed_date": "2026-12-01T08:42:49.000+00:00",
+              "committer_email": "[scrubbed]",
+              "committer_name": "[scrubbed]",
+              "created_at": "2026-12-01T08:42:49.000+00:00",
+              "extended_trailers": {},
+              "id": "5a29f77dfb68979920960cbdc08c908d5846e939",
+              "message": "settings with a key",
+              "parent_ids": [
+                "13865bb8b871c709463dadec7cf909c646a91ef0"
+              ],
+              "short_id": "5a29f77d",
+              "title": "settings with a key",
+              "trailers": {},
+              "web_url": "http://localhost/ai-review-bot/ai-review-recordings/-/commit/5a29f77dfb68979920960cbdc08c908d5846e939"
+            },
+            "coverage": null,
+            "created_at": "2026-12-01T08:42:49.441Z",
+            "duration": 9.236575,
+            "erased_at": null,
+            "finished_at": "2026-12-01T08:43:02.054Z",
+            "id": 8,
+            "name": "[scrubbed]",
+            "pipeline": {
+              "created_at": "2026-12-01T08:42:49.388Z",
+              "id": 5,
+              "iid": 4,
+              "project_id": 2,
+              "ref": "pipeline-1796114569",
+              "sha": "5a29f77dfb68979920960cbdc08c908d5846e939",
+              "source": "push",
+              "status": "success",
+              "updated_at": "2026-12-01T08:43:02.142Z",
+              "web_url": "http://localhost/ai-review-bot/ai-review-recordings/-/pipelines/5"
+            },
+            "project": {
+              "ci_job_token_scope_enabled": false
+            },
+            "queued_duration": 3.16411,
+            "ref": "pipeline-1796114569",
+            "runner": {
+              "active": true,
+              "created_at": "2026-11-26T09:12:52.531Z",
+              "created_by": {
+                "avatar_url": "[scrubbed]",
+                "id": 1,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "root",
+                "web_url": "http://localhost/root"
+              },
+              "description": "local runner",
+              "id": 1,
+              "ip_address": null,
+              "is_shared": false,
+              "job_execution_status": "idle",
+              "name": null,
+              "online": true,
+              "paused": false,
+              "runner_type": "project_type",
+              "status": "online"
+            },
+            "runner_manager": {
+              "architecture": "amd64",
+              "contacted_at": "2026-12-01T08:43:02.101Z",
+              "created_at": "2026-11-26T09:13:46.337Z",
+              "id": 1,
+              "ip_address": "127.0.0.1",
+              "job_execution_status": "idle",
+              "platform": "linux",
+              "revision": "9afb29f8",
+              "status": "online",
+              "system_id": "s_1b519dfddcb2",
+              "version": "19.6.1"
+            },
+            "stage": "test",
+            "started_at": "2026-12-01T08:42:52.817Z",
+            "status": "success",
+            "tag": false,
+            "tag_list": [],
+            "user": {
+              "avatar_url": "[scrubbed]",
+              "bio": "[scrubbed]",
+              "bot": false,
+              "created_at": "2026-11-27T05:45:50.842Z",
+              "discord": "[scrubbed]",
+              "followers": 0,
+              "following": 0,
+              "github": "[scrubbed]",
+              "id": 3,
+              "job_title": "[scrubbed]",
+              "linkedin": "[scrubbed]",
+              "local_time": null,
+              "location": "[scrubbed]",
+              "locked": false,
+              "name": "[scrubbed]",
+              "organization": "[scrubbed]",
+              "pronouns": null,
+              "public_email": null,
+              "state": "active",
+              "twitter": "[scrubbed]",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot",
+              "website_url": "[scrubbed]",
+              "work_information": null
+            },
+            "web_url": "http://localhost/ai-review-bot/ai-review-recordings/-/jobs/8"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/pipelines/5/jobs?id=2&include_retried=true&page=1&per_page=100&pipeline_id=5>; rel=\"first\", <http://localhost/api/v4/projects/2/pipelines/5/jobs?id=2&include_retried=true&page=1&per_page=100&pipeline_id=5>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "100",
+          "x-request-id": "01M8RCB65BKQEZ4SP48GPP5N8J",
+          "x-total": "1",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "pipeline_jobs_missing": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/pipelines/999999999/jobs",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "message": "404 Not found"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCB67MYAVN9FNM0XA30HS1"
+        },
+        "status": 404
+      }
+    },
+    "pipeline_mr": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/11",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "assignee": null,
+          "assignees": [],
+          "author": {
+            "avatar_url": "[scrubbed]",
+            "bot": false,
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "blocking_discussions_resolved": true,
+          "changes_count": "2",
+          "closed_at": null,
+          "closed_by": null,
+          "created_at": "2026-12-01T08:43:04.456Z",
+          "description": null,
+          "detailed_merge_status": "mergeable",
+          "diff_refs": {
+            "base_sha": "13865bb8b871c709463dadec7cf909c646a91ef0",
+            "head_sha": "5a29f77dfb68979920960cbdc08c908d5846e939",
+            "start_sha": "13865bb8b871c709463dadec7cf909c646a91ef0"
+          },
+          "discussion_locked": null,
+          "downvotes": 0,
+          "draft": false,
+          "first_contribution": true,
+          "first_deployed_to_production_at": null,
+          "force_remove_source_branch": true,
+          "has_conflicts": false,
+          "head_pipeline": {
+            "archived": false,
+            "before_sha": "0000000000000000000000000000000000000000",
+            "committed_at": null,
+            "coverage": null,
+            "created_at": "2026-12-01T08:42:49.388Z",
+            "detailed_status": {
+              "details_path": "/ai-review-bot/ai-review-recordings/-/pipelines/5",
+              "favicon": "/assets/ci_favicons/favicon_status_success-8451333011eee8ce9f2ab25dc487fe24a8758c694827a582f17f42b0a90446a2.png",
+              "group": "success",
+              "has_details": true,
+              "icon": "status_success",
+              "illustration": null,
+              "label": "passed",
+              "text": "Passed",
+              "tooltip": "passed"
+            },
+            "duration": 9,
+            "finished_at": "2026-12-01T08:43:02.135Z",
+            "id": 5,
+            "iid": 4,
+            "project_id": 2,
+            "queued_duration": 3,
+            "ref": "pipeline-1796114569",
+            "sha": "5a29f77dfb68979920960cbdc08c908d5846e939",
+            "source": "push",
+            "started_at": "2026-12-01T08:42:52.875Z",
+            "status": "success",
+            "tag": false,
+            "updated_at": "2026-12-01T08:43:02.142Z",
+            "user": {
+              "avatar_url": "[scrubbed]",
+              "id": 3,
+              "locked": false,
+              "name": "[scrubbed]",
+              "public_email": null,
+              "state": "active",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "web_url": "http://localhost/ai-review-bot/ai-review-recordings/-/pipelines/5",
+            "yaml_errors": null
+          },
+          "id": 11,
+          "iid": 11,
+          "imported": false,
+          "imported_from": "none",
+          "labels": [],
+          "latest_build_finished_at": null,
+          "latest_build_started_at": null,
+          "merge_after": null,
+          "merge_commit_sha": null,
+          "merge_error": null,
+          "merge_status": "can_be_merged",
+          "merge_user": null,
+          "merge_when_pipeline_succeeds": false,
+          "merged_at": null,
+          "merged_by": null,
+          "milestone": null,
+          "pipeline": null,
+          "prepared_at": "2026-12-01T08:43:04.698Z",
+          "project_id": 2,
+          "reference": "!11",
+          "references": {
+            "full": "ai-review-bot/ai-review-recordings!11",
+            "relative": "!11",
+            "short": "!11"
+          },
+          "reviewers": [],
+          "sha": "5a29f77dfb68979920960cbdc08c908d5846e939",
+          "should_remove_source_branch": null,
+          "source_branch": "pipeline-1796114569",
+          "source_project_id": 2,
+          "squash": false,
+          "squash_commit_sha": null,
+          "squash_on_merge": false,
+          "state": "opened",
+          "subscribed": true,
+          "target_branch": "main",
+          "target_project_id": 2,
+          "task_completion_status": {
+            "completed_count": 0,
+            "count": 0
+          },
+          "time_stats": {
+            "human_time_estimate": null,
+            "human_total_time_spent": null,
+            "time_estimate": 0,
+            "total_time_spent": 0
+          },
+          "title": "Settings with a key",
+          "updated_at": "2026-12-01T08:43:04.727Z",
+          "upvotes": 0,
+          "user": {
+            "can_merge": true
+          },
+          "user_notes_count": 0,
+          "web_url": "http://localhost/ai-review-bot/ai-review-recordings/-/merge_requests/11",
+          "work_in_progress": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCB634WEGCR02K42H66KQD"
+        },
+        "status": 200
+      }
+    },
+    "plain_comment_after_reply": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions/18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "id": "18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46",
+          "individual_note": false,
+          "notes": [
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "/ai-review ask is it reversible?",
+              "commands_changes": {},
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:48.480Z",
+              "id": 53,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": false,
+              "resolved_at": null,
+              "resolved_by": null,
+              "system": false,
+              "type": "DiscussionNote",
+              "updated_at": "2026-12-01T08:42:48.673Z"
+            },
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "An answer.\n\n<!-- ai-review:reply 0 -->",
+              "commands_changes": {},
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:48.656Z",
+              "id": 54,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": false,
+              "resolved_at": null,
+              "resolved_by": null,
+              "system": false,
+              "type": "DiscussionNote",
+              "updated_at": "2026-12-01T08:42:48.656Z"
+            }
+          ],
+          "resolvable": true,
+          "resolved": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCANFPEQAV2RMSBGJX4S7V"
+        },
+        "status": 200
+      }
+    },
+    "plain_comment_discussion": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions/18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "id": "18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46",
+          "individual_note": true,
+          "notes": [
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "/ai-review ask is it reversible?",
+              "commands_changes": {},
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:48.480Z",
+              "id": 53,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "project_id": 2,
+              "resolvable": false,
+              "system": false,
+              "type": null,
+              "updated_at": "2026-12-01T08:42:48.480Z"
+            }
+          ],
+          "resolvable": false
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCANBTXMYJ5M5T14VRJM1Y"
+        },
+        "status": 200
+      }
+    },
+    "projects_maintained": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects",
+        "query": {
+          "archived": "false",
+          "min_access_level": 40,
+          "per_page": 5
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "_links": {
+              "cluster_agents": "http://localhost/api/v4/projects/2/cluster_agents",
+              "events": "http://localhost/api/v4/projects/2/events",
+              "issues": "http://localhost/api/v4/projects/2/issues",
+              "labels": "http://localhost/api/v4/projects/2/labels",
+              "members": "http://localhost/api/v4/projects/2/members",
+              "merge_requests": "http://localhost/api/v4/projects/2/merge_requests",
+              "repo_branches": "http://localhost/api/v4/projects/2/repository/branches",
+              "self": "http://localhost/api/v4/projects/2"
+            },
+            "allow_merge_on_skipped_pipeline": null,
+            "analytics_access_level": "enabled",
+            "archived": false,
+            "auto_cancel_pending_pipelines": "enabled",
+            "auto_devops_deploy_strategy": "continuous",
+            "auto_devops_enabled": true,
+            "autoclose_referenced_issues": true,
+            "automatic_rebase_enabled": false,
+            "avatar_url": null,
+            "build_git_strategy": "fetch",
+            "build_timeout": 3600,
+            "builds_access_level": "enabled",
+            "can_create_merge_request_in": true,
+            "ci_allow_fork_pipelines_to_run_in_parent_project": true,
+            "ci_config_path": null,
+            "ci_default_git_depth": 20,
+            "ci_delete_pipelines_in_seconds": null,
+            "ci_display_pipeline_variables": false,
+            "ci_forward_deployment_enabled": true,
+            "ci_forward_deployment_rollback_allowed": true,
+            "ci_id_token_sub_claim_components": [
+              "project_path",
+              "ref_type",
+              "ref"
+            ],
+            "ci_job_token_scope_enabled": false,
+            "ci_pipeline_variables_minimum_override_role": "developer",
+            "ci_push_repository_for_job_token_allowed": false,
+            "ci_separated_caches": true,
+            "ci_skip_branch_pipelines_for_mrs": false,
+            "container_expiration_policy": {
+              "cadence": "1d",
+              "enabled": false,
+              "keep_n": 10,
+              "name_regex": ".*",
+              "name_regex_keep": null,
+              "next_run_at": "2026-11-28T06:06:06.388Z",
+              "older_than": "90d"
+            },
+            "container_registry_access_level": "enabled",
+            "container_registry_enabled": true,
+            "created_at": "2026-11-27T06:06:06.375Z",
+            "creator_id": 3,
+            "default_branch": "main",
+            "description": null,
+            "description_html": "",
+            "emails_disabled": false,
+            "emails_enabled": true,
+            "empty_repo": false,
+            "enforce_auth_checks_on_uploads": true,
+            "environments_access_level": "enabled",
+            "feature_flags_access_level": "enabled",
+            "forking_access_level": "enabled",
+            "forks_count": 0,
+            "group_runners_enabled": true,
+            "http_url_to_repo": "http://localhost/ai-review-bot/ai-review-recordings.git",
+            "id": 2,
+            "import_status": "none",
+            "import_type": null,
+            "import_url": null,
+            "infrastructure_access_level": "enabled",
+            "issue_branch_template": null,
+            "issues_access_level": "enabled",
+            "issues_enabled": true,
+            "jobs_enabled": true,
+            "keep_latest_artifact": true,
+            "last_activity_at": "2026-12-01T08:42:39.175Z",
+            "lfs_enabled": true,
+            "marked_for_deletion_at": null,
+            "marked_for_deletion_on": null,
+            "max_artifacts_size": null,
+            "merge_commit_template": null,
+            "merge_method": "merge",
+            "merge_requests_access_level": "enabled",
+            "merge_requests_enabled": true,
+            "model_experiments_access_level": "private",
+            "model_registry_access_level": "private",
+            "monitor_access_level": "enabled",
+            "mr_default_title_template": null,
+            "name": "[scrubbed]",
+            "name_with_namespace": "ai-review-bot / ai-review-recordings",
+            "namespace": {
+              "avatar_url": "[scrubbed]",
+              "full_path": "ai-review-bot",
+              "id": 5,
+              "kind": "user",
+              "name": "[scrubbed]",
+              "parent_id": null,
+              "path": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "only_allow_merge_if_all_discussions_are_resolved": false,
+            "only_allow_merge_if_pipeline_succeeds": false,
+            "open_issues_count": 0,
+            "owner": {
+              "avatar_url": "[scrubbed]",
+              "id": 3,
+              "locked": false,
+              "name": "[scrubbed]",
+              "public_email": null,
+              "state": "active",
+              "username": "ai-review-bot",
+              "web_url": "http://localhost/ai-review-bot"
+            },
+            "package_registry_access_level": "enabled",
+            "packages_enabled": true,
+            "pages_access_level": "private",
+            "path": "ai-review-recordings",
+            "path_with_namespace": "ai-review-bot/ai-review-recordings",
+            "permissions": {
+              "group_access": null,
+              "project_access": {
+                "access_level": 50,
+                "notification_level": 3
+              }
+            },
+            "printing_merge_request_link_enabled": true,
+            "protect_merge_request_pipelines": true,
+            "public_jobs": true,
+            "readme_url": "http://localhost/ai-review-bot/ai-review-recordings/-/blob/main/README.md",
+            "releases_access_level": "enabled",
+            "remove_source_branch_after_merge": true,
+            "repository_access_level": "enabled",
+            "repository_object_format": "sha1",
+            "request_access_enabled": true,
+            "resolve_outdated_diff_discussions": false,
+            "resource_group_default_process_mode": "unordered",
+            "restrict_user_defined_variables": false,
+            "runner_token_expiration_interval": null,
+            "runners_token": "GR1348941DfHBRGBhJxK5yEkgYN7Y",
+            "security_and_compliance_access_level": "private",
+            "service_desk_address": null,
+            "service_desk_enabled": false,
+            "shared_runners_enabled": true,
+            "shared_with_groups": [],
+            "show_diff_preview_in_email": true,
+            "snippets_access_level": "enabled",
+            "snippets_enabled": true,
+            "squash_commit_template": null,
+            "squash_option": "default_off",
+            "ssh_url_to_repo": "git@localhost:ai-review-bot/ai-review-recordings.git",
+            "star_count": 0,
+            "suggestion_commit_message": null,
+            "tag_list": [],
+            "topics": [],
+            "updated_at": "2026-12-01T08:42:39.175Z",
+            "visibility": "private",
+            "warn_about_potentially_unwanted_characters": true,
+            "web_url": "http://localhost/ai-review-bot/ai-review-recordings",
+            "wiki_access_level": "enabled",
+            "wiki_enabled": true
+          },
+          {
+            "_links": {
+              "cluster_agents": "http://localhost/api/v4/projects/1/cluster_agents",
+              "events": "http://localhost/api/v4/projects/1/events",
+              "issues": "http://localhost/api/v4/projects/1/issues",
+              "labels": "http://localhost/api/v4/projects/1/labels",
+              "members": "http://localhost/api/v4/projects/1/members",
+              "merge_requests": "http://localhost/api/v4/projects/1/merge_requests",
+              "repo_branches": "http://localhost/api/v4/projects/1/repository/branches",
+              "self": "http://localhost/api/v4/projects/1"
+            },
+            "allow_merge_on_skipped_pipeline": null,
+            "analytics_access_level": "enabled",
+            "archived": false,
+            "auto_cancel_pending_pipelines": "enabled",
+            "auto_devops_deploy_strategy": "continuous",
+            "auto_devops_enabled": true,
+            "autoclose_referenced_issues": true,
+            "automatic_rebase_enabled": false,
+            "avatar_url": null,
+            "build_git_strategy": "fetch",
+            "build_timeout": 3600,
+            "builds_access_level": "enabled",
+            "can_create_merge_request_in": true,
+            "ci_allow_fork_pipelines_to_run_in_parent_project": true,
+            "ci_config_path": null,
+            "ci_default_git_depth": 20,
+            "ci_delete_pipelines_in_seconds": null,
+            "ci_display_pipeline_variables": false,
+            "ci_forward_deployment_enabled": true,
+            "ci_forward_deployment_rollback_allowed": true,
+            "ci_id_token_sub_claim_components": [
+              "project_path",
+              "ref_type",
+              "ref"
+            ],
+            "ci_job_token_scope_enabled": false,
+            "ci_pipeline_variables_minimum_override_role": "developer",
+            "ci_push_repository_for_job_token_allowed": false,
+            "ci_separated_caches": true,
+            "ci_skip_branch_pipelines_for_mrs": false,
+            "container_expiration_policy": {
+              "cadence": "1d",
+              "enabled": false,
+              "keep_n": 10,
+              "name_regex": ".*",
+              "name_regex_keep": null,
+              "next_run_at": "2026-11-27T09:12:15.313Z",
+              "older_than": "90d"
+            },
+            "container_registry_access_level": "enabled",
+            "container_registry_enabled": true,
+            "created_at": "2026-11-26T09:12:15.301Z",
+            "creator_id": 1,
+            "default_branch": "main",
+            "description": null,
+            "description_html": "",
+            "emails_disabled": false,
+            "emails_enabled": true,
+            "empty_repo": false,
+            "enforce_auth_checks_on_uploads": true,
+            "environments_access_level": "enabled",
+            "feature_flags_access_level": "enabled",
+            "forking_access_level": "enabled",
+            "forks_count": 0,
+            "group_runners_enabled": true,
+            "http_url_to_repo": "http://localhost/local/agent-review.git",
+            "id": 1,
+            "import_status": "none",
+            "import_type": null,
+            "import_url": null,
+            "infrastructure_access_level": "enabled",
+            "issue_branch_template": null,
+            "issues_access_level": "enabled",
+            "issues_enabled": true,
+            "jobs_enabled": true,
+            "keep_latest_artifact": true,
+            "last_activity_at": "2026-11-26T09:12:15.267Z",
+            "lfs_enabled": true,
+            "marked_for_deletion_at": null,
+            "marked_for_deletion_on": null,
+            "max_artifacts_size": null,
+            "merge_commit_template": null,
+            "merge_method": "merge",
+            "merge_requests_access_level": "enabled",
+            "merge_requests_enabled": true,
+            "model_experiments_access_level": "private",
+            "model_registry_access_level": "private",
+            "monitor_access_level": "enabled",
+            "mr_default_title_template": null,
+            "name": "[scrubbed]",
+            "name_with_namespace": "local / agent-review",
+            "namespace": {
+              "avatar_url": null,
+              "full_path": "local",
+              "id": 3,
+              "kind": "group",
+              "name": "[scrubbed]",
+              "parent_id": null,
+              "path": "local",
+              "web_url": "http://localhost/groups/local"
+            },
+            "only_allow_merge_if_all_discussions_are_resolved": false,
+            "only_allow_merge_if_pipeline_succeeds": false,
+            "open_issues_count": 0,
+            "package_registry_access_level": "enabled",
+            "packages_enabled": true,
+            "pages_access_level": "private",
+            "path": "agent-review",
+            "path_with_namespace": "local/agent-review",
+            "permissions": {
+              "group_access": {
+                "access_level": 40,
+                "notification_level": 3
+              },
+              "project_access": null
+            },
+            "printing_merge_request_link_enabled": true,
+            "protect_merge_request_pipelines": true,
+            "public_jobs": true,
+            "readme_url": "http://localhost/local/agent-review/-/blob/main/README.md",
+            "releases_access_level": "enabled",
+            "remove_source_branch_after_merge": true,
+            "repository_access_level": "enabled",
+            "repository_object_format": "sha1",
+            "request_access_enabled": true,
+            "resolve_outdated_diff_discussions": false,
+            "resource_group_default_process_mode": "unordered",
+            "restrict_user_defined_variables": false,
+            "runner_token_expiration_interval": null,
+            "runners_token": "GR1348941667KvGTcC46nj19yc54h",
+            "security_and_compliance_access_level": "private",
+            "service_desk_address": null,
+            "service_desk_enabled": false,
+            "shared_runners_enabled": true,
+            "shared_with_groups": [],
+            "show_diff_preview_in_email": true,
+            "snippets_access_level": "enabled",
+            "snippets_enabled": true,
+            "squash_commit_template": null,
+            "squash_option": "default_off",
+            "ssh_url_to_repo": "git@localhost:local/agent-review.git",
+            "star_count": 0,
+            "suggestion_commit_message": null,
+            "tag_list": [],
+            "topics": [],
+            "updated_at": "2026-11-26T09:26:21.334Z",
+            "visibility": "private",
+            "warn_about_potentially_unwanted_characters": true,
+            "web_url": "http://localhost/local/agent-review",
+            "wiki_access_level": "enabled",
+            "wiki_enabled": true
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects?archived=false&imported=false&membership=false&min_access_level=40&order_by=created_at&owned=false&page=1&per_page=5&simple=false&sort=desc&starred=false&statistics=false&with_custom_attributes=false&with_issues_enabled=false&with_merge_requests_enabled=false>; rel=\"first\", <http://localhost/api/v4/projects?archived=false&imported=false&membership=false&min_access_level=40&order_by=created_at&owned=false&page=1&per_page=5&simple=false&sort=desc&starred=false&statistics=false&with_custom_attributes=false&with_issues_enabled=false&with_merge_requests_enabled=false>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "5",
+          "x-request-id": "01M8RCAMX0KS9D5E3T2JB73QWH",
+          "x-total": "2",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    },
+    "reply_to_plain_comment": {
+      "request": {
+        "json": {
+          "body": "An answer.\n\n<!-- ai-review:reply 0 -->"
+        },
+        "method": "POST",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions/18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46/notes",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "author": {
+            "avatar_url": "[scrubbed]",
+            "id": 3,
+            "locked": false,
+            "name": "[scrubbed]",
+            "public_email": null,
+            "state": "active",
+            "username": "ai-review-bot",
+            "web_url": "http://localhost/ai-review-bot"
+          },
+          "body": "An answer.\n\n<!-- ai-review:reply 0 -->",
+          "commands_changes": {},
+          "confidential": false,
+          "created_at": "2026-12-01T08:42:48.656Z",
+          "id": 54,
+          "imported": false,
+          "imported_from": "none",
+          "internal": false,
+          "noteable_id": 10,
+          "noteable_iid": 10,
+          "noteable_type": "MergeRequest",
+          "project_id": 2,
+          "resolvable": true,
+          "resolved": false,
+          "resolved_at": null,
+          "resolved_by": null,
+          "system": false,
+          "type": "DiscussionNote",
+          "updated_at": "2026-12-01T08:42:48.656Z"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCAND91ZR4ZD1JMQ5Y38EF"
+        },
+        "status": 201
+      }
+    },
+    "resolve_reply_thread": {
+      "request": {
+        "json": null,
+        "method": "PUT",
+        "path": "/api/v4/projects/2/merge_requests/10/discussions/18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46",
+        "query": {
+          "resolved": "true"
+        }
+      },
+      "response": {
+        "body": {
+          "id": "18ff80f84ff34a2e4acb32aee37ad44f9fa0ba46",
+          "individual_note": false,
+          "notes": [
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "/ai-review ask is it reversible?",
+              "commands_changes": {},
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:48.480Z",
+              "id": 53,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": true,
+              "resolved_at": "2026-12-01T08:42:48.780Z",
+              "resolved_by": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "system": false,
+              "type": "DiscussionNote",
+              "updated_at": "2026-12-01T08:42:48.780Z"
+            },
+            {
+              "author": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "body": "An answer.\n\n<!-- ai-review:reply 0 -->",
+              "commands_changes": {},
+              "confidential": false,
+              "created_at": "2026-12-01T08:42:48.656Z",
+              "id": 54,
+              "imported": false,
+              "imported_from": "none",
+              "internal": false,
+              "noteable_id": 10,
+              "noteable_iid": 10,
+              "noteable_type": "MergeRequest",
+              "project_id": 2,
+              "resolvable": true,
+              "resolved": true,
+              "resolved_at": "2026-12-01T08:42:48.780Z",
+              "resolved_by": {
+                "avatar_url": "[scrubbed]",
+                "id": 3,
+                "locked": false,
+                "name": "[scrubbed]",
+                "public_email": null,
+                "state": "active",
+                "username": "ai-review-bot",
+                "web_url": "http://localhost/ai-review-bot"
+              },
+              "system": false,
+              "type": "DiscussionNote",
+              "updated_at": "2026-12-01T08:42:48.780Z"
+            }
+          ],
+          "resolvable": true,
+          "resolved": true
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01M8RCANH64XBVMV34H2EMFJT1"
+        },
+        "status": 200
+      }
+    },
+    "tree_recursive": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects/2/repository/tree",
+        "query": {
+          "per_page": 100,
+          "recursive": "true",
+          "ref": "review-1796114558"
+        }
+      },
+      "response": {
+        "body": [
+          {
+            "id": "c5b94f3488a93dab8e5223575798f2e69b1dc086",
+            "mode": "040000",
+            "name": "[scrubbed]",
+            "path": "services",
+            "type": "tree"
+          },
+          {
+            "id": "68bcd1b45ac733fe14befd01cfc870920f2bd85f",
+            "mode": "040000",
+            "name": "[scrubbed]",
+            "path": "services/pipeline",
+            "type": "tree"
+          },
+          {
+            "id": "e504414957c8998ad213df83966a5211afb73446",
+            "mode": "040000",
+            "name": "[scrubbed]",
+            "path": "services/pipeline/routes",
+            "type": "tree"
+          },
+          {
+            "id": "ec7e20325db05d158129b95d3bb23bcd959a417e",
+            "mode": "100644",
+            "name": "[scrubbed]",
+            "path": "README.md",
+            "type": "blob"
+          },
+          {
+            "id": "ddec8e2ac196a759996d61e85054685e326852a3",
+            "mode": "100644",
+            "name": "[scrubbed]",
+            "path": "app.py",
+            "type": "blob"
+          },
+          {
+            "id": "b2c4e8c8d69a4c0262d670ba66789b9d265a5fec",
+            "mode": "100644",
+            "name": "[scrubbed]",
+            "path": "services/pipeline/routes/exports.py",
+            "type": "blob"
+          }
+        ],
+        "headers": {
+          "content-type": "application/json",
+          "link": "<http://localhost/api/v4/projects/2/repository/tree?id=2&page=1&pagination=legacy&per_page=100&recursive=true&ref=review-1796114558&with_last_commit=false>; rel=\"first\", <http://localhost/api/v4/projects/2/repository/tree?id=2&page=1&pagination=legacy&per_page=100&recursive=true&ref=review-1796114558&with_last_commit=false>; rel=\"last\"",
+          "x-next-page": "",
+          "x-page": "1",
+          "x-per-page": "100",
+          "x-request-id": "01M8RCADQCHBR0AXXRA5KBYHVP",
+          "x-total": "6",
+          "x-total-pages": "1"
+        },
+        "status": 200
+      }
+    }
+  },
+  "findings": {
+    "bad_position_draft_left_behind": [
+      "bad"
+    ],
+    "escape_control_mention_linked": true,
+    "escape_control_quick_action_ran": true,
+    "escape_escaped_mention_linked": false,
+    "escape_escaped_quick_action_ran": false,
+    "escape_escaped_text_shows": true,
+    "escape_inputs": {
+      "/label ~ai-review-escape-check": "&#47;label ~ai-review-escape-check",
+      "Ping @developer-user about this.": "Ping @\u200bdeveloper-user about this."
+    },
+    "hook_checked_after_s": 300,
+    "hook_failed_delivery_attempts_later": 3,
+    "hook_resend_status": 422,
+    "mr_iid": 10,
+    "pipeline_id": 5,
+    "pipeline_mr_iid": 11,
+    "pipeline_status": "success",
+    "planted_key": "AKIAQX4RZ7TW2YB3NM5K",
+    "project_id": 2,
+    "reopen_works": true,
+    "reply_and_resolve_in_one_draft_resolves": true,
+    "reply_and_resolve_note_count": 2,
+    "secret_detection_report_found_key": true,
+    "secret_detection_report_redirected": false,
+    "version": "19.6.2"
+  },
+  "gitlab_version": "19.6.2"
+}

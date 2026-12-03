@@ -1,0 +1,26 @@
+.git
+.venv
+.idea
+.cache
+.pytest_cache
+.mypy_cache
+.ruff_cache
+**/__pycache__
+*.iml
+# Secrets — never in the repository nor in an image (test plan §7, Test credentials). Keep test credentials
+# outside the repository (%USERPROFILE%/.ai-review/); these patterns are the safety net.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+**/application_default_credentials.json
+**/*service-account*.json
+**/*service_account*.json
+**/credentials.json
+.aws/
+.gcloud/
+.secrets/

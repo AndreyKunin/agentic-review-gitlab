@@ -1,1 +1,285 @@
-"""Step 7: publish one batch review (design §3.6, §4.7)."""
+"""Step 7: publish one batch review (design §3.6, §4.7).
+
+1. Read the reviewer's threads again (the MR is the source of truth) and the MR's state (summary note, or
+   rebuilt from the threads).
+2. Plan every finding's new state and the thread actions (``application/threads.py``).
+3. Post them as one batch review: new threads, replies that resolve fixed or obsolete threads, replies that
+   reopen reappeared ones (the GitLab client deletes the bot's leftover drafts first).
+4. Edit the one summary note: the current table of findings and the hidden state block.
+
+Repeating the step changes nothing that is already there. Text that comes from the model or the MR is escaped
+before it reaches a note: a line starting with ``/`` would run a GitLab quick action as the bot, ``@name``
+would notify people, and ``<!--`` could fake one of the reviewer's hidden markers. Recorded from GitLab 19.6:
+``&#47;`` at a line start stops a quick action, but GitLab decodes ``&#64;`` and links the mention anyway, so
+mentions get a zero-width space after the ``@`` instead.
+"""
+
+import re
+from collections import Counter
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from ai_review.application.steps.model import ChangedFileData, EngineResult, FindingData
+from ai_review.application.threads import Change, ThreadPlan, ThreadRules, plan_threads
+from ai_review.domain.findings import FindingState, Severity
+from ai_review.domain.fingerprints import FindingId
+from ai_review.domain.review_state import (
+    GateState,
+    ReviewState,
+    TrackedFinding,
+    encode_finding_details,
+    finding_marker,
+)
+from ai_review.ports.gitlab import (
+    DiffRefs,
+    GitLabPort,
+    LinePosition,
+    MrSnapshot,
+    NewThread,
+    Reply,
+    ReviewItem,
+)
+from ai_review.ports.state import LoadedState, MrStateStore
+
+ICONS = {Severity.CRITICAL: "🔴", Severity.HIGH: "🟠", Severity.MEDIUM: "🟡", Severity.LOW: "⚪"}
+NO_SECRET_SCAN = (
+    "⚠️ Secret detection did not run before this review: the code was sent to the model unscanned."
+)
+_MENTION = re.compile(r"@(?=[\w.-])")
+NO_MENTION = "@\u200b"  # a zero-width space after "@": shown as "@", but GitLab sees no mention
+
+
+def safe_text(text: str) -> str:
+    """Model or MR text for a note: no quick actions, no mentions, no hidden comments."""
+    lines = []
+    for line in text.replace("<!--", "&lt;!--").split("\n"):
+        stripped = line.lstrip()
+        if stripped.startswith("/"):
+            line = line[: len(line) - len(stripped)] + "&#47;" + stripped[1:]
+        lines.append(_MENTION.sub(NO_MENTION, line))
+    return "\n".join(lines)
+
+
+def code_block(text: str, language: str = "") -> str:
+    """A fenced block that the text cannot close (the fence is longer than any backtick run in it)."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{language}\n{text.replace('<!--', '&lt;!--')}\n{fence}"
+
+
+def cell(text: str) -> str:
+    """Text for a Markdown table cell: one line, no column breaks."""
+    return safe_text(" ".join(text.split())).replace("|", "\\|")
+
+
+def _where(file: str, line: int | None) -> str:
+    return f"`{file}:{line}`" if line else f"`{file}`"
+
+
+def thread_body(finding: FindingData, *, placed: bool) -> str:
+    severity = Severity(finding.severity)
+    label = f"{severity.value.capitalize()} — {cell(finding.category)}"
+    head = f"{ICONS[severity]} **{label}** · finding `{finding.id}`"
+    if not placed:
+        head += f" · {_where(finding.file, finding.line)}"
+    parts = [head, f"**{cell(finding.title)}**", safe_text(finding.explanation_md.strip())]
+    parts.append("Evidence:\n" + code_block(finding.evidence))
+    if finding.suggestion:
+        parts.append("Suggested fix:\n" + safe_text(finding.suggestion.strip()))
+    if finding.rule_id:
+        parts.append(f"Rule: `{cell(finding.rule_id)}`")
+    tracked = TrackedFinding(
+        severity=severity,
+        state=FindingState.OPEN,
+        file=finding.file,
+        line=finding.line,
+        title=finding.title,
+        key=finding.rule_id or finding.category,
+        evidence=finding.evidence,
+        has_thread=True,
+        state_changed_sha=None,
+    )
+    parts.append(f"{finding_marker(FindingId(finding.id))}\n{encode_finding_details(tracked)}")
+    return "\n\n".join(parts)
+
+
+def reply_body(kind: str, head_sha: str) -> str:
+    short = head_sha[:7]
+    return {
+        "fixed": f"✅ Fixed in `{short}`.",
+        "obsolete": f"No longer applies: the code was changed or removed in `{short}`.",
+        "reappeared": f"⚠️ Reappeared in `{short}`.",
+    }[kind]
+
+
+def position(finding: FindingData, files: Sequence[ChangedFileData]) -> LinePosition | None:
+    if finding.line is None:
+        return None
+    old_path = next((f.old_path for f in files if f.path == finding.file and f.old_path), finding.file)
+    if finding.side == "old":
+        return LinePosition(new_path=finding.file, old_path=old_path, new_line=None, old_line=finding.line)
+    return LinePosition(new_path=finding.file, old_path=old_path, new_line=finding.line)
+
+
+def review_items(plan: ThreadPlan, result: EngineResult) -> list[ReviewItem]:
+    items: list[ReviewItem] = []
+    head = result.prepared.head_sha
+    for finding in plan.new_threads:
+        where = position(finding, result.prepared.changed_files)
+        items.append(NewThread(FindingId(finding.id), thread_body(finding, placed=where is not None), where))
+    for reply in plan.replies:
+        body = reply_body(reply.kind, head)
+        if reply.kind == "reappeared":
+            items.append(Reply(reply.discussion_id, body, reopen=True))
+        else:
+            items.append(Reply(reply.discussion_id, body, resolve=True))
+    return items
+
+
+_STATE_TEXT = {
+    FindingState.FIXED: "✅ fixed in `{sha}`",
+    FindingState.OBSOLETE: "no longer applies (`{sha}`)",
+    FindingState.ACCEPTED: "accepted",
+}
+
+
+def state_text(finding: TrackedFinding, change: Change, head_sha: str) -> str:
+    if finding.state is FindingState.OPEN:
+        if change == "reappeared":
+            return f"⚠️ reappeared in `{head_sha[:7]}`"
+        if change == "still_open":
+            return f"still open in `{head_sha[:7]}`"
+        return "open" + ("" if finding.has_thread else " (summary only)")
+    return _STATE_TEXT[finding.state].format(sha=(finding.state_changed_sha or head_sha)[:7])
+
+
+@dataclass(frozen=True)
+class SummaryExtras:
+    verdict: str | None = None  # the gate's verdict line (plan step 10)
+    notes: tuple[str, ...] = ()  # e.g. a partial review, a rebuilt state
+
+
+NOT_REVIEWED_NAMED = 10  # files named in the summary note's not-reviewed line; the rest are counted
+
+
+def not_reviewed_line(result: EngineResult) -> str:
+    """Design §4.3 step 1: what the model never saw, counted by reason and named, so nothing disappears
+    silently."""
+    reasons = Counter(f.reason for f in result.filtered)
+    paths = sorted(f.path for f in result.filtered)
+    named = ", ".join(f"`{cell(p)}`" for p in paths[:NOT_REVIEWED_NAMED])
+    more = f" and {len(paths) - NOT_REVIEWED_NAMED} more" if len(paths) > NOT_REVIEWED_NAMED else ""
+    counts = ", ".join(f"{reason} {n}" for reason, n in sorted(reasons.items()))
+    files = f"{len(paths)} file{'s' * (len(paths) != 1)}"
+    return f"**Not reviewed:** {files} ({counts}): {named}{more}."
+
+
+def summary_note(result: EngineResult, plan: ThreadPlan, extras: SummaryExtras = SummaryExtras()) -> str:
+    prepared = result.prepared
+    head = prepared.head_sha
+    files = len(prepared.changed_files)
+    added = sum(f.added_lines for f in prepared.changed_files)
+    removed = sum(f.removed_lines for f in prepared.changed_files)
+    title = f"### 🤖 AI review — `{head[:7]}`"
+    if prepared.kind != "recheck_only":
+        title += f" ({files} file{'s' * (files != 1)}, +{added} / -{removed})"
+    parts = [title, "**What changed**\n" + safe_text(result.summary.what_changed)]
+    if plan.rows:
+        rows = ["| Severity | Where | Issue | State |", "|---|---|---|---|"]
+        for finding_id in plan.rows:
+            f = plan.findings[finding_id]
+            severity = f"{ICONS[f.severity]} {f.severity.value.capitalize()}"
+            rows.append(
+                f"| {severity} | {_where(f.file, f.line)} | {cell(f.title)} "
+                f"| {state_text(f, plan.changes[finding_id], head)} |"
+            )
+        parts.append("**Findings**\n\n" + "\n".join(rows))
+    else:
+        parts.append("**Findings:** none.")
+    if result.scope is not None:
+        reviewed = ", ".join(f"`{cell(c.component)}`" for c in result.scope.affected) or "the changed files"
+        skipped = " · ".join(
+            f"skipped `{cell(c.component)}` ({cell(c.reason)})" for c in result.scope.excluded
+        )
+        parts.append(f"**Scope:** reviewed {reviewed}" + (f" · {skipped}" if skipped else ""))
+    if result.expansions:
+        read = " · ".join(
+            f"`{cell(e.path)}` ({cell(e.reason)})" + ("" if e.allowed else " — refused: limit reached")
+            for e in result.expansions
+        )
+        parts.append(f"**Read beyond the scope:** {read}")
+    if result.filtered:
+        parts.append(not_reviewed_line(result))
+    if result.investigations:
+        asked = " · ".join(
+            f"{cell(i.question)} → {cell(i.answer)} ({i.status}{', unverified' if i.unverified else ''})"
+            for i in result.investigations
+        )
+        parts.append(f"**Investigations:** {asked}")
+    if not prepared.secret_detection_ran:
+        parts.append(NO_SECRET_SCAN)
+    if extras.verdict:
+        parts.append(f"**Verdict:** {extras.verdict}")
+    parts.extend(extras.notes)
+    parts.append("<sub>Resolve a thread to accept its finding.</sub>")
+    return "\n\n".join(parts)
+
+
+type GateHook = Callable[[ThreadPlan, LoadedState], tuple[GateState, str | None, str | None]]
+
+
+@dataclass(frozen=True)
+class PublishOutcome:
+    plan: ThreadPlan
+    state: ReviewState
+    loaded: LoadedState
+    moved_to_mr: tuple[FindingId, ...]
+
+
+async def publish(
+    *,
+    gitlab: GitLabPort,
+    store: MrStateStore,
+    mr: MrSnapshot,
+    result: EngineResult,
+    rules: ThreadRules,
+    gate: GateState = GateState.NONE,
+    gate_sha: str | None = None,
+    extras: SummaryExtras = SummaryExtras(),
+    decide: GateHook | None = None,
+) -> PublishOutcome:
+    """Post one review and save the MR's state. Safe to repeat after a crash at any point.
+
+    ``decide`` (the gate check) sees the planned findings and returns the gate state, its commit and the
+    verdict line for the summary note; without it, ``gate``, ``gate_sha`` and ``extras.verdict`` are used as
+    given.
+    """
+    threads = await gitlab.list_bot_threads(mr.ref)
+    loaded = await store.load(mr.ref, threads)
+    plan = plan_threads(
+        state=loaded.state,
+        threads=threads,
+        confirmed=result.verify.confirmed,
+        rechecked=result.verify.rechecked,
+        rules=rules,
+        head_sha=result.prepared.head_sha,
+    )
+    prepared = result.prepared
+    diff_refs = mr.diff_refs or DiffRefs(
+        base_sha=prepared.merge_base, start_sha=prepared.target_sha, head_sha=prepared.head_sha
+    )
+    published = await gitlab.publish_review(mr.ref, diff_refs, review_items(plan, result))
+    verdict = extras.verdict
+    if decide is not None:
+        gate, gate_sha, verdict = decide(plan, loaded)
+    state = ReviewState(
+        gate=gate, gate_sha=gate_sha, last_reviewed_sha=prepared.head_sha, findings=plan.findings
+    )
+    notes = extras.notes
+    if loaded.origin == "rebuilt":
+        notes = (
+            *notes,
+            f"<sub>The review state was rebuilt from the threads: {cell(loaded.reason or '')}.</sub>",
+        )
+    await store.save(mr.ref, summary_note(result, plan, SummaryExtras(verdict, notes)), state)
+    return PublishOutcome(plan=plan, state=state, loaded=loaded, moved_to_mr=published.moved_to_mr)

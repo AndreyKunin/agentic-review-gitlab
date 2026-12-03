@@ -58,3 +58,16 @@ def accept_empty_suite(session: pytest.Session, exitstatus: int) -> None:
     """
     if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
         session.exitstatus = pytest.ExitCode.OK
+
+
+LIVE_SWITCH = "AI_REVIEW_LIVE"
+LIVE_DEFAULTS = "AI_REVIEW_LIVE_DEFAULTS_FILE"
+
+
+def live_skip_reason(environ: dict[str, str]) -> str | None:
+    """Why the live smoke tests (real provider, real cost) do not run; None when they are switched on."""
+    if environ.get(LIVE_SWITCH) != "1":
+        return f"live provider tests run only with {LIVE_SWITCH}=1 (they call a real provider and cost money)"
+    if not environ.get(LIVE_DEFAULTS):
+        return f"{LIVE_DEFAULTS} must name the defaults.yaml of the adapter to test"
+    return None

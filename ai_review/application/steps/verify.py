@@ -1,1 +1,289 @@
-"""Step 5: verify new candidates and recheck open findings (design §4.3)."""
+"""Step 5: verify new candidates and recheck open findings (design §4.3 step 5, D3; plan R6).
+
+**Without a call.** Duplicates (same fingerprint) are merged, keeping the highest severity. A candidate is
+rejected when its fingerprint is already tracked in the MR (a thread, a row, or accepted by a person) or when
+its line is not in the diff of the review range. An open finding whose file is gone is obsolete; one whose
+evidence (whitespace ignored) is still in the file is still present. Secret-detection findings are facts from
+the scanner and are confirmed as they are.
+
+**In groups.** Everything else is checked by ``model.verifier_model`` in as few conversations as fit:
+everything in one when it holds at most ``review.verify.max_items_per_call`` items and
+``max_tokens_per_call`` tokens; otherwise in groups by file — a file's findings checked together — run in
+parallel. Each item comes with the code around it. The verifier confirms a candidate only if the code supports
+it and may lower its severity, never raise it; for an open finding it says still present, fixed or obsolete.
+A candidate it gives no verdict for is rejected (a doubtful finding is noise); an open finding it gives no
+recheck for stays open. A group that reaches the per-review limit leaves its items unverified (the review is
+partial).
+"""
+
+import asyncio
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+
+from ai_review.application import prompts
+from ai_review.application.agent_loop import AgentLoopError
+from ai_review.application.budget_guard import ReviewLimitReached
+from ai_review.application.steps import EngineContext
+from ai_review.application.steps.model import (
+    FindingData,
+    OpenFinding,
+    PreparedReview,
+    Recheck,
+    Rejection,
+    UsageData,
+    VerdictsSubmission,
+    VerifyResult,
+)
+from ai_review.domain.code import render, snippet
+from ai_review.domain.diff import FileDiff, estimate_tokens, split_diff
+from ai_review.domain.findings import Severity
+from ai_review.domain.fingerprints import normalise_evidence
+from ai_review.ports.tools import ReviewRange
+
+VERIFY_TURNS = 3  # a group may read a little more before it answers
+DIFF_BYTES = 16_000_000
+BLOB_BYTES = 2_000_000
+CODE_LINES, CODE_MARGIN = 80, 15  # the code shown with each item
+
+
+def merge_duplicates(candidates: Sequence[FindingData]) -> list[FindingData]:
+    kept: dict[str, FindingData] = {}
+    for candidate in candidates:
+        current = kept.get(candidate.id)
+        if current is None or Severity(candidate.severity) > Severity(current.severity):
+            kept[candidate.id] = (
+                candidate if current is None else candidate.model_copy(update={"source": current.source})
+            )
+    return list(kept.values())
+
+
+def lower(reported: str, judged: str) -> str:
+    return judged if Severity(judged) < Severity(reported) else reported
+
+
+def _line_of(content: str, evidence: str) -> int | None:
+    """The first line of ``content`` with the evidence's first line; whitespace ignored, as in matching."""
+    first = next((normalise_evidence(line) for line in evidence.splitlines() if line.strip()), "")
+    for number, line in enumerate(content.splitlines(), 1):
+        if first and first in normalise_evidence(line):
+            return number
+    return None
+
+
+@dataclass(frozen=True)
+class Item:
+    label: str  # C1… for new candidates, O1… for open findings
+    file: str
+    text: str  # the description and the code around it
+    candidate: FindingData | None = None
+    open_finding: OpenFinding | None = None
+
+    @property
+    def tokens(self) -> int:
+        return estimate_tokens(self.text)
+
+
+def groups(items: Sequence[Item], max_items: int, max_tokens: int) -> list[list[Item]]:
+    """One group when everything fits; otherwise groups by file, a file's items together (split only when
+    one file alone does not fit), filled in order."""
+    if len(items) <= max_items and sum(i.tokens for i in items) <= max_tokens:
+        return [list(items)] if items else []
+    by_file: dict[str, list[Item]] = {}
+    for item in items:
+        by_file.setdefault(item.file, []).append(item)
+    chunks: list[list[Item]] = []
+    for file_items in by_file.values():
+        chunk: list[Item] = []
+        for item in file_items:
+            if chunk and (len(chunk) >= max_items or sum(i.tokens for i in chunk) + item.tokens > max_tokens):
+                chunks.append(chunk)
+                chunk = []
+            chunk.append(item)
+        chunks.append(chunk)
+    result: list[list[Item]] = []
+    for chunk in chunks:
+        current = result[-1] if result else None
+        if (
+            current is not None
+            and len(current) + len(chunk) <= max_items
+            and sum(i.tokens for i in current + chunk) <= max_tokens
+        ):
+            current.extend(chunk)
+        else:
+            result.append(list(chunk))
+    return result
+
+
+def _describe(finding: FindingData) -> str:
+    where = f"{finding.file}" + (f" line {finding.line} ({finding.side} side)" if finding.line else "")
+    rule = f"\nRule: {finding.rule_id}" if finding.rule_id else ""
+    return (
+        f"Severity: {finding.severity}\nCategory: {finding.category}{rule}\nWhere: {where}\nTitle: "
+        f"{finding.title}\n\n{finding.explanation_md}\n\nEvidence:\n{finding.evidence}"
+    )
+
+
+def _describe_open(finding: OpenFinding) -> str:
+    where = finding.file + (f" line {finding.line} (at the earlier review)" if finding.line else "")
+    return (
+        f"Severity: {finding.severity}\nWhere: {where}\nTitle: {finding.title}\n\n"
+        f"Evidence:\n{finding.evidence}"
+    )
+
+
+async def verify(
+    context: EngineContext,
+    prepared: PreparedReview,
+    candidates: Sequence[FindingData],
+    secret_findings: Sequence[FindingData],
+    tracked_ids: Collection[str],
+) -> VerifyResult:
+    review_range = ReviewRange(base=prepared.base_sha, head=prepared.head_sha)
+    files: dict[str, FileDiff] = {}
+    if prepared.changed_files:
+        diff = await context.workspace.diff(
+            prepared.base_sha, prepared.head_sha, [f.path for f in prepared.changed_files], 3, DIFF_BYTES
+        )
+        files = split_diff(diff.text)
+    heads: dict[tuple[str, str], list[str] | None] = {}
+
+    async def lines_at(ref: str, path: str) -> list[str] | None:
+        if (ref, path) not in heads:
+            entry = await context.workspace.entry(ref, path)
+            if entry is None or entry.kind != "file":
+                heads[(ref, path)] = None
+            else:
+                content, _ = await context.workspace.read_blob(entry.object_id, BLOB_BYTES)
+                heads[(ref, path)] = content.decode("utf-8", errors="replace").splitlines()
+        return heads[(ref, path)]
+
+    async def code(ref: str, path: str, line: int | None) -> str:
+        lines = await lines_at(ref, path)
+        if not lines:
+            return ""
+        first, last, _ = snippet(
+            path, lines, min(line or 1, len(lines)), max_lines=CODE_LINES, margin=CODE_MARGIN
+        )
+        return f"\nCode ({'head' if ref == prepared.head_sha else 'base'}):\n{render(lines, first, last)}"
+
+    rejected: list[Rejection] = []
+    items: list[Item] = []
+    for candidate in merge_duplicates(candidates):
+        if candidate.id in tracked_ids:
+            rejected.append(Rejection(id=candidate.id, reason="already reported in this MR"))
+        elif candidate.file not in files or not files[candidate.file].allows(candidate.line, candidate.side):
+            rejected.append(Rejection(id=candidate.id, reason="outside the review range"))
+        else:
+            ref = prepared.head_sha if candidate.side == "new" else prepared.base_sha
+            text = _describe(candidate) + await code(ref, candidate.file, candidate.line)
+            items.append(Item(f"C{len(items) + 1}", candidate.file, text, candidate=candidate))
+    rechecked: list[Recheck] = []
+    opens = 0
+    for finding in prepared.open_findings:
+        lines = await lines_at(prepared.head_sha, finding.file)
+        if lines is None:
+            rechecked.append(
+                Recheck(id=finding.id, status="obsolete", line=None, reason="the file was removed")
+            )
+            continue
+        text = "\n".join(lines)
+        if normalise_evidence(finding.evidence) in normalise_evidence(text):
+            line = _line_of(text, finding.evidence) or finding.line
+            rechecked.append(
+                Recheck(id=finding.id, status="still_present", line=line, reason="the code is unchanged")
+            )
+            continue
+        opens += 1
+        body = _describe_open(finding) + await code(prepared.head_sha, finding.file, finding.line)
+        items.append(Item(f"O{opens}", finding.file, body, open_finding=finding))
+
+    limits = context.config.verify
+    submission = context.submission(
+        "submit_verdicts", "Submit a verdict for every new finding and a recheck for every earlier one.",
+        VerdictsSubmission,
+    )  # fmt: skip
+
+    async def check(group: list[Item]) -> tuple[list[Item], VerdictsSubmission | None, UsageData, bool]:
+        new = [i for i in group if i.candidate is not None]
+        earlier = [i for i in group if i.open_finding is not None]
+        message = ""
+        if new:
+            message += "## New findings to check\n" + "\n\n".join(f"### {i.label}\n{i.text}" for i in new)
+        if earlier:
+            message += ("\n\n" if message else "") + "## Earlier findings to recheck\n"
+            message += "\n\n".join(f"### {i.label}\n{i.text}" for i in earlier)
+        try:
+            result = await context.converse(
+                system=prompts.verify_group_system(),
+                message=message,
+                submission=submission,
+                limits=context.limits(max_turns=VERIFY_TURNS),
+                tools=context.tools(review_range),
+                model=context.config.verifier_model,
+            )
+        except AgentLoopError as error:
+            return group, None, UsageData.of(error.usage), False
+        except ReviewLimitReached:
+            return group, None, UsageData(), True
+        return group, result.output, UsageData.of(result.usage), False
+
+    outcomes = await asyncio.gather(
+        *(check(g) for g in groups(items, limits.max_items_per_call, limits.max_tokens_per_call))
+    )
+    confirmed: list[FindingData] = []
+    unverified: list[str] = []
+    unrechecked: list[str] = []
+    usage = UsageData()
+    for group, answer, used, limited in outcomes:
+        usage += used
+        verdicts = {v.id.strip(): v for v in answer.verdicts} if answer else {}
+        answers = {r.id.strip(): r for r in answer.rechecks} if answer else {}
+        for item in group:
+            if item.candidate is not None:
+                verdict = verdicts.get(item.label)
+                if limited:
+                    unverified.append(item.candidate.id)
+                elif verdict is None:
+                    rejected.append(
+                        Rejection(id=item.candidate.id, reason="the verifier gave no valid verdict")
+                    )
+                elif verdict.verdict == "rejected":
+                    rejected.append(Rejection(id=item.candidate.id, reason=verdict.reason.strip()))
+                else:
+                    severity = lower(item.candidate.severity, verdict.severity)
+                    confirmed.append(item.candidate.with_severity(severity))  # type: ignore[arg-type]
+            elif item.open_finding is not None:
+                finding = item.open_finding
+                recheck = answers.get(item.label)
+                if limited:
+                    unrechecked.append(finding.id)
+                elif recheck is None:
+                    rechecked.append(
+                        Recheck(
+                            id=finding.id,
+                            status="still_present",
+                            line=finding.line,
+                            reason="could not be rechecked; kept open",
+                        )
+                    )
+                else:
+                    rechecked.append(
+                        Recheck(
+                            id=finding.id,
+                            status=recheck.status,
+                            line=recheck.line,
+                            reason=recheck.reason.strip(),
+                        )
+                    )
+    order = {f.id: n for n, f in enumerate(prepared.open_findings)}
+    rechecked.sort(key=lambda r: order.get(r.id, 0))
+    known = set(tracked_ids) | {c.id for c in confirmed}
+    confirmed += [s for s in secret_findings if s.id not in known]
+    return VerifyResult(
+        confirmed=tuple(confirmed),
+        rejected=tuple(rejected),
+        rechecked=tuple(rechecked),
+        usage=usage,
+        unverified=tuple(unverified),
+        unrechecked=tuple(unrechecked),
+    )

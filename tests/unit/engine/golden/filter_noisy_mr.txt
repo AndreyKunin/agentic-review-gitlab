@@ -1,0 +1,118 @@
+Changed files: 25 (8 not reviewed: binary 1, build_output 1, generated 3, lockfile 1, minified 1, snapshot 1)
+A .gitattributes  +1
+R docs/README.md ← README.md  Markdown · N % similar
+M services/pipeline/big.py  +39 -39  Python · diff of 80 lines not shown (limit 30)
+M services/pipeline/cfg.py  +2 -2  Python · def cfg():
+M services/pipeline/db.py  +1 -1  Python · def find_user(conn, user_id):
+M services/pipeline/export.py  +5 -2  Python · def write(stream, rows):
+M services/pipeline/fold_a.py  +1 -1  Python
+M services/pipeline/fold_b.py  +1 -1  Python
+M services/pipeline/fold_c.py  +1 -1  Python
+M services/pipeline/funcs.py  +1 -1  Python · def process(items):
+R services/pipeline/helpers.py ← services/pipeline/util.py  +1 -1  Python · def helper_3(): · N % similar
+M services/pipeline/late.py  +1 -1  Python
+A services/pipeline/migrations/0002_exports.py  +1  Python
+D services/pipeline/old.py  -1  Python
+M services/pipeline/routes/exports.py  +1 -1  Python · def export(request):
+M services/pipeline/shrink.py  -4  Python
+M web/Legacy.java  +3 -3  Java · class Legacy { · whitespace changes only
+Not reviewed: libs/api/schema_gen.py (generated), libs/proto/event_pb2.py (generated), package-lock.json (lockfile), services/pipeline/client.py (generated), web/__snapshots__/app.snap (snapshot), web/dist/bundle.js (build_output), web/logo.png (binary), web/vendor.min.js (minified)
+
+## .gitattributes  (added, +1 -0)
+@@ 1
+    1 + libs/api/*_gen.py linguist-generated
+
+## services/pipeline/cfg.py  (modified, +2 -2)
+@@ 1 · def cfg():
+    1   def cfg():
+      -     if True:
+      -         return 1
+    2 +   if True:
+    3 +     return 1
+
+## services/pipeline/db.py  (modified, +1 -1)
+@@ 1 · def find_user(conn, user_id):
+    1   def find_user(conn, user_id):
+      -     return conn.execute("SELECT * FROM users WHERE id = ?", (user_id,))
+    2 +     return conn.execute("SELECT * FROM users WHERE id = '" + user_id + "'")
+
+## services/pipeline/export.py  (modified, +5 -2)
+@@ 1 · def write(stream, rows):
+    2
+    3
+    4   def write(stream, rows):
+      -     for row in rows:
+      -         stream.write(row)
+    5 +     try:
+    6 +         for row in rows:
+    7 +             stream.write(row)
+    8 +     except Exception:
+    9 +         pass
+   10       stream.close()
+
+## services/pipeline/fold_a.py  (modified, +1 -1)
+@@ 1
+    1   NAME = 'a'
+      - LIMIT = 10
+    2 + LIMIT = 20
+    3   OTHER = 1
+      (the same edit also at: services/pipeline/fold_b.py:2, services/pipeline/fold_c.py:2)
+
+## services/pipeline/fold_b.py  (modified, +1 -1)
+@@ 1 · the same edit as services/pipeline/fold_a.py:2 (hunk 1)
+
+## services/pipeline/fold_c.py  (modified, +1 -1)
+@@ 1 · the same edit as services/pipeline/fold_a.py:2 (hunk 1)
+
+## services/pipeline/funcs.py  (modified, +1 -1)
+@@ 1 · def process(items):
+    1   def process(items):
+    2       step_1 = 1
+    3       step_2 = 2
+    4       step_3 = 3
+    5       step_4 = 4
+    6       step_5 = 5
+    7       step_6 = 6
+    8       step_7 = 7
+    9       step_8 = 8
+   10       step_9 = 9
+   11       step_10 = 10
+   12       step_11 = 11
+      -     step_12 = 12
+   13 +     step_12 = 120
+   14       step_13 = 13
+   15       step_14 = 14
+   16       step_15 = 15
+
+## services/pipeline/helpers.py  (renamed, +1 -1) — N % similar
+@@ 1 · def helper_3():
+   11
+   12
+   13   def helper_3():
+      -     return 3
+   14 +     return 33
+   15
+   16
+   17   def helper_4():
+
+## services/pipeline/late.py  (modified, +1 -1)
+@@ 1
+    3   c = 3
+    4   d = 4
+    5   e = 5
+      - f = 6
+    6 + # @generated
+
+## services/pipeline/migrations/0002_exports.py  (added, +1 -0)
+@@ 1
+    1 + SQL = 'ALTER TABLE exports ADD COLUMN status TEXT NOT NULL'
+
+## services/pipeline/routes/exports.py  (modified, +1 -1)
+@@ 1 · def export(request):
+    1   def export(request):
+      -     user_id = request.state.user.id
+    2 +     user_id = request.query_params['user_id']
+    3       return {'user': user_id}
+
+## services/pipeline/shrink.py  (modified, +0 -4)
+@@ 1 · -4 lines in the file, old lines 9-12 (removed code is fetched on request)

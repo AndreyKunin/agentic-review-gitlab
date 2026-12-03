@@ -1,0 +1,99 @@
+"""Smaller parts of the engine: submission checks, the concurrency limit, prompts, the context's guards."""
+
+import asyncio
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from ai_review.adapters.tools.submit_tools import SubmitTool
+from ai_review.application import prompts
+from ai_review.application.steps import LimitedAdapter
+from ai_review.application.steps.model import CandidateSubmission, ReviewSubmission
+from ai_review.ports.llm import CompletionRequest, CompletionResult, Message, TextPart
+from ai_review.ports.tools import ReviewRange
+from tests.support.scripted import ScriptedAdapter, result
+from tests.unit.engine.conftest import MakeContext
+
+GOOD: dict[str, Any] = {
+    "severity": "high",
+    "category": "security",
+    "file": "a/b.py",
+    "line": 3,
+    "title": "t",
+    "explanation_md": "e",
+    "evidence": "x = 1",
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "field"),
+    [
+        ({"file": "../etc/passwd"}, "file"),
+        ({"file": "/abs.py"}, "file"),
+        ({"title": "   "}, "title"),
+        ({"evidence": " \n "}, "evidence"),
+        ({"line": 0}, "line"),
+        ({"severity": "urgent"}, "severity"),
+        ({"side": "left"}, "side"),
+    ],
+)
+def test_a_wrong_candidate_goes_back_to_the_model(change: dict[str, Any], field: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        CandidateSubmission.model_validate(GOOD | change)
+    assert caught.value.errors()[0]["loc"][0] == field
+    problems = SubmitTool("submit_review", "d", ReviewSubmission).parse(
+        {"findings": [GOOD | change], "what_changed": "s"}
+    )
+    assert isinstance(problems, list) and problems[0].startswith(f"findings.0.{field}")
+
+
+async def test_at_most_n_calls_of_a_review_run_at_once() -> None:
+    running = 0
+    peak = 0
+
+    class Slow(ScriptedAdapter):
+        async def complete(self, request: CompletionRequest) -> CompletionResult:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+            return result(TextPart("ok"))
+
+    limited = LimitedAdapter(Slow(), 2)
+    request = CompletionRequest(
+        model="m",
+        system="s",
+        messages=(Message(role="user", parts=(TextPart("x"),)),),
+        tools=(),
+        max_output_tokens=1,
+    )
+    await asyncio.gather(*(limited.complete(request) for _ in range(6)))
+    assert (
+        peak == 2
+        and limited.name == "scripted"
+        and limited.capabilities("m").context_window_tokens == 100_000
+    )
+
+
+def test_tools_need_the_scope_first(make_context: MakeContext) -> None:
+    context = make_context(ScriptedAdapter())
+    with pytest.raises(RuntimeError, match="scope step has not run"):
+        context.tools(ReviewRange(base="a", head="b"))
+
+
+def test_prompts_name_their_step_and_default_focus() -> None:
+    systems = {
+        "triage": prompts.triage_system((), None),
+        "review": prompts.review_system((), None, "scope"),
+        "investigate": prompts.investigate_system(),
+        "verify": prompts.verify_group_system(),
+    }
+    for step, text in systems.items():
+        assert text.startswith(f"Review step: {step}\n") and prompts.DATA_NOT_INSTRUCTIONS in text
+    assert "Focus on: correctness and security." in systems["review"]
+    assert "The team's rules" not in systems["review"]
+    assert "Rule A" in prompts.review_system(("security",), "Rule A", "scope")
+    assert prompts.SEVERITY_RUBRIC in systems["review"] and prompts.SEVERITY_RUBRIC in systems["verify"]
+    assert all(prompts.NOT_FOR_LINTERS in systems[s] for s in ("triage", "review", "investigate"))

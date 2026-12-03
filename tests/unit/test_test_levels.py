@@ -141,3 +141,19 @@ def test_current_platform_reports_the_real_platform() -> None:
     import sys
 
     assert levels.current_platform() == sys.platform
+
+
+# ── live smoke tests ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("environ", "runs"),
+    [
+        ({}, False),
+        ({"AI_REVIEW_LIVE": "0", "AI_REVIEW_LIVE_DEFAULTS_FILE": "d.yaml"}, False),
+        ({"AI_REVIEW_LIVE": "1"}, False),
+        ({"AI_REVIEW_LIVE": "1", "AI_REVIEW_LIVE_DEFAULTS_FILE": "d.yaml"}, True),
+    ],
+)
+def test_live_tests_need_both_switches(environ: dict[str, str], runs: bool) -> None:
+    assert (levels.live_skip_reason(environ) is None) is runs

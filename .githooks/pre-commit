@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuses a commit that holds a credential (test plan §7, Test credentials).
+# Enabled per clone by the developer: git config core.hooksPath .githooks
+exec uv run --locked python -m tests.support.secret_scan --staged

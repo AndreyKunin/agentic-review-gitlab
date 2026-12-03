@@ -1,0 +1,404 @@
+"""Milestone M1 (plan step 10): a sample MR reviewed end to end, in process, against both emulators.
+
+gitlab-emu serves the MR (REST in process, git over HTTP for the real clone); llm-emu answers as the model
+through the real openai_compatible adapter. The gate check runs like the Tier 1 job: policy, clone, engine,
+thread lifecycle, verdict, one batch review and the summary note.
+"""
+
+import dataclasses
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from ai_review.adapters.config.layering import MrOverrides, effective_config, gate_config, review_config
+from ai_review.adapters.config.loader import builtin_defaults, parse_text
+from ai_review.adapters.config.schema import validate_defaults, validate_project
+from ai_review.adapters.gitlab.client import GitLabClient
+from ai_review.adapters.state.summary_note import SummaryNoteStore
+from ai_review.adapters.tools import read_only_tools
+from ai_review.adapters.tools.submit_tools import SubmitTool
+from ai_review.adapters.workspace.git_workspace import GitWorkspaceFactory
+from ai_review.application.review_orchestrator import GateCheckResult, run_gate_check
+from ai_review.domain.failures import ReviewStep
+from ai_review.domain.findings import FindingState
+from ai_review.domain.review_state import GateDecision, GateOutcome, GateState, StateBlockFound
+from ai_review.domain.secrets import SecretValue
+from ai_review.domain.verdict import Verdict
+from ai_review.ports.config import GateConfig, ReviewConfig
+from tests.emulators.llm_emu.app import Emulator, create_emulator
+from tests.emulators.llm_emu.engine import Scenario
+from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES
+from tests.support import git_commits
+from tests.support.fakes import FakeClock
+from tests.support.gitlab_world import TOKENS, World, client_for
+from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO
+from tests.unit.llm.test_adapters_with_emu import _adapter
+
+
+def configs(**labels: Any) -> tuple[ReviewConfig, GateConfig]:
+    project = validate_project(parse_text(MONOREPO_RULES.encode(), "ai-review-rules.yaml"))
+    effective = effective_config(
+        validate_defaults(builtin_defaults()), project, MrOverrides.from_mr(labels.get("labels", []))
+    )
+    return dataclasses.replace(
+        review_config(effective), model="qwen", verifier_model="qwen", triage_model="qwen"
+    ), gate_config(effective)
+
+
+@pytest.fixture
+def llm() -> Emulator:
+    emu = create_emulator()
+    emu.state.load_scenario(Scenario.model_validate(SCENARIO))
+    return emu
+
+
+@pytest.fixture
+async def llm_http(llm: Emulator) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=llm.api)) as client:
+        yield client
+
+
+async def gate_check(
+    world: World,
+    http: httpx.AsyncClient,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    work: Path,
+    **options: Any,
+) -> GateCheckResult:
+    gitlab = client_for(http)
+    review, gate = configs(labels=options.pop("labels", []))
+    snapshot = await gitlab.get_merge_request(world.ref)
+    return await run_gate_check(
+        gitlab=gitlab,
+        store=SummaryNoteStore(gitlab),
+        workspaces=GitWorkspaceFactory(
+            gitlab_url=f"http://{served}", token=SecretValue(TOKENS["bot"]), work_dir=work
+        ),
+        adapter=_adapter("openai_compatible", llm_http),
+        clock=FakeClock(),
+        review_config=options.pop("review", review),
+        gate_config=options.pop("gate", gate),
+        mr_ref=world.ref,
+        pipeline_sha=options.pop("pipeline_sha", snapshot.head_sha),
+        tool_factory=read_only_tools,
+        submission_factory=SubmitTool,
+        max_workspace_bytes=options.pop("max_workspace_bytes", 50_000_000),
+        reference="job-1",
+        **options,
+    )
+
+
+async def note_body(gitlab: GitLabClient, world: World) -> str:
+    note = await gitlab.find_summary_note(world.ref)
+    assert note is not None
+    return note.body
+
+
+async def test_the_life_of_an_mr(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    gitlab = client_for(http)
+
+    # pipeline 1: first gate check — a full review finds the critical SQL problem
+    first = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (first.decision, first.outcome, first.verdict) == (
+        GateDecision.FULL_REVIEW,
+        GateOutcome.BLOCK,
+        Verdict.BLOCKED,
+    )
+    assert first.outcome.exit_code == 1
+    assert (
+        first.message.text
+        == "❌ 1 blocking issue — pipeline failed (gate.mode: blocking, gate.fail_on: critical)"
+    )
+    threads = {t.finding_id: t for t in await gitlab.list_bot_threads(world.ref)}
+    assert len(threads) == 2  # critical SQL + high query-string finding (the verifier lowered it)
+    body = await note_body(gitlab, world)
+    assert "**Verdict:** ❌ 1 blocking issue" in body and "SQL built by concatenation" in body
+    state = (await SummaryNoteStore(gitlab).load(world.ref, list(threads.values()))).state
+    assert state is not None and first.engine is not None
+    assert (state.gate, state.gate_sha) == (GateState.BLOCKED, first.engine.prepared.head_sha)
+
+    # pipeline 2: job Retry on the same commit — the outcome is reused, no model call
+    calls = len(llm.state.log)
+    again = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (again.decision, again.outcome) == (GateDecision.REUSED, GateOutcome.BLOCK) and len(
+        llm.state.log
+    ) == calls
+
+    # the developer fixes the query; pipeline 3 re-reviews: the recheck finds it fixed, nothing new is found
+    git_commits.commit(
+        world.monorepo.repo, "planted", {"services/pipeline/db.py": BASE_FILES["services/pipeline/db.py"]}
+    )
+    world.emu.state.refresh_head(world.mr)
+    llm.state.load_scenario(Scenario.model_validate(FIX_SCENARIO))
+    third = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (third.decision, third.outcome, third.verdict) == (
+        GateDecision.RE_REVIEW,
+        GateOutcome.PASS,
+        Verdict.COMMENTED,
+    )
+    assert third.engine is not None and third.engine.prepared.kind == "re_review"
+    assert third.published is not None
+    saved = third.published.state
+    sql = next(i for i, f in saved.findings.items() if f.title == "SQL built by concatenation")
+    assert saved.findings[sql].state is FindingState.FIXED
+    sql_thread = next(t for t in await gitlab.list_bot_threads(world.ref) if t.finding_id == sql)
+    assert sql_thread.resolved and sql_thread.resolved_by_bot
+    assert saved.gate is GateState.CLEAR
+
+    # pipeline 4 on a later commit: the gate is clear — no review (until_clear)
+    git_commits.commit(world.monorepo.repo, "planted", {"services/pipeline/notes.txt": "later\n"})
+    world.emu.state.refresh_head(world.mr)
+    calls = len(llm.state.log)
+    fourth = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (fourth.decision, fourth.outcome) == (GateDecision.NOT_NEEDED, GateOutcome.PASS) and len(
+        llm.state.log
+    ) == calls
+
+
+async def test_skip_label_draft_and_older_pipeline(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    skipped = await gate_check(world, http, llm_http, served, tmp_path, labels=["ai-review::skip"])
+    assert (skipped.decision, skipped.outcome, skipped.message.text) == (
+        GateDecision.SKIPPED,
+        GateOutcome.PASS,
+        "AI review skipped: this MR has the label ai-review::skip.",
+    )
+    world.mr.draft = True
+    draft = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (draft.decision, draft.outcome) == (GateDecision.DRAFT, GateOutcome.BLOCK)
+    world.mr.draft = False
+    older = await gate_check(world, http, llm_http, served, tmp_path, pipeline_sha="0" * 40)
+    assert (older.decision, older.outcome) == (GateDecision.SUPERSEDED, GateOutcome.PASS)
+    assert llm.state.log == []  # none of them needed the model
+    assert await client_for(http).find_summary_note(world.ref) is None
+
+
+async def test_a_provider_outage_is_exit_2_and_keeps_the_gate(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    from tests.emulators.llm_emu.engine import Fault
+
+    llm.state.add_faults([Fault.model_validate({"kind": "server_error", "times": 50})])
+    result = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (result.outcome, result.outcome.exit_code, result.verdict) == (GateOutcome.ERROR, 2, Verdict.ERROR)
+    assert result.failure is not None and result.failure.step is not None
+    assert result.message.text.startswith(
+        "⚠️ AI review could not finish: the model provider (openai_compatible) was unavailable "
+        "during step 'triage'"
+    )
+    body = await note_body(client_for(http), world)
+    assert body.splitlines()[-1] == result.message.text  # the MR says what happened
+    note = await client_for(http).find_summary_note(world.ref)
+    assert note is not None and isinstance(note.state, StateBlockFound)
+    assert note.state.state.gate is GateState.NONE
+
+
+async def test_an_on_demand_review_never_blocks(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    result = await gate_check(world, http, llm_http, served, tmp_path, on_demand=True)
+    assert (result.outcome, result.verdict) == (GateOutcome.PASS, Verdict.COMMENTED)
+    assert result.message.id == "verdict.advisory"
+    assert result.published is not None and result.published.state.gate is GateState.NONE  # gate untouched
+
+
+# ── what the job does when things go wrong ───────────────────────────────────
+
+
+async def test_a_partial_review_without_a_blocker_is_exit_2(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    review, _ = configs()
+    tiny = dataclasses.replace(review, max_input_tokens=1)  # used up by the first call
+    result = await gate_check(world, http, llm_http, served, tmp_path, review=tiny)
+    assert (result.outcome, result.verdict) == (GateOutcome.ERROR, Verdict.PARTIAL)
+    assert result.failure is not None and result.failure.kind.value == "review_limit"
+    # triage was allowed (nothing spent yet); the review was not
+    assert result.message.text.startswith("◐ Partial review: the 1-token limit was reached.")
+    body = await note_body(client_for(http), world)
+    assert "**Verdict:** ◐ Partial review" in body  # published with what it has
+    note = await client_for(http).find_summary_note(world.ref)
+    assert (
+        note is not None
+        and isinstance(note.state, StateBlockFound)
+        and note.state.state.gate is GateState.NONE
+    )
+
+
+async def test_a_commit_pushed_while_cloning_supersedes_the_check(
+    world: World, http: httpx.AsyncClient, llm_http: httpx.AsyncClient, served: str, tmp_path: Path
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from ai_review.ports.workspace import WorkspaceError, WorkspaceErrorKind
+
+    class Moved:
+        @asynccontextmanager
+        async def open(self, mr: Any, max_bytes: int) -> AsyncIterator[Any]:
+            if mr is not None:  # always: GitLab moved the head after the snapshot
+                raise WorkspaceError(WorkspaceErrorKind.HEAD_MOVED, "the MR head is now 1234567")
+            yield None  # pragma: no cover
+
+    gitlab = client_for(http)
+    review, gate = configs()
+    snapshot = await gitlab.get_merge_request(world.ref)
+    result = await run_gate_check(
+        gitlab=gitlab, store=SummaryNoteStore(gitlab), workspaces=Moved(),
+        adapter=_adapter("openai_compatible", llm_http), clock=FakeClock(), review_config=review,
+        gate_config=gate, mr_ref=world.ref, pipeline_sha=snapshot.head_sha,
+        tool_factory=read_only_tools, submission_factory=SubmitTool, max_workspace_bytes=1,
+    )  # fmt: skip
+    assert (result.decision, result.outcome) == (GateDecision.SUPERSEDED, GateOutcome.PASS)
+
+
+async def test_a_failure_goes_on_top_of_the_summary_and_keeps_the_state(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    first = await gate_check(world, http, llm_http, served, tmp_path)
+    assert first.outcome is GateOutcome.BLOCK
+    git_commits.commit(world.monorepo.repo, "planted", {"services/pipeline/later.py": "x = 1\n"})
+    world.emu.state.refresh_head(world.mr)
+    failed = await gate_check(
+        world, http, llm_http, served, tmp_path, max_workspace_bytes=10
+    )  # repository too big
+    assert (failed.outcome, failed.decision) == (GateOutcome.ERROR, GateDecision.RE_REVIEW)
+    assert failed.failure is not None and failed.failure.kind.value == "workspace_limit"
+    body = await note_body(client_for(http), world)
+    visible = [line for line in body.splitlines() if not line.startswith("<!-- ai-review:")]
+    assert visible[0] == failed.message.text and "---" in visible  # failure first, the last review below
+    assert any("SQL built by concatenation" in line for line in visible)
+    note = await client_for(http).find_summary_note(world.ref)
+    assert (
+        note is not None
+        and isinstance(note.state, StateBlockFound)
+        and note.state.state.gate is GateState.BLOCKED
+    )
+
+
+async def test_gitlab_failing_while_publishing(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    import re
+
+    from tests.emulators.gitlab_emu.state import Fault as GitLabFault
+
+    world.emu.state.faults.append(
+        GitLabFault(method="POST", path=re.compile("draft_notes$"), status=503, remaining=50)
+    )
+    result = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (result.outcome, result.verdict) == (GateOutcome.ERROR, Verdict.ERROR)
+    assert result.failure is not None and (result.failure.kind.value, result.failure.step) == (
+        "gitlab_unavailable",
+        ReviewStep.PUBLISH,
+    )
+
+
+async def test_a_failing_review_names_its_step(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    from tests.emulators.llm_emu.engine import Fault
+
+    llm.state.add_faults(
+        [
+            Fault.model_validate(
+                {"kind": "auth", "match": {"system_contains": "Review step: review"}, "times": 5}
+            )
+        ]
+    )
+    result = await gate_check(world, http, llm_http, served, tmp_path)
+    assert result.failure is not None and result.failure.kind.value == "misconfigured"
+    assert result.failure.step is ReviewStep.REVIEW and result.failure.batch is None  # one conversation
+    assert result.message.text == "⚠️ AI review is misconfigured: openai_compatible rejected the credentials."
+
+
+@pytest.mark.parametrize("switch", [{"external_processing_allowed": False}, {"enabled": False}])
+async def test_an_on_demand_review_respects_the_project_switches(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+    switch: dict[str, bool],
+) -> None:
+    # test plan F-PROJ-04: a project that forbids external processing is never reviewed, not even by the
+    # manual job
+    _, gate = configs()
+    changed = dataclasses.replace(
+        gate,
+        enabled=switch.get("enabled", gate.enabled),
+        external_processing_allowed=switch.get(
+            "external_processing_allowed", gate.external_processing_allowed
+        ),
+    )
+    result = await gate_check(world, http, llm_http, served, tmp_path, on_demand=True, gate=changed)
+    assert (result.decision, result.outcome) == (GateDecision.DISABLED, GateOutcome.PASS)
+    assert llm.state.log == []  # the code never reached the model
+
+
+async def test_f_gate_05_a_person_accepting_the_blocker_clears_the_gate_without_the_model(
+    world: World, http: httpx.AsyncClient, llm: Emulator, llm_http: httpx.AsyncClient, served: str, tmp_path:
+    Path
+) -> None:  # fmt: skip
+    first = await gate_check(world, http, llm_http, served, tmp_path)
+    assert first.outcome is GateOutcome.BLOCK
+    gitlab = client_for(http)
+    assert first.published is not None
+    criticals = {i for i, f in first.published.state.findings.items() if f.severity.value == "critical"}
+    critical = next(t for t in await gitlab.list_bot_threads(world.ref) if t.finding_id in criticals)
+    dev = next(u for u in world.emu.state.users.values() if u.username == "dev")
+    world.emu.state.discussion(world.mr, critical.discussion_id).set_resolved(True, dev)
+    calls = len(llm.state.log)
+    rerun = await gate_check(world, http, llm_http, served, tmp_path)  # same commit
+    assert (rerun.outcome, rerun.decision) == (GateOutcome.PASS, GateDecision.RE_REVIEW)
+    assert len(llm.state.log) == calls  # no model call
+    assert rerun.published is not None and rerun.published.state.gate is GateState.CLEAR
+    untouched = await gate_check(world, http, llm_http, served, tmp_path)  # F-GATE-12 still holds
+    assert untouched.decision is GateDecision.REUSED and untouched.outcome is GateOutcome.PASS

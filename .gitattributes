@@ -1,0 +1,19 @@
+# Line endings: LF in the repository and in every working tree, on every platform.
+# Overrides core.autocrlf (Git for Windows sets it to true system-wide).
+* text=auto eol=lf
+
+# Windows command scripts only run with CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files: never converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.db binary
+*.sqlite binary
