@@ -1,0 +1,44 @@
+# The AI review service on one machine with Docker Compose (design §8.6). Put a TLS reverse proxy in front of
+# 127.0.0.1:8080 (Caddyfile.example) and restrict outbound traffic to DNS, GitLab and the model endpoints with
+# the host firewall or an egress proxy.
+#
+#   cp .env.example .env.local && chmod 0400 .env.local      # fill in the secrets; never in Git
+#   AI_REVIEW_IMAGE=registry.example.com/platform/ai-review@sha256:… docker compose up -d
+
+services:
+  ai-review:
+    image: ${AI_REVIEW_IMAGE:?set AI_REVIEW_IMAGE to the scanned image, pinned by digest}
+    command: ["ai-review", "serve"]
+    # the container baseline (design §8.1); the service refuses to start without it (`sandbox: …`)
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    env_file: .env.local
+    environment:
+      AI_REVIEW_DATA_DIR: /data
+      AI_REVIEW_WORK_DIR: /work
+    volumes:
+      - ai-review-data:/data
+      - ai-review-work:/work
+      # the FIRST start's defaults.yaml (design §9.1); afterwards changes go through the API:
+      # - ./defaults.yaml:/seed/defaults.yaml:ro    # and AI_REVIEW_DEFAULTS_FILE=/seed/defaults.yaml in .env.local
+    tmpfs:
+      - /tmp:size=64m
+    ports:
+      - "127.0.0.1:8080:8080"     # only the local reverse proxy can reach it
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+    stop_grace_period: 5m         # a review finishes its current step, then resumes at the next start
+    restart: unless-stopped
+    mem_reservation: 5g           # design §8.2: 5 reviews and 2 questions at once
+    mem_limit: 6656m
+    cpus: 4
+
+volumes:
+  ai-review-data: {}              # SQLite, active configuration, backups: 2 GiB (design §8.2) — snapshot it
+  ai-review-work: {}              # one workspace per running review: 6 GiB

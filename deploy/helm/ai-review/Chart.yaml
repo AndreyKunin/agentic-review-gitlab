@@ -1,0 +1,8 @@
+apiVersion: v2
+name: ai-review
+description: The AI review service (Tier 2) for GitLab merge requests — one hardened replica with SQLite on a volume.
+type: application
+version: 0.1.0
+appVersion: "1"
+kubeVersion: ">=1.27.0-0"
+keywords: [gitlab, code-review, ai]

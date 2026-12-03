@@ -1,0 +1,12 @@
+{{- if .Values.seedDefaults }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "ai-review.name" . }}-seed
+  labels:
+    {{- include "ai-review.labels" . | nindent 4 }}
+data:
+  # read at the FIRST start only; afterwards the active configuration lives on the volume (design §9.1)
+  defaults.yaml: |
+    {{- .Values.seedDefaults | nindent 4 }}
+{{- end }}

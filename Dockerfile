@@ -50,10 +50,11 @@ CMD ["ai-review", "--help"]
 
 FROM build AS dev
 RUN apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends docker-cli \
+ && apt-get install -y -qq --no-install-recommends docker-cli docker-compose \
  && rm -rf /var/lib/apt/lists/*
 RUN uv sync --locked --no-install-project
 COPY tests tests
+COPY deploy deploy
 COPY Makefile ./
 RUN uv sync --locked
 ENV PATH=/app/.venv/bin:$PATH

@@ -1,0 +1,198 @@
+"""The installation bundles (plan step 19; design §8.4, §8.6): the Helm chart renders the hardened single
+replica the design describes, with Helm 3 and Helm 4; the Compose bundle starts the service under its own
+baseline and reviews like the suite's service does.
+
+Helm and Compose run as containers of the environment's Docker, so nothing is installed on the machine.
+"""
+
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from tests.functional.harness import BOT_TOKEN, GITLAB, HOOK_SECRET, REPOS, SERVICE_NAME, Harness
+from tests.unit.engine.test_engine_with_emu import SCENARIO
+
+DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
+HELM_IMAGES = ("alpine/helm:3.22.1", "alpine/helm:4.3.2")
+REQUIRED = {
+    "gitlabUrl": "https://gitlab.example.com",
+    "existingSecret": "ai-review-env",
+    "ingress": {"host": "ai-review.example.com", "tlsSecret": "ai-review-tls"},
+    "networkPolicy": {"egress": {"gitlab": {"cidrs": ["10.0.0.0/24"]}}},
+}
+
+
+# ── the Helm chart ───────────────────────────────────────────────────────────
+
+
+def _helm(
+    env: Harness, image: str, *args: str, values: dict[str, Any] | None = None
+) -> subprocess.CompletedProcess[str]:
+    """``helm <args>`` on a copy of the chart in the shared volume, with ``values`` as a values file."""
+    run = REPOS / "charts" / uuid.uuid4().hex[:8]
+    shutil.copytree(DEPLOY / "helm", run)
+    (run / "values.yaml").write_bytes(yaml.safe_dump(values or {}).encode())
+    inside = f"/repos/charts/{run.name}"
+    return subprocess.run(
+        ["docker", "run", "--rm", "-v", f"{env.volume}:/repos:ro", image, *args, f"{inside}/ai-review",
+         "-f", f"{inside}/values.yaml"],
+        capture_output=True, text=True, timeout=180,
+    )  # fmt: skip
+
+
+def _render(env: Harness, values: dict[str, Any], image: str = HELM_IMAGES[0]) -> dict[str, dict[str, Any]]:
+    done = _helm(env, image, "template", "ai-review", values=values)
+    assert done.returncode == 0, done.stderr
+    return {d["kind"]: d for d in yaml.safe_load_all(done.stdout) if d}
+
+
+@pytest.mark.parametrize("image", HELM_IMAGES)
+def test_the_chart_lints_cleanly(env: Harness, image: str) -> None:
+    done = _helm(env, image, "lint", "--strict", values=REQUIRED)
+    assert done.returncode == 0 and "0 chart(s) failed" in done.stdout, done.stdout + done.stderr
+
+
+def test_the_chart_renders_one_hardened_replica(env: Harness) -> None:
+    objects = _render(env, REQUIRED)
+    assert set(objects) == {"Deployment", "PersistentVolumeClaim", "Service", "Ingress", "NetworkPolicy",
+                            "ServiceAccount"}  # fmt: skip
+    deployment = objects["Deployment"]["spec"]
+    assert deployment["replicas"] == 1 and deployment["strategy"] == {"type": "Recreate"}
+    pod = deployment["template"]["spec"]
+    assert pod["automountServiceAccountToken"] is False
+    assert not (pod["hostNetwork"] or pod["hostPID"] or pod["hostIPC"])
+    assert pod["securityContext"] == {
+        "runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001, "fsGroup": 10001,
+        "fsGroupChangePolicy": "OnRootMismatch", "seccompProfile": {"type": "RuntimeDefault"},
+    }  # fmt: skip
+    (container,) = pod["containers"]
+    assert container["args"] == ["ai-review", "serve"]
+    assert container["securityContext"] == {
+        "allowPrivilegeEscalation": False, "privileged": False, "readOnlyRootFilesystem": True,
+        "runAsNonRoot": True, "capabilities": {"drop": ["ALL"]}, "seccompProfile": {"type": "RuntimeDefault"},
+    }  # fmt: skip
+    # design §8.2: 5 reviews and 2 questions
+    assert container["resources"] == {
+        "requests": {"cpu": "1500m", "memory": "5Gi", "ephemeral-storage": "6Gi"},
+        "limits": {"cpu": "4", "memory": "6656Mi", "ephemeral-storage": "8Gi"},
+    }
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes["work"]["emptyDir"] == {"sizeLimit": "6Gi"}
+    assert volumes["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "64Mi"}
+    assert {m["mountPath"] for m in container["volumeMounts"]} == {"/data", "/work", "/tmp"}
+    assert {p["httpGet"]["path"] for p in (container["livenessProbe"], container["readinessProbe"])} == {
+        "/healthz", "/readyz"}  # fmt: skip
+    assert container["envFrom"] == [{"secretRef": {"name": "ai-review-env"}}]
+    assert {"name": "GITLAB_URL", "value": "https://gitlab.example.com"} in container["env"]
+    claim = objects["PersistentVolumeClaim"]
+    assert claim["spec"]["accessModes"] == ["ReadWriteOnce"]
+    assert claim["spec"]["resources"]["requests"]["storage"] == "2Gi"
+    assert claim["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+    assert objects["ServiceAccount"]["automountServiceAccountToken"] is False
+    assert objects["Ingress"]["spec"]["tls"] == [
+        {"hosts": ["ai-review.example.com"], "secretName": "ai-review-tls"}
+    ]
+
+
+def test_the_network_policy_denies_everything_else(env: Harness) -> None:
+    values = {**REQUIRED, "networkPolicy": {"egress": {
+        "gitlab": {"cidrs": ["10.0.0.0/24"]}, "models": {"cidrs": ["10.1.0.0/16"], "ports": [8000]},
+    }}}  # fmt: skip
+    policy = _render(env, values)["NetworkPolicy"]["spec"]
+    assert policy["policyTypes"] == ["Ingress", "Egress"]
+    (ingress,) = policy["ingress"]
+    assert ingress["ports"] == [{"protocol": "TCP", "port": 8080}]
+    dns, gitlab, models = policy["egress"]
+    assert {p["port"] for p in dns["ports"]} == {53} and "to" not in dns
+    assert gitlab == {
+        "to": [{"ipBlock": {"cidr": "10.0.0.0/24"}}],
+        "ports": [{"protocol": "TCP", "port": 443}],
+    }
+    assert models["ports"] == [{"protocol": "TCP", "port": 8000}]
+
+
+def test_the_digest_seed_and_secret_files_options(env: Harness) -> None:
+    values = {
+        **REQUIRED, "existingSecret": "",
+        "image": {"repository": "reg/ai-review", "digest": "sha256:" + "a" * 64},
+        "secretFiles": {"enabled": True, "secretName": "ai-review-files"},
+        "seedDefaults": "version: 1\nsecrets:\n  provider: kubernetes\n", "admins": ["ops", "lead"],
+    }  # fmt: skip
+    objects = _render(env, values)
+    pod = objects["Deployment"]["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert container["image"] == "reg/ai-review@sha256:" + "a" * 64 and "envFrom" not in container
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes["secrets"]["secret"] == {"secretName": "ai-review-files", "defaultMode": 0o400}
+    assert volumes["seed"]["configMap"] == {"name": "ai-review-seed"}
+    assert {"name": "AI_REVIEW_DEFAULTS_FILE", "value": "/seed/defaults.yaml"} in container["env"]
+    assert {"name": "AI_REVIEW_ADMINS", "value": "ops,lead"} in container["env"]
+    assert objects["ConfigMap"]["data"]["defaults.yaml"].startswith("version: 1\nsecrets:")
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"gitlabUrl": ""}, "gitlabUrl is required"),
+        ({"existingSecret": ""}, "the service needs its secrets"),
+        ({"ingress": {"host": ""}}, "ingress.host is required"),
+        ({"networkPolicy": {"egress": {"gitlab": {"cidrs": []}}}}, "give the CIDRs of GitLab"),
+    ],
+)
+def test_missing_required_values_are_named(env: Harness, change: dict[str, Any], message: str) -> None:
+    done = _helm(env, HELM_IMAGES[0], "template", "ai-review", values={**REQUIRED, **change})
+    assert done.returncode != 0 and message in done.stderr, done.stderr
+
+
+# ── the Compose bundle ───────────────────────────────────────────────────────
+
+
+def test_the_compose_bundle_starts_hardened_and_reviews(env: Harness) -> None:
+    """The bundle as shipped, plus a test override: the suite's network and repositories, no host port."""
+    bundle = REPOS / "compose" / uuid.uuid4().hex[:8]
+    shutil.copytree(DEPLOY / "compose", bundle)
+    defaults, model_env = env.defaults()
+    variables = {
+        "GITLAB_URL": GITLAB, "GITLAB_API_TOKEN": BOT_TOKEN, "GITLAB_WEBHOOK_SECRET": HOOK_SECRET,
+        "AI_REVIEW_ADMINS": "ops", "AI_REVIEW_DEFAULTS_FILE": defaults, **model_env,
+    }  # fmt: skip
+    (bundle / ".env.local").write_bytes("".join(f"{k}={v}\n" for k, v in variables.items()).encode())
+    override = {
+        "services": {"ai-review": {
+            "container_name": SERVICE_NAME, "ports": [], "networks": ["functional"],
+            "volumes": ["repos:/repos:ro"],
+        }},
+        "networks": {"functional": {"external": True, "name": env.network}},
+        "volumes": {"repos": {"external": True, "name": env.volume}},
+    }  # fmt: skip
+    text = yaml.safe_dump(override).replace("ports: []", "ports: !reset []")
+    (bundle / "override.yaml").write_bytes(text.encode())
+    project = f"aireview{bundle.name}"
+    compose = ["docker-compose", "-p", project, "-f", "compose.yaml", "-f", "override.yaml"]
+    environ = {"AI_REVIEW_IMAGE": env.image, "PATH": "/usr/local/bin:/usr/bin:/bin"}
+    env.stop_service()
+    up = subprocess.run(
+        [*compose, "up", "-d"], cwd=bundle, env=environ, capture_output=True, text=True, timeout=300
+    )
+    try:
+        assert up.returncode == 0, up.stdout + up.stderr
+        env._wait_service()
+        logs = env.service_logs()
+        assert "sandbox:" not in logs  # the bundle's own baseline satisfies the service's start-up check
+        env.scenario(SCENARIO)
+        mr = env.mr()
+        job = env.submit(mr)
+        assert job.code == 1, job.out + job.err + env.service_logs()[-3000:]  # F-GATE-01 through the bundle
+        assert len(env.threads(mr)) == 2
+        env.hook(mr)
+        env.command(mr, "/ai-review")
+        reviews = env.wait_reviews_done(mr, count=2)
+        assert all(r["status"] == "succeeded" for r in reviews), reviews
+    finally:
+        subprocess.run([*compose, "down", "-v"], cwd=bundle, env=environ, capture_output=True, text=True,
+                       timeout=300)  # fmt: skip

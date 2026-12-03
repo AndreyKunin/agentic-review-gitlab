@@ -1,0 +1,23 @@
+The AI review service is installed as {{ include "ai-review.name" . }} in namespace {{ .Release.Namespace }}.
+
+1. Wait until it is ready:
+     kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "ai-review.name" . }}
+{{- if .Values.ingress.enabled }}
+     curl -fsS https://{{ .Values.ingress.host }}/readyz
+{{- end }}
+
+2. Create the projects' webhooks for /ai-review comments, with YOUR GitLab token (Maintainer), from your machine:
+     ai-review admin webhooks sync --dry-run      # then without --dry-run
+
+3. Set the group CI/CD variable AI_REVIEW_SERVICE_URL={{ if .Values.ingress.enabled }}https://{{ .Values.ingress.host }}{{ else }}<the service's URL>{{ end }}
+   and remove the model and GitLab keys from CI/CD variables if Tier 1 was used before.
+
+4. Check: ai-review admin configuration get   — then open a test merge request.
+{{- if not .Values.image.digest }}
+
+NOTE: image.digest is not set — the image is pulled by tag. Pin the digest of the image that was scanned.
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+
+NOTE: the network policy is off — egress must be restricted by the platform (egress proxy, firewall).
+{{- end }}
