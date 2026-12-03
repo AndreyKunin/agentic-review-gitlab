@@ -1,0 +1,19 @@
+# Python / tooling
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+dist/
+build/
+
+# Secrets — local runs only (design §3.7, §9.1)
+.env.local
+
+# Test run artifacts (test plan §5.6)
+tests/integration/out/
