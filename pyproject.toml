@@ -1,8 +1,8 @@
 [project]
 name = "ai-review"
 version = "0.0.0"
-description = "AI code review for GitLab merge requests (see docs/review-plugin-design.md)"
-readme = "docs/review-plugin.md"
+description = "AI code review for GitLab merge requests"
+readme = "README.md"
 requires-python = ">=3.15"
 dependencies = [
     "azure-identity>=1.27.0",

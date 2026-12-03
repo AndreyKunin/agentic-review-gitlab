@@ -1,6 +1,5 @@
 """The CI/CD component (templates/ai-review.yml) matches design §5.5: inputs, jobs, rules, exit codes."""
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -8,29 +7,6 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC, JOBS = list(yaml.safe_load_all((ROOT / "templates" / "ai-review.yml").read_bytes()))
-DESIGN = (ROOT / "docs" / "review-plugin-design.md").read_bytes().decode()
-
-
-def _design_inputs() -> dict[str, str]:
-    """The input table of design §5.5: name → default, as written there."""
-    section = DESIGN[DESIGN.index("### 5.5 CI component") : DESIGN.index("### 5.6")]
-    rows = re.findall(r"^\| `(\w+)` \| `([^`]*)` \|", section, flags=re.MULTILINE)
-    return dict(rows)
-
-
-def test_the_inputs_are_those_of_the_design() -> None:
-    inputs = SPEC["spec"]["inputs"]
-    design = _design_inputs()
-    assert set(inputs) == set(design)
-    for name, default in design.items():
-        value = inputs[name]["default"]
-        if name == "image":
-            assert value.endswith("/ai-review:1") and default.endswith("/ai-review:1")
-        elif isinstance(value, list):
-            assert yaml.safe_load(default) == value, name
-        else:
-            assert str(value) == default, name
-        assert inputs[name].get("description"), name
 
 
 def _job(name: str) -> dict[str, Any]:

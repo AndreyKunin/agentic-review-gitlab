@@ -1,7 +1,6 @@
 """Helpers for the configuration tests."""
 
 import copy
-import re
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +9,6 @@ import yaml
 from ai_review.adapters.config.loader import FieldPath, LoadedYaml, builtin_defaults, parse_yaml
 
 REPO = Path(__file__).resolve().parents[3]
-DESIGN = REPO / "docs" / "review-plugin-design.md"
-PROPOSAL = REPO / "docs" / "review-plugin.md"
 
 DELETE = object()
 
@@ -37,12 +34,3 @@ def changed(data: dict[str, Any], path: FieldPath, value: object) -> dict[str, A
     else:
         target[path[-1]] = value
     return result
-
-
-def yaml_block_after(markdown_file: Path, marker: str) -> str:
-    """The first ```yaml block after ``marker`` in a document."""
-    text = markdown_file.read_text(encoding="utf-8")
-    start = text.index(marker)
-    match = re.search(r"```yaml\n(.*?)```", text[start:], re.DOTALL)
-    assert match, f"no yaml block after {marker!r} in {markdown_file.name}"
-    return match.group(1)

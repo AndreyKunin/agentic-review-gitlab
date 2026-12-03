@@ -1,4 +1,4 @@
-"""The database schema is the one design §4.8 shows (plan step 12), and its SQL splits into statements."""
+"""The database schema: what the migrations build, and its SQL splits into statements (plan step 12)."""
 
 import re
 import sqlite3
@@ -9,13 +9,6 @@ import pytest
 from ai_review.adapters.state.migrations import LATEST_VERSION, MIGRATIONS, V1_SCHEMA, split_statements
 
 ROOT = Path(__file__).resolve().parents[3]
-DESIGN = (ROOT / "docs" / "review-plugin-design.md").read_bytes().decode()
-
-
-def _design_sql() -> str:
-    section = DESIGN[DESIGN.index("### 4.8 Database schema") : DESIGN.index("#### Key transactions")]
-    tables = section[section.index("#### Tables") :]
-    return tables[tables.index("```sql") + len("```sql") : tables.index("```", tables.index("```sql") + 6)]
 
 
 def _normal(sql: str) -> list[str]:
@@ -28,7 +21,7 @@ def _normal(sql: str) -> list[str]:
 
 
 def _current_schema() -> str:
-    """Version 1 with the review_steps table as migration 3 (plan R6) left it — what the design shows."""
+    """Version 1 with the review_steps table as migration 3 (plan R6) left it."""
     from ai_review.adapters.state.migrations import V3_PREVIOUS_ENGINE_REMOVED
 
     v3 = V3_PREVIOUS_ENGINE_REMOVED
@@ -36,10 +29,6 @@ def _current_schema() -> str:
     start = V1_SCHEMA.index("CREATE TABLE review_steps")
     end = V1_SCHEMA.index(");", start) + 2
     return V1_SCHEMA[:start] + table.replace("review_steps_v3", "review_steps") + V1_SCHEMA[end:]
-
-
-def test_the_current_schema_is_the_schema_of_the_design() -> None:
-    assert _normal(_current_schema()) == _normal(_design_sql())
 
 
 def test_the_current_schema_is_what_the_migrations_build() -> None:
@@ -53,16 +42,6 @@ def test_the_current_schema_is_what_the_migrations_build() -> None:
     expected = next(s for s in _normal(_current_schema()) if s.startswith("CREATE TABLE review_steps "))
     stored = built.replace('"review_steps"', "review_steps").replace("review_steps_v3", "review_steps") + ";"
     assert _normal(stored) == [expected]  # SQLite keeps the CREATE statement as written, renamed
-
-
-def test_the_design_lists_every_table_of_the_schema() -> None:
-    created = re.findall(r"CREATE TABLE (\w+)", V1_SCHEMA)
-    listed = re.findall(
-        r"^\| `(\w+)` \| ",
-        DESIGN[DESIGN.index("#### Overview") : DESIGN.index("#### Connection")],
-        flags=re.MULTILINE,
-    )
-    assert sorted(created) == sorted(listed) and len(created) == 12
 
 
 def test_the_schema_builds_in_sqlite() -> None:

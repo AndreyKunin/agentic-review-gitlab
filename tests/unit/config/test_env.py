@@ -1,7 +1,6 @@
 """U-configuration, environment (design §4.6, §9.1): required variables, checks, secrets, .env.local."""
 
 import pickle
-import re
 from pathlib import Path
 
 import pytest
@@ -18,7 +17,7 @@ from ai_review.adapters.config.env import (
 )
 from ai_review.adapters.config.schema import validate_defaults
 from ai_review.domain.secrets import SecretValue
-from tests.unit.config.helpers import DESIGN, defaults_data, to_doc
+from tests.unit.config.helpers import defaults_data, to_doc
 
 FULL = {
     "GITLAB_URL": "https://gitlab.example.com",
@@ -280,18 +279,3 @@ def test_every_variable_is_described_once() -> None:
     assert len(names) == len(set(names))
     assert all(var.description.strip() for var in ENV_VARS)
     assert all(var.default is None for var in ENV_VARS if var.secret)
-
-
-def test_declared_variables_match_the_design_table() -> None:
-    # design §9.1 lists every variable; the model-key and cloud-SDK rows are patterns, not names.
-    text = DESIGN.read_text(encoding="utf-8")
-    table = text[
-        text.index("| Variable | Tier | Required | Purpose |") : text.index("**Behaviour** lives in")
-    ]
-    documented: set[str] = set()
-    for row in table.splitlines()[2:]:
-        first_cell = row.split("|")[1] if row.startswith("|") else ""
-        if "Whatever names" in row or "default chains" in row:
-            continue
-        documented.update(re.findall(r"`([A-Z_]+)`", first_cell))
-    assert documented == {var.name for var in ENV_VARS}

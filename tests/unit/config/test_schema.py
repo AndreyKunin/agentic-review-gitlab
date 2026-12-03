@@ -1,6 +1,5 @@
 """U-configuration, validation (design §4.6, §9.1, §9.2): errors name file, line and field, never values."""
 
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -26,12 +25,9 @@ from ai_review.adapters.config.schema import (
 from ai_review.domain.findings import Severity
 from tests.unit.config.helpers import (
     DELETE,
-    DESIGN,
-    PROPOSAL,
     changed,
     defaults_data,
     to_doc,
-    yaml_block_after,
 )
 
 
@@ -60,12 +56,6 @@ def test_builtin_defaults_are_valid() -> None:
     assert defaults.model.adapter == "anthropic"
 
 
-def test_builtin_defaults_equal_the_design() -> None:
-    # design §9.1 shows the full defaults.yaml; code and design must not drift apart.
-    design = parse_yaml(yaml_block_after(DESIGN, "**Behaviour** lives in `defaults.yaml`:"), "design")
-    assert builtin_defaults().data == design.data
-
-
 def test_builtin_values_match_design_section_1_4() -> None:
     defaults = validate_defaults(builtin_defaults())
     # budget defaults confirmed by the user 2026-12-02 (design §7): twice a large review; ~200 typical a day
@@ -92,18 +82,6 @@ def test_builtin_values_match_design_section_1_4() -> None:
     assert defaults.projects.enabled_by_default is False
     assert defaults.gate.fail_on_severity is Severity.CRITICAL
     assert defaults.review.threshold is Severity.HIGH
-
-
-@pytest.mark.parametrize(
-    ("document", "marker"),
-    [
-        (DESIGN, "2. **Adjust it (optional):**"),  # design §9.2
-        (PROPOSAL, "A project file looks like this:"),  # proposal §6
-    ],
-    ids=["design-9.2", "proposal-6"],
-)
-def test_project_examples_in_the_docs_are_valid(document: Path, marker: str) -> None:
-    validate_project(parse_yaml(yaml_block_after(document, marker), "example"))
 
 
 # ── adapters ─────────────────────────────────────────────────────────────────

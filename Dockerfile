@@ -19,7 +19,7 @@ ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-COPY docs/review-plugin.md docs/review-plugin.md
+COPY README.md README.md
 RUN uv sync --locked --no-dev --no-install-project
 COPY ai_review ai_review
 RUN uv sync --locked --no-dev --no-editable
