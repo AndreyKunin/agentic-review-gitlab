@@ -1,4 +1,4 @@
-# The ai-review CI/CD component (design §5.5). A project includes it with
+# The ai-review CI/CD component — set-up steps: the README's Quick start. A project includes it with
 #
 #   include:
 #     - component: $CI_SERVER_FQDN/platform/ai-review/ai-review@1
@@ -50,12 +50,14 @@ spec:
     GIT_STRATEGY: none # the reviewer clones what it needs itself
     GITLAB_URL: $CI_SERVER_URL
     AI_REVIEW_SECRET_REPORT: $[[ inputs.secret_detection_report ]]
-    AI_REVIEW_REPORTS: '$[[ inputs.analyser_artifacts ]]'
+    # the leading space keeps it a string: alone, an array input stays an array, which GitLab refuses as a
+    # variable; inside a string GitLab writes it as JSON (checked on GitLab 19.6.2)
+    AI_REVIEW_REPORTS: ' $[[ inputs.analyser_artifacts ]]'
 
 ai-review:
   extends: .ai-review
   allow_failure:
-    exit_codes: [2] # a system error never fails the pipeline (design §6)
+    exit_codes: [2] # a system error never fails the pipeline
   script:
     - |
       if [ -n "$AI_REVIEW_SERVICE_URL" ]; then

@@ -44,10 +44,15 @@ def add_parser(commands: Any) -> None:
         "admin",
         help="Administer the AI review service (Tier 2).",
         description="Operator commands, with your own GitLab token (GITLAB_TOKEN) and AI_REVIEW_SERVICE_URL.",
+        epilog="Exit codes: 0 done, 1 refused (an invalid file, a rejected revision), 2 a usage, environment "
+        "or network problem.",
     )
     groups = admin.add_subparsers(dest="admin_command", required=True, metavar="AREA")
     configuration = groups.add_parser(
-        "configuration", help="Read or replace the service's defaults.yaml.", description="Design §5.4."
+        "configuration",
+        help="Read or replace the service's defaults.yaml.",
+        description="The service's defaults.yaml, kept as numbered revisions; a change restarts the service "
+        "with it, or is refused and the previous revision stays.",
     )
     actions = configuration.add_subparsers(dest="configuration_command", required=True, metavar="ACTION")
     get = actions.add_parser(
@@ -62,11 +67,19 @@ def add_parser(commands: Any) -> None:
         "--wait", action="store_true", help="Wait until the service runs with it, or refused it."
     )
     put.add_argument("--if-match", help="The revision it is based on; default: the file's first line.")
-    actions.add_parser("revisions", help="List the revisions, newest first.", description="Design §5.4.")
-    one = actions.add_parser("revision", help="Show one revision.", description="Design §5.4.")
+    actions.add_parser(
+        "revisions",
+        help="List the revisions, newest first.",
+        description="Each revision's number, status, author and time.",
+    )
+    one = actions.add_parser(
+        "revision", help="Show one revision.", description="One revision's status and, if refused, why."
+    )
     one.add_argument("number", type=int, help="The revision number.")
     webhooks = groups.add_parser(
-        "webhooks", help="Comment webhooks of the projects.", description="Design §8.4."
+        "webhooks",
+        help="Comment webhooks of the projects.",
+        description="GitLab sends /ai-review comments to the service through one webhook per project.",
     )
     hook_actions = webhooks.add_subparsers(dest="webhooks_command", required=True, metavar="ACTION")
     sync = hook_actions.add_parser(
@@ -79,7 +92,7 @@ def add_parser(commands: Any) -> None:
     report = groups.add_parser(
         "report",
         help="The success metrics of a period, as JSON.",
-        description="Design §5.3: reviews, gate checks, findings and tokens; both days included (UTC).",
+        description="Reviews, gate checks, findings and tokens; both days included (UTC).",
     )
     report.add_argument("--from", dest="first", required=True, type=_day, help="First day, YYYY-MM-DD.")
     report.add_argument("--to", dest="last", required=True, type=_day, help="Last day, YYYY-MM-DD.")

@@ -19,7 +19,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel
 
 from ai_review.application.budget_guard import ReviewBudget, ReviewLimitReached
-from ai_review.application.gate import GateVerdict
+from ai_review.application.gate import GateVerdict, blocking_findings
 from ai_review.application.gate import decide as gate_decide
 from ai_review.application.gate_policy import plan_gate_check, plan_on_demand
 from ai_review.application.steps import EngineContext, LimitedAdapter, SubmissionFactory, ToolFactory
@@ -437,20 +437,19 @@ class GateCheckResult:
 
 
 def blocker_accepted(state: ReviewState | None, threads: Sequence[BotThread], config: GateConfig) -> bool:
-    """Whether a person resolved or deleted the thread of an open blocking finding since the last check."""
+    """Whether a person resolved or deleted the thread of an open blocking finding since the last check — or
+    a blocked gate has no open blocking finding left: an on-demand review, which never changes the gate,
+    already wrote the person's acceptance into the state block (found by I-RACE-03). A gate is blocked only
+    by open blocking findings (``gate.decide``), so a blocked gate without one is a recheck, never a reuse."""
     if state is None:
         return False
     by_finding = {t.finding_id: t for t in threads}
-    for finding_id, finding in state.findings.items():
-        if (
-            finding.state is FindingState.OPEN
-            and finding.has_thread
-            and finding.severity.at_or_above(config.fail_on)
-        ):
+    for finding_id in blocking_findings(state.findings, config):
+        if state.findings[finding_id].has_thread:
             thread = by_finding.get(finding_id)
             if thread is None or (thread.resolved and not thread.resolved_by_bot):
                 return True
-    return False
+    return state.gate is GateState.BLOCKED and not blocking_findings(state.findings, config)
 
 
 def _visible(body: str) -> str:

@@ -11,7 +11,10 @@ import base64
 import os
 import secrets
 import shutil
+import signal
 import stat
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
@@ -192,6 +195,7 @@ class GitRunner:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
+            start_new_session=OWN_GROUP,
         )
         assert process.stdout is not None and process.stderr is not None
         limit = timeout_s if timeout_s is not None else self.timeout_s
@@ -244,7 +248,20 @@ class GitRunner:
         return b"".join(chunks), False
 
 
+# git and whatever it starts (git-remote-http; on Windows the real git behind Git\cmd\git.exe, which is a
+# launcher sharing its pipes) are stopped together: killing only the first process left the rest holding the
+# pipes, and cutting the output then waited for the whole time limit (plan step 21).
+OWN_GROUP = sys.platform != "win32"  # POSIX: a process group, killed as one
+
+
 def _kill(process: asyncio.subprocess.Process) -> None:
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False, timeout=10
+        )
+    else:
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
     with suppress(ProcessLookupError):
         process.kill()
 

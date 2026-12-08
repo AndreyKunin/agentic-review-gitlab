@@ -1,10 +1,10 @@
-# The AI review service on Kubernetes (design §8.4). Required: gitlabUrl, existingSecret (or secretFiles),
+# The AI review service on Kubernetes. Required: gitlabUrl, existingSecret (or secretFiles),
 # ingress.host, and — with the network policy on, as it is by default — where GitLab and the model are.
 
 image:
   repository: registry.example.com/platform/ai-review
   tag: "1"
-  digest: ""                  # sha256:… — set it: a digest pins exactly what was scanned (design §8.1)
+  digest: ""                  # sha256:… — set it: a digest pins exactly what was scanned
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -12,7 +12,7 @@ gitlabUrl: ""                 # https://gitlab.example.com
 admins: []                    # GitLab usernames allowed to use the admin API (AI_REVIEW_ADMINS)
 logLevel: INFO
 
-# The service's secrets (GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, the model key; design §8.8), one of:
+# The service's secrets (GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, the model key), one of:
 existingSecret: ""            # a Secret whose keys become environment variables (secrets.provider: environment)
 secretFiles:                  # or a Secret mounted as files (secrets.provider: kubernetes in the seed defaults)
   enabled: false
@@ -20,7 +20,7 @@ secretFiles:                  # or a Secret mounted as files (secrets.provider: 
   mountPath: /var/run/secrets/ai-review
 # Either may be produced by External Secrets, Sealed Secrets or Vault; the chart only references it.
 
-# defaults.yaml for the FIRST start only (design §9.1); afterwards the active configuration lives on the volume
+# defaults.yaml for the FIRST start only; afterwards the active configuration lives on the volume
 # and changes go through the API (`ai-review admin configuration set`). Empty: the built-in defaults.
 seedDefaults: ""
 
@@ -36,7 +36,7 @@ ingress:
   tlsSecret: ""               # a TLS Secret for the host; the ingress terminates TLS
   annotations: {}
 
-persistence:                  # /data: SQLite, active configuration, backups — block storage, not NFS (design §8.4)
+persistence:                  # /data: SQLite, active configuration, backups — block storage, not NFS
   existingClaim: ""
   storageClass: ""
   size: 2Gi
@@ -46,16 +46,16 @@ workVolume:                   # /work: one workspace per running review, on the 
 tmpVolume:                    # /tmp, in memory
   sizeLimit: 64Mi
 
-resources:                    # design §8.2: 5 reviews and 2 questions at once
+resources:                    # 5 reviews and 2 questions at once
   requests: { cpu: 1500m, memory: 5Gi, ephemeral-storage: 6Gi }
   limits: { cpu: "4", memory: 6656Mi, ephemeral-storage: 8Gi }
 
-# a review finishes its current step on SIGTERM and resumes at the next start (design §3.7 Shutdown)
+# a review finishes its current step on SIGTERM and resumes at the next start
 terminationGracePeriodSeconds: 300
 
 serviceAccount:
   name: ""                    # default: the release name
-  annotations: {}             # IRSA / Workload Identity for keyless cloud models (design §8.5)
+  annotations: {}             # IRSA / Workload Identity for keyless cloud models
 
 runtimeClassName: ""          # e.g. gvisor, where the cluster offers a stronger sandbox
 podAnnotations: {}
@@ -63,7 +63,7 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# Default deny (design §8.1). A NetworkPolicy knows addresses, not host names: give the CIDRs of GitLab and of
+# Default deny. A NetworkPolicy knows addresses, not host names: give the CIDRs of GitLab and of
 # the model endpoint, or of the egress proxy that reaches public model APIs. DNS is always allowed.
 networkPolicy:
   enabled: true

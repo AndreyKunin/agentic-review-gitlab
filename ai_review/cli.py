@@ -39,7 +39,7 @@ import httpx
 import uvicorn
 import yaml
 
-from ai_review import __version__, admin_client, ci_client, ci_job, logs, sandbox
+from ai_review import __version__, admin_client, ci_client, ci_job, logs, readme, sandbox
 from ai_review.adapters.clock import SystemClock
 from ai_review.adapters.config.candidate import ConfigCandidateChecker
 from ai_review.adapters.config.env import (
@@ -117,7 +117,10 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     config = commands.add_parser(
-        "config", help="Check and show configuration.", description="Check and show configuration."
+        "config",
+        help="Check and show configuration.",
+        description="Check and show configuration.",
+        epilog="Exit codes: 0 valid, 1 invalid configuration, 2 an environment, GitLab or usage problem.",
     )
     config_commands = config.add_subparsers(dest="config_command", required=True, metavar="SUBCOMMAND")
 
@@ -164,7 +167,10 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser(
         "serve",
         help="Run the Review Service (Tier 2).",
-        description="Run the Review Service: REST API, supervisor and review processes (design §4.7, §5).",
+        description="Run the Review Service: REST API, supervisor and review processes. It refuses to start "
+        "outside the hardened container (sandbox: … lines).",
+        epilog="Exit codes: 0 stopped (after finishing the running steps), 2 refused to start: sandbox, "
+        "configuration or secrets problem.",
     )
     # internal, started by the supervisor: they run, but are not listed (argparse shows a subcommand whose
     # help is SUPPRESS as "==SUPPRESS==", so it is taken out of the listing)
@@ -172,8 +178,9 @@ def build_parser() -> argparse.ArgumentParser:
         "secrets",
         help="Check the service's secrets (Tier 2).",
         description="Load the service's secrets with the provider defaults.yaml names (secrets.provider), "
-        "as ai-review serve does at start, and print each name with ok or its problem — never a value "
-        "(design §8.8). Run it in the service's container.",
+        "as ai-review serve does at start, and print each name with ok or its problem — never a value. "
+        "Run it in the service's container.",
+        epilog="Exit codes: 0 every required secret is there, 2 a secret or the store has a problem.",
     )
     secrets_commands = secrets_parser.add_subparsers(
         dest="secrets_command", required=True, metavar="SUBCOMMAND"
@@ -183,6 +190,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Load every secret the service needs and report each name.",
         description="Exit 0 when every required secret is there, 2 otherwise.",
     )
+    readme.add_parser(commands)
     internal = ("review-process", "question-process")
     for name in internal:
         commands.add_parser(name)
@@ -355,6 +363,8 @@ def main(
         return secrets_check_main(collect_environment(environ), out, err)
     if args.command == "serve":
         return serve_main(collect_environment(environ))
+    if args.command == "docs":
+        return docs_main(args, parser, out, err)
     from_gitlab = getattr(args, "project", None) is not None
     if from_gitlab != (getattr(args, "mr", None) is not None):
         parser.error("--project and --mr go together")
@@ -373,6 +383,27 @@ def main(
     except GitLabError as error:
         print(error, file=err)
         return EXIT_ENVIRONMENT
+
+
+# ── ai-review docs readme ────────────────────────────────────────────────────
+
+
+def docs_main(args: argparse.Namespace, parser: argparse.ArgumentParser, out: TextIO, err: TextIO) -> int:
+    """``ai-review docs readme [--check]``: the README's generated regions and openapi.json (design §11)."""
+    try:
+        outcome = readme.readme(args.root, parser, check=args.check)
+    except readme.DocsError as error:
+        print(f"docs: {error}", file=err)
+        return EXIT_ENVIRONMENT
+    if args.check and outcome.stale:
+        for name in outcome.stale:
+            print(f"docs: {name} is out of date — run: ai-review docs readme", file=err)
+        return EXIT_INVALID
+    for name in outcome.stale:
+        print(f"docs: {name} written", file=out)
+    if not outcome.stale:
+        print("docs: up to date", file=out)
+    return EXIT_OK
 
 
 # ── ai-review review-process (Tier 2, internal) ──────────────────────────────
@@ -799,7 +830,10 @@ async def _run_service(
         service.notify = supervisor.notify
         auth = Authenticator(
             ci=IdTokenVerifier(
-                gitlab_url=url, audience=env.text("AI_REVIEW_OIDC_AUDIENCE") or "ai-review", http=http
+                gitlab_url=url,
+                issuer=env.text("AI_REVIEW_OIDC_ISSUER"),
+                audience=env.text("AI_REVIEW_OIDC_AUDIENCE") or "ai-review",
+                http=http,
             ),
             admin=AdminVerifier(gitlab=gitlab, admins=admins),
             webhook_secret=secret,

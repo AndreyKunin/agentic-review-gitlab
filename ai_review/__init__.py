@@ -1,3 +1,5 @@
 """AI code review for GitLab merge requests."""
 
-__version__ = "0.0.0"
+from importlib.metadata import version
+
+__version__ = version("ai-review")  # declared once, in pyproject.toml (1.0.0rc1 = 1.0.0-rc.1)

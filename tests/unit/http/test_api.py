@@ -12,7 +12,7 @@ from ai_review.domain.review_state import GateDecision, GateOutcome, GateState
 from ai_review.ports.state import ReviewKind, ReviewStatus, Trigger
 from tests.emulators.gitlab_emu.webhooks import note_payload
 from tests.support import git_commits
-from tests.unit.http.conftest import ADMIN, WEBHOOK_SECRET, Api
+from tests.unit.http.conftest import ADMIN, WEBHOOK_SECRET, Api, blocker
 
 
 def problem_ok(response: httpx.Response, status: int, name: str) -> dict[str, Any]:
@@ -200,7 +200,8 @@ async def test_the_mr_gate(api: Api) -> None:
         )
     ).json()
     assert (gate["state"], gate["decided_by"], gate["last_review"]) == ("blocked", check["id"], review_id)
-    assert gate["since"] is not None and gate["blocking_findings"] == []
+    blocker_id, _ = blocker()  # the finding the blocked gate was set by (conftest)
+    assert gate["since"] is not None and gate["blocking_findings"] == [blocker_id]
 
 
 async def test_the_gate_survives_losing_the_database(api: Api, tmp_path: Any) -> None:

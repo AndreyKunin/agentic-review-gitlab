@@ -7,11 +7,13 @@ import pytest
 
 from ai_review.application.gate import blocking_findings, decide
 from ai_review.application.gate_policy import plan_gate_check
+from ai_review.application.review_orchestrator import blocker_accepted
 from ai_review.domain.findings import FindingState, Severity
 from ai_review.domain.fingerprints import FindingId, fingerprint
 from ai_review.domain.review_state import GateDecision, GateOutcome, GateState, ReviewState, TrackedFinding
 from ai_review.domain.verdict import Verdict
 from ai_review.ports.config import GateConfig
+from ai_review.ports.gitlab import BotThread
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -212,3 +214,66 @@ def test_a_blocker_accepted_since_the_check_is_rechecked_not_reused() -> None:
     assert (plan.decision, plan.review) == (GateDecision.RE_REVIEW, "re_review")
     clear = check(CONFIG, state(GateState.CLEAR, HEAD), blocker_accepted=True)
     assert clear.decision is GateDecision.REUSED  # only a blocked gate can be cleared this way
+
+
+# ── the blocker a person accepted, as the state block records it (I-RACE-03, plan step 21) ────────────
+
+
+def _tracked(
+    name: str, severity: Severity, finding_state: FindingState, has_thread: bool = True
+) -> tuple[FindingId, TrackedFinding]:
+    finding = TrackedFinding(
+        severity=severity, state=finding_state, file="db.py", line=2, title=name, key="security",
+        evidence=name, has_thread=has_thread, state_changed_sha=None,
+    )  # fmt: skip
+    return fingerprint("db.py", "security", name), finding
+
+
+def _blocked(*findings: tuple[FindingId, TrackedFinding], gate: GateState = GateState.BLOCKED) -> ReviewState:
+    return dataclasses.replace(state(gate, HEAD), findings=dict(findings))
+
+
+def _thread(finding: tuple[FindingId, TrackedFinding], resolved: bool) -> BotThread:
+    return BotThread(
+        discussion_id=f"d-{finding[0]}", first_note_id=1, finding_id=finding[0], resolved=resolved,
+        resolved_by="dev" if resolved else None, has_position=True,
+    )  # fmt: skip
+
+
+def test_an_open_blocker_whose_thread_a_person_resolved_is_accepted() -> None:
+    sql, query = (
+        _tracked("sql", Severity.CRITICAL, FindingState.OPEN),
+        _tracked("q", Severity.HIGH, FindingState.OPEN),
+    )
+    blocked = _blocked(sql, query)
+    assert blocker_accepted(blocked, [_thread(sql, True), _thread(query, False)], CONFIG)
+    assert not blocker_accepted(blocked, [_thread(sql, False), _thread(query, True)], CONFIG)
+
+
+def test_a_blocked_gate_whose_blockers_an_on_demand_review_recorded_as_accepted_is_rechecked() -> None:
+    """An on-demand review never changes the gate, but it writes what people did into the state block: the
+    blocker the person accepted is ``accepted`` there, and the gate still says blocked. The next check of the
+    same commit must recheck (no model call) instead of reusing *blocked* for ever (found by I-RACE-03)."""
+    sql = _tracked("sql", Severity.CRITICAL, FindingState.ACCEPTED)
+    query = _tracked("q", Severity.HIGH, FindingState.OPEN)  # below fail_on: not blocking
+    recorded = _blocked(sql, query)
+    threads = [_thread(sql, True), _thread(query, False)]
+    assert blocker_accepted(recorded, threads, CONFIG)
+    plan = check(CONFIG, recorded, blocker_accepted=blocker_accepted(recorded, threads, CONFIG))
+    assert (plan.decision, plan.review) == (GateDecision.RE_REVIEW, "re_review")
+
+
+def test_a_blocked_gate_with_a_blocker_still_open_is_reused() -> None:
+    accepted = _tracked("sql", Severity.CRITICAL, FindingState.ACCEPTED)
+    other = _tracked("other", Severity.CRITICAL, FindingState.OPEN)
+    still = _blocked(accepted, other)
+    assert not blocker_accepted(still, [_thread(accepted, True), _thread(other, False)], CONFIG)
+    assert check(CONFIG, still, blocker_accepted=False).decision is GateDecision.REUSED
+    unthreaded = _tracked("summary only", Severity.CRITICAL, FindingState.OPEN, has_thread=False)
+    assert not blocker_accepted(_blocked(accepted, unthreaded), [_thread(accepted, True)], CONFIG)
+
+
+def test_a_clear_gate_or_no_state_is_never_an_accepted_blocker() -> None:
+    accepted = _tracked("sql", Severity.CRITICAL, FindingState.ACCEPTED)
+    assert not blocker_accepted(_blocked(accepted, gate=GateState.CLEAR), [_thread(accepted, True)], CONFIG)
+    assert not blocker_accepted(None, [], CONFIG)

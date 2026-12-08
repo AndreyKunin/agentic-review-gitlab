@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query, Request
 
 from ai_review.application.report import InvalidPeriod, Period, build_report
 from ai_review.application.retention import RetentionPolicy
-from ai_review.http.auth import Authenticator
+from ai_review.http.auth import ADMIN_TOKEN, Authenticator
 from ai_review.http.problem import Problem
 from ai_review.ports.gitlab import GitLabPort
 from ai_review.ports.state import MrStateReader, StateStore
@@ -28,14 +28,14 @@ class ReportSources:
 def router(*, store: StateStore, sources: ReportSources, auth: Authenticator) -> APIRouter:
     api = APIRouter(prefix="/v1")
 
-    @api.get("/report")
+    @api.get("/report", openapi_extra=ADMIN_TOKEN)
     async def report(
         request: Request,
         first: Annotated[date, Query(alias="from", description="First day, UTC (YYYY-MM-DD).")],
         last: Annotated[date, Query(alias="to", description="Last day, included.")],
         project_id: Annotated[int | None, Query(gt=0, description="Only this project.")] = None,
     ) -> dict[str, Any]:
-        """Reviews, gate checks, findings and tokens of a period (admin)."""
+        """Reviews, gate checks, findings and tokens of a period."""
         await auth.admin_caller(request.headers)
         try:
             period = Period(first, last)

@@ -4,6 +4,10 @@ The AI review service (Tier 2) on Kubernetes: **one** hardened replica (`Recreat
 same SQLite file), its database on a `ReadWriteOnce` volume, scratch space in `emptyDir`, a default-deny
 NetworkPolicy. Works with Helm 3 and Helm 4.
 
+The full guide — secrets, settings, webhooks, sizing, verification — is the repository's
+[README, *Tier 2 on Kubernetes (Helm)*](../../../README.md#tier-2-on-kubernetes-helm). This page is the short
+version.
+
 ## Install
 
 1. A namespace that refuses anything privileged:

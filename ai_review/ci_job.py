@@ -61,8 +61,10 @@ def add_parser(commands: Any) -> None:
     run = commands.add_parser(
         "run",
         help="Gate check (or on-demand review) of an MR, inside its CI job (Tier 1).",
-        description="Review the MR in this CI job and gate the pipeline: exit 0 pass, 1 block, "
-        "2 system error. Defaults come from GitLab's CI variables.",
+        description="Review the MR in this CI job and gate the pipeline. Defaults come from GitLab's CI "
+        "variables.",
+        epilog="Exit codes: 0 pass, 1 block, 2 system error (the CI component lets the job fail with 2: "
+        "the pipeline passes with a warning).",
     )
     run.add_argument("--project", help="Target project id or path; default: CI_MERGE_REQUEST_PROJECT_ID.")
     run.add_argument("--mr", type=int, help="Merge request iid; default: CI_MERGE_REQUEST_IID.")
@@ -122,8 +124,7 @@ def defaults_from(environ: Mapping[str, str]) -> DefaultsFile:
 
 
 TIER_1_SECRETS = (
-    "secrets.provider must be environment in Tier 1: the CI job reads its secrets from CI/CD variables "
-    "(design §8.8)"
+    "secrets.provider must be environment in Tier 1: the CI job reads its secrets from CI/CD variables"
 )
 
 

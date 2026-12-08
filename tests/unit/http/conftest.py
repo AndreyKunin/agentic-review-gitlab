@@ -23,7 +23,9 @@ from ai_review.adapters.state.summary_note import SummaryNoteStore
 from ai_review.application.reconfigure import Reconfiguration, plan_start, start_succeeded
 from ai_review.application.retention import RetentionPolicy
 from ai_review.application.service import ReviewService
-from ai_review.domain.review_state import GateOutcome, GateState, ReviewState
+from ai_review.domain.findings import FindingState, Severity
+from ai_review.domain.fingerprints import FindingId, fingerprint
+from ai_review.domain.review_state import GateOutcome, GateState, ReviewState, TrackedFinding
 from ai_review.domain.secrets import SecretValue
 from ai_review.http.app import ServiceApp, create_app
 from ai_review.http.auth import AdminVerifier, Authenticator, IdTokenVerifier
@@ -52,6 +54,16 @@ CONFIG_ENVIRON = {
     "ANTHROPIC_API_KEY": "key",
     "AI_REVIEW_ADMINS": "ops",
 }
+
+
+def blocker() -> tuple[FindingId, TrackedFinding]:
+    evidence = "    return conn.execute(sql + user_id)"
+    finding = TrackedFinding(
+        severity=Severity.CRITICAL, state=FindingState.OPEN, file="services/pipeline/db.py", line=2,
+        title="SQL built by concatenation", key="security", evidence=evidence, has_thread=False,
+        state_changed_sha=None,
+    )  # fmt: skip
+    return fingerprint(finding.file, finding.key, evidence), finding
 
 
 @dataclass
@@ -117,7 +129,9 @@ class Api:
         assert attempt is not None
         if state is not None and state is not GateState.NONE:
             head = attempt.review.head_sha
-            noted = ReviewState(gate=state, gate_sha=head, last_reviewed_sha=head, findings={})
+            # a blocked gate always has an open blocking finding (gate.decide): one shown in the summary only
+            findings = dict([blocker()]) if state is GateState.BLOCKED else {}
+            noted = ReviewState(gate=state, gate_sha=head, last_reviewed_sha=head, findings=findings)
             await self.service.mr_state.save(attempt.review.mr, f"verdict {verdict}", noted)
         await self.store.finish_attempt(
             attempt.review.id,

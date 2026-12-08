@@ -528,7 +528,8 @@ def test_batching_is_refused_in_defaults_naming_its_replacements() -> None:
     data = defaults_data()
     data["review"]["batching"] = {"max_files": 12, "max_diff_tokens": "auto", "parallel": 4, "max_turns": 6}
     error = _only(_defaults_errors(data))
-    assert error.field == "review.batching" and REPLACED in error.message and "§4.3" in error.message
+    assert error.field == "review.batching" and REPLACED in error.message
+    assert "§" not in error.message  # user text never points at the internal design documents (plan step 22)
     assert error.line is not None
 
 

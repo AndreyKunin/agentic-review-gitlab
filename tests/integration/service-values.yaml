@@ -1,0 +1,43 @@
+# The ai-review chart (deploy/helm/ai-review) as the integration suite installs it: the image imported into
+# k3d, the small profile (2 reviews at once, test plan §5.2), llm-emu as the model. setup.sh adds what depends
+# on the run: gitlabUrl and the GitLab CIDR (the WSL VM's address), and the seed (provision.py's defaults).
+image:
+  repository: ai-review
+  tag: it
+  pullPolicy: Never
+
+admins: [review-it-ops]
+existingSecret: ai-review-secrets   # GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET (provision.py)
+
+extraEnv:
+  - { name: VLLM_BASE_URL, value: "http://llm-emu.ai-review-test.svc:8080/v1" }
+  # GitLab's external URL, which its ID tokens name (`iss`); the service reaches it at gitlabUrl
+  - { name: AI_REVIEW_OIDC_ISSUER, value: "http://localhost" }
+
+ingress:
+  enabled: false                    # cluster.yaml's host-less ingress instead
+
+persistence:
+  size: 1Gi
+workVolume:
+  sizeLimit: 3Gi
+
+resources:                          # small profile: 2 reviews, 2 questions
+  requests: { cpu: 500m, memory: 1Gi, ephemeral-storage: 1Gi }
+  limits: { cpu: "2", memory: 3Gi, ephemeral-storage: 4Gi }
+
+terminationGracePeriodSeconds: 60
+
+networkPolicy:
+  enabled: true
+  ingressFrom:                      # k3s's Traefik
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+    podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
+  egress:
+    gitlab: { cidrs: [], ports: [80] }
+    extra:
+      - to:
+          - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ai-review-test } }
+            podSelector: { matchLabels: { app: llm-emu } }
+        ports:
+          - { protocol: TCP, port: 8080 }

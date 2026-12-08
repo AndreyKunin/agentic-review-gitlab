@@ -1,6 +1,7 @@
 # ai-review with Docker Compose
 
-The AI review service (Tier 2) on one machine — any VM, on-premises or cloud — without Kubernetes.
+The AI review service (Tier 2) on one machine — any VM, on-premises or cloud — without Kubernetes. The full
+guide is the repository's [README](../../README.md#tier-2-on-docker-compose).
 
 1. Docker Engine with the Compose plugin. Enable user-namespace remapping or rootless Docker if the host's policy
    asks for it.

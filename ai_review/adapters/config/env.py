@@ -105,6 +105,13 @@ ENV_VARS: tuple[EnvVar, ...] = (
         required_for=frozenset({Role.SERVE}),
     ),
     EnvVar(
+        "AI_REVIEW_OIDC_ISSUER",
+        "Issuer of CI ID tokens: GitLab's external URL, when the service reaches GitLab at another address. "
+        "Default: GITLAB_URL.",
+        Tier.TWO,
+        Kind.URL,
+    ),
+    EnvVar(
         "AI_REVIEW_OIDC_AUDIENCE",
         "Expected audience of CI ID tokens.",
         Tier.TWO,
@@ -143,7 +150,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     EnvVar(
         "AI_REVIEW_ALLOW_UNSANDBOXED",
         "1: ai-review serve starts outside the hardened container, with warnings — developer machines only, "
-        "never in an image or a deployment (design §8.1).",
+        "never in an image or a deployment.",
         Tier.LOCAL,
         Kind.TEXT,
     ),

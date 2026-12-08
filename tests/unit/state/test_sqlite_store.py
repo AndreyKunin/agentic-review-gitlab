@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from ai_review.ports.state import (
     DatabaseVersionError,
     EventOutcome,
     GateDecided,
+    GateDecider,
     GateInputs,
     GateResult,
     GitLabEvent,
@@ -30,6 +32,7 @@ from ai_review.ports.state import (
     NewQuestion,
     QuestionStatus,
     ReviewFinding,
+    ReviewKind,
     ReviewOutcome,
     ReviewStatus,
     StateStoreError,
@@ -580,6 +583,87 @@ async def test_a_failed_review_ends_its_checks_with_an_error(store: SqliteStateS
     )
     finished = await store.get_gate_check(check.id)
     assert finished is not None and (finished.outcome, finished.failure) == (GateOutcome.ERROR, failure)
+
+
+async def _failed_check(store: SqliteStateStore, decide: GateDecider = review_now) -> str:
+    """A gate check whose review failed after saving a step; the review's id."""
+    check = await store.create_gate_check(gate_check(), decide)
+    assert check.review_id is not None
+    await store.start_next_attempt(5, DAY, None)
+    saved = StepRecord(
+        step="triage", part_no=0, attempt_no=1, status=StepStatus.SUCCEEDED, input_digest="t", output={"x": 1}
+    )
+    await store.save_step(check.review_id, saved)
+    failure = {"kind": "provider_unavailable"}
+    await store.finish_attempt(
+        check.review_id,
+        ReviewOutcome(attempt=AttemptOutcome.FAILED, verdict="error", failure=failure,
+                      gate=GateResult(outcome=GateOutcome.ERROR, failure=failure)),
+    )  # fmt: skip
+    return check.review_id
+
+
+async def test_the_retried_check_of_a_commit_resumes_its_failed_review(store: SqliteStateStore) -> None:
+    """The job's Retry (a new check of the same commit) resumes the review that failed, from its saved steps
+    (design §5.3 / §6: "the service resumes the failed review for the same commit"; found by I-FAIL-02)."""
+    failed = await _failed_check(store)
+    retry = await store.create_gate_check(gate_check(job=2), review_now)
+    assert retry.review_id == failed and retry.decision is GateDecision.FULL_REVIEW
+    review = await store.get_review(failed)
+    assert review is not None and review.status is ReviewStatus.QUEUED and review.finished_at is None
+    assert review.pipeline == PipelineRef(project_id=MR.project_id, pipeline_id=102)  # the new check's
+    assert [s.step for s in await store.load_steps(failed)] == ["triage"]  # kept: the attempt resumes there
+    attempt = await store.start_next_attempt(5, DAY, None)
+    assert attempt is not None and attempt.review.id == failed and attempt.attempt_no == 2
+    assert (attempt.trigger, attempt.requested_by) == (Trigger.GATE_CHECK, f"gate_check:{retry.id}")
+    done = await store.finish_attempt(
+        failed, ReviewOutcome(attempt=AttemptOutcome.SUCCEEDED, verdict="blocked",
+                              gate=GateResult(outcome=GateOutcome.BLOCK))
+    )  # fmt: skip
+    assert done.gate_checks == (retry.id,)  # the retry's check gets the outcome; the first ended in error
+    first = await store.get_gate_check((await store.latest_finished_check(MR, HEAD)).id)  # type: ignore[union-attr]
+    assert first is not None and first.id == retry.id
+
+
+def _review_with(**changes: object) -> GateDecider:
+    def decide(inputs: GateInputs) -> GateDecided:
+        decided = review_now(inputs)
+        assert decided.review is not None
+        return replace(decided, review=replace(decided.review, **changes))  # type: ignore[arg-type]
+
+    return decide
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"kind": ReviewKind.RE_REVIEW, "range_from_sha": "c" * 40},  # another kind of review
+        {"config_revision": 2},  # settings changed since: the saved steps were made with others
+    ],
+    ids=["another-kind", "other-settings"],
+)
+async def test_a_failed_review_is_not_resumed_for_a_different_review(
+    store: SqliteStateStore, changes: dict[str, object]
+) -> None:
+    failed = await _failed_check(store)
+    if "config_revision" in changes:
+        await store.add_config_revision(NewConfigRevision(content_sha256="2" * 64, submitted_by="ops"))
+    retry = await store.create_gate_check(gate_check(job=2), _review_with(**changes))
+    assert retry.review_id is not None and retry.review_id != failed
+
+
+async def test_only_the_mrs_latest_review_is_resumed_and_only_when_it_failed(store: SqliteStateStore) -> None:
+    failed = await _failed_check(store)
+    newer = await store.create_gate_check(gate_check(head=NEWER, job=2), review_now)  # another commit
+    assert newer.review_id not in (None, failed)
+    await store.start_next_attempt(5, DAY, None)
+    assert newer.review_id is not None
+    passed = ReviewOutcome(
+        attempt=AttemptOutcome.SUCCEEDED, verdict="passed", gate=GateResult(outcome=GateOutcome.PASS)
+    )
+    await store.finish_attempt(newer.review_id, passed)
+    again = await store.create_gate_check(gate_check(job=3), review_now)  # the first commit again
+    assert again.review_id not in (None, failed, newer.review_id)  # its failed review is history now
 
 
 async def test_checks_of_one_mr_wait_their_turn(store: SqliteStateStore) -> None:

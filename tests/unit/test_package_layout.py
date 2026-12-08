@@ -3,10 +3,13 @@
 import asyncio
 import importlib
 import pkgutil
+import tomllib
+from pathlib import Path
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from packaging.version import Version
 
 import ai_review
 
@@ -26,6 +29,7 @@ DESIGN_MODULES = [
     "ai_review.admin_client",
     "ai_review.sandbox",
     "ai_review.logs",
+    "ai_review.readme",
     "ai_review.application",
     "ai_review.application.review_orchestrator",
     "ai_review.application.agent_loop",
@@ -130,8 +134,14 @@ def _installed_modules() -> set[str]:
     return {info.name for info in pkgutil.walk_packages(ai_review.__path__, prefix="ai_review.")}
 
 
-def test_package_has_a_version() -> None:
-    assert ai_review.__version__ == "0.0.0"
+def test_the_version_is_the_one_pyproject_declares() -> None:
+    """One source of the version: ``pyproject.toml``; the package, ``--version`` and the API report it."""
+    declared = tomllib.loads((Path(ai_review.__file__).parents[1] / "pyproject.toml").read_text("utf-8"))
+    assert ai_review.__version__ == str(Version(declared["project"]["version"]))
+
+
+def test_the_release_candidate_version() -> None:
+    assert Version(ai_review.__version__) == Version("1.0.0rc1")  # 1.0.0-rc.1, plan step 23
 
 
 @pytest.mark.parametrize("module_name", DESIGN_MODULES)

@@ -1,5 +1,7 @@
 # ai-review on AWS
 
+The full installation guide is the repository's [README](../../README.md#installation).
+
 | Option | When | How |
 |---|---|---|
 | **EKS** (recommended) | An EKS cluster exists | The Helm chart (`deploy/helm/ai-review`) plus the items below |

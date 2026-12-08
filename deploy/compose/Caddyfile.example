@@ -1,4 +1,4 @@
-# A TLS reverse proxy in front of the service (design §8.6): Caddy gets and renews the certificate itself.
+# A TLS reverse proxy in front of the service: Caddy gets and renews the certificate itself.
 # Run Caddy on the host (or as its own container on the host network) and point DNS for the name at the host.
 
 ai-review.example.com {

@@ -1,6 +1,6 @@
-# Built-in installation settings (design §9.1). Changing a default = editing this file, not code.
+# Built-in installation settings. Changing a default = editing this file, not code.
 # Tier 1: replace it with the File-type CI variable AI_REVIEW_DEFAULTS_FILE.
-# Tier 2: the seed of the service's configuration; later changes go through the API (design §5.4).
+# Tier 2: the seed of the service's configuration; later changes go through the API.
 # Every setting is required: a replacement file must be complete. Check one with: ai-review config validate <file>
 version: 1
 
@@ -9,7 +9,7 @@ model:
   adapter: anthropic                # anthropic | openai | gemini | bedrock | azure_openai | vertex | openai_compatible
   model: claude-sonnet-5-5
   verifier_model: claude-sonnet-5-5 # same adapter; may be a different model
-  # triage_model: claude-haiku-5-5  # step 2 (triage, design §4.3); same adapter; default: model
+  # triage_model: claude-haiku-5-5  # step 2 (triage); same adapter; default: model
   connection:                       # adapter-specific; examples for the other adapters below
     api_key_env: ANTHROPIC_API_KEY
   max_concurrency_per_review: 4
@@ -21,16 +21,16 @@ model:
   # openai_compatible: { base_url_env: VLLM_BASE_URL, api_key_env: VLLM_API_KEY,
   #                      capabilities: { tool_calling: true, context_window_tokens: 131072 } }
 
-# ── Outbound hosts besides GitLab (§8.1)
+# ── Outbound hosts besides GitLab
 network:
   allowed_hosts:
     - api.anthropic.com
 
-# ── Which projects are reviewed (§3.5)
+# ── Which projects are reviewed
 projects:
   enabled_by_default: false         # false: projects opt in with `enabled: true`; true: projects opt out with `enabled: false`
 
-# ── Token budget (§7). The daily budget applies in Tier 2 only.
+# ── Token budget. The daily budget applies in Tier 2 only.
 budget:
   per_review:   { max_input_tokens: 300000, max_output_tokens: 30000, timeout_min: 30 }
   per_question: { max_input_tokens: 200000, max_output_tokens: 10000, timeout_min: 5 }
@@ -52,15 +52,15 @@ retention:
 
 # ── Defaults a project may override
 triggers:
-  pipeline: until_clear             # until_clear | every_push | off (§3.5)
+  pipeline: until_clear             # until_clear | every_push | off
   review_drafts: false
-  forks: on_request                 # on_request | auto | off — fork reviews are always advisory (§3.5)
+  forks: on_request                 # on_request | auto | off — fork reviews are always advisory
 
 review:
   severity_threshold: high          # findings below this go only into the summary table (blocking ones always get a thread)
   max_inline_comments: 15           # further non-blocking findings go into the summary table
   focus: [security, correctness, api-compatibility]
-  max_turns: 12                     # tool rounds of the review agent (design §4.3)
+  max_turns: 12                     # tool rounds of the review agent
   max_file_diff_lines: 1500         # a longer compressed diff of one file is sent as its change-map line only
   max_review_diff_tokens: auto      # the review's first message; auto = half the context window
   investigations: { max_per_review: 8, parallel: 3, max_turns: 8 }   # child agents; max_turns also /ai-review ask
@@ -76,7 +76,7 @@ ignore:
   - "**/*.lock"
   - "**/generated/**"
 
-# ── Secrets of the service (Tier 2, design §8.8). Tier 1 reads CI/CD variables: keep `environment` there.
+# ── Secrets of the service (Tier 2). Tier 1 reads CI/CD variables: keep `environment` there.
 secrets:
   provider: environment             # environment | kubernetes | vault | aws
   # kubernetes: { directory: /var/run/secrets/ai-review }                 # a mounted Secret: one file per name

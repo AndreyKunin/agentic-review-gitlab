@@ -18,7 +18,16 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from ai_review.application.service import GateCheckRequest, ReviewRequest, ReviewService
 from ai_review.application.user_messages import failure_message, gate_message
 from ai_review.domain.failures import Failure, FailureKind
-from ai_review.http.auth import AdminCaller, Authenticator, Caller, CiCaller, authorize_project
+from ai_review.http.auth import (
+    ADMIN_TOKEN,
+    CI_OR_ADMIN,
+    CI_TOKEN,
+    AdminCaller,
+    Authenticator,
+    Caller,
+    CiCaller,
+    authorize_project,
+)
 from ai_review.http.problem import Problem
 from ai_review.ports.gitlab import MrRef, PipelineRef
 from ai_review.ports.state import (
@@ -250,6 +259,7 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         "/projects/{project_id}/merge-requests/{mr_iid}/gate-checks",
         status_code=202,
         dependencies=[Depends(body_size)],
+        openapi_extra=CI_TOKEN,
     )
     async def create_gate_check(
         project_id: int,
@@ -258,7 +268,7 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         request: Request,
         response: Response,
     ) -> dict[str, Any]:
-        """Gate check for a pipeline: pass, block, or review first (design §5.3). CI ID token."""
+        """Gate check for a pipeline: pass, block, or review first."""
         caller = await auth.ci_caller(request.headers)
         mr = MrRef(project_id=project_id, mr_iid=mr_iid)
         await check_access(caller, mr)
@@ -280,18 +290,18 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         response.headers["Location"] = f"/v1/gate-checks/{check_id}"
         return await views.gate_check(await service.get_gate_check(check_id))
 
-    @api.get("/gate-checks/{check_id}")
+    @api.get("/gate-checks/{check_id}", openapi_extra=CI_OR_ADMIN)
     async def get_gate_check(
         check_id: str, request: Request, wait: Annotated[int, Query(ge=0, le=MAX_WAIT_S)] = 0
     ) -> dict[str, Any]:
-        """Outcome of a gate check; ``?wait=`` long-polls (max 60 s)."""
+        """Outcome of a gate check; `?wait=` long-polls (max 60 s)."""
         caller = await auth.any_caller(request.headers)
         check = await service.get_gate_check(check_id)
         await check_access(caller, check.mr)
         check = await _wait(lambda: service.get_gate_check(check_id), lambda c: c.status == "finished", wait)
         return await views.gate_check(check)
 
-    @api.get("/projects/{project_id}/merge-requests/{mr_iid}/gate")
+    @api.get("/projects/{project_id}/merge-requests/{mr_iid}/gate", openapi_extra=CI_OR_ADMIN)
     async def get_gate(project_id: int, mr_iid: int, request: Request) -> dict[str, Any]:
         """The MR's current gate state."""
         caller = await auth.any_caller(request.headers)
@@ -306,11 +316,11 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
             "last_review": last.id if last else None,
         }
 
-    @api.post("/reviews", status_code=202, dependencies=[Depends(body_size)])
+    @api.post("/reviews", status_code=202, dependencies=[Depends(body_size)], openapi_extra=CI_OR_ADMIN)
     async def create_review(
         body: Annotated[ReviewBody, Body()], request: Request, response: Response
     ) -> dict[str, Any]:
-        """On-demand review (never blocks, never changes the gate). CI ID token or admin."""
+        """On-demand review: never blocks, never changes the gate."""
         caller = await auth.any_caller(request.headers)
         mr = MrRef(project_id=body.project_id, mr_iid=body.merge_request_iid)
         await check_access(caller, mr)
@@ -340,11 +350,11 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         response.headers["Location"] = f"/v1/reviews/{review_id}"
         return await views.review(await service.get_review(review_id))
 
-    @api.get("/reviews/{review_id}")
+    @api.get("/reviews/{review_id}", openapi_extra=CI_OR_ADMIN)
     async def get_review(
         review_id: str, request: Request, wait: Annotated[int, Query(ge=0, le=MAX_WAIT_S)] = 0
     ) -> dict[str, Any]:
-        """Status and result of a review; ``?wait=`` long-polls (max 60 s)."""
+        """Status and result of a review; `?wait=` long-polls (max 60 s)."""
         caller = await auth.any_caller(request.headers)
         review = await service.get_review(review_id)
         await check_access(caller, review.mr)
@@ -352,7 +362,7 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         review = await _wait(lambda: service.get_review(review_id), lambda r: r.status not in active, wait)
         return await views.review(review)
 
-    @api.get("/reviews")
+    @api.get("/reviews", openapi_extra=ADMIN_TOKEN)
     async def list_reviews(
         request: Request,
         project_id: Annotated[int | None, Query(ge=1)] = None,
@@ -361,7 +371,7 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         limit: Annotated[int, Query(ge=1, le=100)] = 20,
         cursor: str | None = None,
     ) -> dict[str, Any]:
-        """List reviews, newest first (admin)."""
+        """List reviews, newest first."""
         await auth.admin_caller(request.headers)
         page = await store.list_reviews(
             project_id=project_id, mr_iid=merge_request_iid, status=status, before=cursor, limit=limit + 1
@@ -370,9 +380,9 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         items = [await views.review(r) for r in page[:limit]]
         return {"items": items, "next_cursor": page[limit - 1].id if more else None}
 
-    @api.post("/reviews/{review_id}/attempts", status_code=202)
+    @api.post("/reviews/{review_id}/attempts", status_code=202, openapi_extra=ADMIN_TOKEN)
     async def retry_review(review_id: str, request: Request, response: Response) -> dict[str, Any]:
-        """Retry: a new attempt resumes at the first unfinished step (admin)."""
+        """Retry: a new attempt resumes at the first unfinished step."""
         caller = await auth.admin_caller(request.headers)
         review = await service.retry(review_id, Trigger.ADMIN, caller.username)
         response.headers["Location"] = f"/v1/reviews/{review.id}"

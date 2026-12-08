@@ -28,6 +28,17 @@ from ai_review.domain.secrets import SecretValue
 from ai_review.http.problem import Problem
 from ai_review.ports.gitlab import GitLabError, GitLabErrorKind, GitLabPort, MrSnapshot
 
+# How each endpoint is authenticated, as the OpenAPI document and the README say it (x-authentication)
+CI_TOKEN = {"x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."}
+ADMIN_TOKEN = {
+    "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in "
+    "AI_REVIEW_ADMINS."
+}
+CI_OR_ADMIN = {"x-authentication": "A CI job's ID token for that MR, or an administrator's GitLab token."}
+WEBHOOK_SECRET = {
+    "x-authentication": "GitLab's `X-Gitlab-Token` header: the webhook secret, GITLAB_WEBHOOK_SECRET."
+}
+
 KEYS_TTL_S = 600
 LEEWAY_S = 30
 
@@ -87,8 +98,12 @@ class IdTokenVerifier:
         audience: str,
         http: httpx.AsyncClient,
         now: Callable[[], float] = time.time,
+        issuer: str | None = None,
     ) -> None:
-        self.issuer = gitlab_url.rstrip("/")
+        # the keys are read from where the service reaches GitLab; `iss` names GitLab's external URL, which
+        # may differ (AI_REVIEW_OIDC_ISSUER, plan step 21)
+        self.gitlab_url = gitlab_url.rstrip("/")
+        self.issuer = (issuer or gitlab_url).rstrip("/")
         self.audience = audience
         self.http = http
         self.now = now
@@ -97,7 +112,7 @@ class IdTokenVerifier:
 
     async def _key(self, kid: str) -> Any:
         if kid not in self._keys or self.now() - self._fetched > KEYS_TTL_S:
-            response = await self.http.get(f"{self.issuer}/oauth/discovery/keys", timeout=10)
+            response = await self.http.get(f"{self.gitlab_url}/oauth/discovery/keys", timeout=10)
             response.raise_for_status()
             self._keys = {
                 k["kid"]: RSAAlgorithm.from_jwk(k) for k in response.json().get("keys", []) if "kid" in k
@@ -132,6 +147,8 @@ class IdTokenVerifier:
             raise unauthorized("The ID token has expired.") from error
         except jwt.InvalidAudienceError as error:
             raise unauthorized(f"The ID token's audience is not {self.audience!r}.") from error
+        except jwt.InvalidIssuerError as error:
+            raise unauthorized(f"The ID token was not issued by {self.issuer}.") from error
         except jwt.PyJWTError as error:
             raise unauthorized("The ID token is not valid.") from error
         try:

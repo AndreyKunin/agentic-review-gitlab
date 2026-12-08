@@ -937,11 +937,48 @@ class SqliteStateStore:
             raise StateStoreError(f"a gate decider returned {type(decided).__name__}, not GateDecided")
         db.execute("UPDATE gate_checks SET decision = ? WHERE id = ?", (decided.decision.value, check_id))
         if decided.review is not None:
-            review = self._create_review(db, decided.review)
+            resumed = self._resume_failed_review(db, decided.review)
+            review = resumed if resumed is not None else self._create_review(db, decided.review)
             db.execute("UPDATE gate_checks SET review_id = ? WHERE id = ?", (review.id, check_id))
             return
         assert decided.outcome is not None
         self._finish_check(db, check_id, decided.outcome, decided.failure, decided.message_id)
+
+    def _resume_failed_review(self, db: sqlite3.Connection, review: NewReview) -> ReviewRecord | None:
+        """The MR's latest review, queued again, if it is the same review that failed: same commit, kind,
+        range and settings (design §5.3: the job's Retry, or the next pipeline of the commit, resumes the
+        failed review from its saved steps; found missing by I-FAIL-02). None: a new review is needed."""
+        row = db.execute(
+            "SELECT * FROM reviews WHERE project_id = ? AND mr_iid = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (review.mr.project_id, review.mr.mr_iid),
+        ).fetchone()
+        if row is None:
+            return None
+        latest = _review_record(row)
+        same = (
+            latest.status is ReviewStatus.FAILED
+            and latest.head_sha == review.head_sha
+            and latest.kind is review.kind
+            and latest.range_from_sha == review.range_from_sha
+            and latest.config_revision == review.config_revision
+        )
+        if not same:
+            return None
+        db.execute(
+            "UPDATE reviews SET status = 'queued', next_trigger = ?, next_requested_by = ?, "
+            "pipeline_project_id = ?, pipeline_id = ?, cancel_requested = 0, finished_at = NULL, "
+            "updated_at = ? WHERE id = ?",
+            (
+                review.trigger.value,
+                review.requested_by,
+                review.pipeline.project_id if review.pipeline else None,
+                review.pipeline.pipeline_id if review.pipeline else None,
+                self._stamp(),
+                latest.id,
+            ),
+        )
+        return self._review(db, latest.id)
 
     async def get_gate_check(self, check_id: str) -> GateCheckRecord | None:
         def read() -> GateCheckRecord | None:

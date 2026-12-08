@@ -14,7 +14,7 @@ from fastapi import APIRouter, Query, Request, Response
 from starlette.responses import JSONResponse
 
 from ai_review.application.reconfigure import Reconfiguration, ReconfigurationError, Unprocessable, etag
-from ai_review.http.auth import Authenticator
+from ai_review.http.auth import ADMIN_TOKEN, Authenticator
 from ai_review.http.problem import Problem
 from ai_review.http.reviews import _time, _wait
 from ai_review.ports.state import ConfigRevision, ConfigStatus
@@ -53,9 +53,11 @@ def _problem(error: ReconfigurationError) -> Problem:
 def router(reconfiguration: Reconfiguration, auth: Authenticator) -> APIRouter:
     api = APIRouter(prefix="/v1")
 
-    @api.get("/configuration", responses={200: {"content": {"application/yaml": {}}}})
+    @api.get(
+        "/configuration", responses={200: {"content": {"application/yaml": {}}}}, openapi_extra=ADMIN_TOKEN
+    )
     async def get_configuration(request: Request) -> Response:
-        """The active defaults.yaml, with its ETag (admin)."""
+        """The active defaults.yaml, with its ETag."""
         await auth.admin_caller(request.headers)
         try:
             active, content = await reconfiguration.active()
@@ -63,9 +65,9 @@ def router(reconfiguration: Reconfiguration, auth: Authenticator) -> APIRouter:
             raise _problem(error) from None
         return Response(content, media_type="application/yaml", headers={"ETag": etag(active.revision)})
 
-    @api.put("/configuration", status_code=202)
+    @api.put("/configuration", status_code=202, openapi_extra=ADMIN_TOKEN)
     async def put_configuration(request: Request, response: Response) -> dict[str, Any]:
-        """Replace defaults.yaml; the service restarts with it (admin)."""
+        """Replace defaults.yaml; the service restarts with it."""
         caller = await auth.admin_caller(request.headers)
         media = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if media not in YAML_TYPES:
@@ -86,17 +88,17 @@ def router(reconfiguration: Reconfiguration, auth: Authenticator) -> APIRouter:
         response.headers["Location"] = f"/v1/configuration/revisions/{revision.revision}"
         return view(revision)
 
-    @api.get("/configuration/revisions")
+    @api.get("/configuration/revisions", openapi_extra=ADMIN_TOKEN)
     async def list_revisions(request: Request) -> dict[str, Any]:
-        """Every revision, the newest first (admin)."""
+        """Every revision, the newest first."""
         await auth.admin_caller(request.headers)
         return {"items": [view(r) for r in await reconfiguration.revisions()]}
 
-    @api.get("/configuration/revisions/{number}")
+    @api.get("/configuration/revisions/{number}", openapi_extra=ADMIN_TOKEN)
     async def get_revision(
         number: int, request: Request, wait: Annotated[int, Query(ge=0, le=MAX_WAIT_S)] = 0
     ) -> JSONResponse:
-        """One revision; ``?wait=`` until it is active or rejected (admin)."""
+        """One revision; `?wait=` until it is active or rejected."""
         await auth.admin_caller(request.headers)
 
         async def load() -> ConfigRevision:

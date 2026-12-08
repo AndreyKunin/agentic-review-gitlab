@@ -169,6 +169,7 @@ def test_f_proj_05_an_mr_cannot_switch_off_its_own_review(env: Harness) -> None:
 
 
 def test_f_t1_09_a_deleted_state_block_is_rebuilt(env: Harness) -> None:
+    """F-THR-14: the state rebuilt from the threads' details, no duplicate thread, and the note says so."""
     import httpx
 
     mr = blocked_mr(env)

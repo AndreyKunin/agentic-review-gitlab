@@ -4,18 +4,30 @@
 
 UV ?= uv
 
-.PHONY: help sync lint format test-unit test-functional test-integration test-all test-live readme
+# The functional and integration levels run in Linux, where Docker (and the local GitLab) are: on Windows
+# through the WSL distro that has them (override with make WSL_DISTRO=...), elsewhere directly.
+WSL_DISTRO ?= Ubuntu-22.04
+ifeq ($(OS),Windows_NT)
+# a 32-bit make (e.g. ezwinports') sees SysWOW64 as System32, which has no wsl.exe: Sysnative is the real one
+WSL_EXE := $(or $(wildcard $(subst \,/,$(SystemRoot))/Sysnative/wsl.exe),wsl.exe)
+IN_LINUX = $(WSL_EXE) -d $(WSL_DISTRO) --
+else
+IN_LINUX =
+endif
+
+.PHONY: help sync lint format test-unit test-functional test-env-check test-integration test-all test-live readme
 
 help:
 	@echo sync              install the locked dependencies into .venv
 	@echo lint              ruff lint, ruff format check, mypy
 	@echo format            apply ruff formatting and safe fixes
-	@echo test-unit         level 1, unit tests - Windows or Linux; linux_only tests skipped off Linux
-	@echo test-functional   level 2, functional tests - in Docker: sh tests/functional/run.sh (Windows: in WSL)
-	@echo test-integration  level 3, integration tests - Linux only, WSL distro ai-review-it
+	@echo test-unit         level 1, unit tests - Windows or Linux, linux_only tests skipped off Linux
+	@echo test-functional   level 2, functional tests in their Docker environment - on Windows in WSL_DISTRO
+	@echo test-env-check    is this machine ready for the integration level - read-only
+	@echo test-integration  level 3: setup, integration tests, teardown - k3d in Docker, on Windows in WSL_DISTRO
 	@echo test-all          levels 1, 2, 3 in order, stopping at the first failing level
 	@echo test-live         by hand only: one adapter against its real provider - needs AI_REVIEW_LIVE=1
-	@echo readme            regenerate the root README.md - available from plan step 22
+	@echo readme            regenerate the generated parts of README.md and openapi.json
 
 sync:
 	$(UV) sync --locked
@@ -34,10 +46,13 @@ test-unit:
 	$(UV) run --locked pytest tests/unit
 
 test-functional:
-	$(UV) run --locked pytest tests/functional
+	$(IN_LINUX) sh tests/functional/run.sh
+
+test-env-check:
+	$(IN_LINUX) sh tests/integration/check.sh
 
 test-integration:
-	$(UV) run --locked pytest tests/integration
+	$(IN_LINUX) sh tests/integration/cycle.sh
 
 test-all: test-unit test-functional test-integration
 
@@ -46,4 +61,4 @@ test-live:
 	$(UV) run --locked pytest tests/live -s
 
 readme:
-	$(error 'ai-review docs readme' is built in plan step 22, design section 11)
+	$(UV) run --locked ai-review docs readme

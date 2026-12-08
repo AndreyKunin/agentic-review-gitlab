@@ -38,8 +38,10 @@ def add_parser(commands: Any) -> None:
     submit = commands.add_parser(
         "submit",
         help="Ask the AI review service for a gate check or an on-demand review (Tier 2).",
-        description="Tier 2 CI client: exit 0 pass, 1 block, 2 system error. Defaults come from GitLab's CI "
-        "variables; the ID token from AI_REVIEW_ID_TOKEN, the service from AI_REVIEW_SERVICE_URL.",
+        description="Tier 2 CI client. Defaults come from GitLab's CI variables; the ID token from "
+        "AI_REVIEW_ID_TOKEN, the service from AI_REVIEW_SERVICE_URL.",
+        epilog="Exit codes: 0 pass, 1 block, 2 system error, e.g. the service is unreachable (the pipeline "
+        "passes with a warning).",
     )
     submit.add_argument("--project", help="Target project id; default: CI_MERGE_REQUEST_PROJECT_ID.")
     submit.add_argument("--mr", type=int, help="Merge request iid; default: CI_MERGE_REQUEST_IID.")

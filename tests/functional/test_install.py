@@ -52,12 +52,12 @@ def _render(env: Harness, values: dict[str, Any], image: str = HELM_IMAGES[0]) -
 
 
 @pytest.mark.parametrize("image", HELM_IMAGES)
-def test_the_chart_lints_cleanly(env: Harness, image: str) -> None:
+def test_f_inst_01_the_chart_lints_cleanly(env: Harness, image: str) -> None:
     done = _helm(env, image, "lint", "--strict", values=REQUIRED)
     assert done.returncode == 0 and "0 chart(s) failed" in done.stdout, done.stdout + done.stderr
 
 
-def test_the_chart_renders_one_hardened_replica(env: Harness) -> None:
+def test_f_inst_02_the_chart_renders_one_hardened_replica(env: Harness) -> None:
     objects = _render(env, REQUIRED)
     assert set(objects) == {"Deployment", "PersistentVolumeClaim", "Service", "Ingress", "NetworkPolicy",
                             "ServiceAccount"}  # fmt: skip
@@ -99,7 +99,7 @@ def test_the_chart_renders_one_hardened_replica(env: Harness) -> None:
     ]
 
 
-def test_the_network_policy_denies_everything_else(env: Harness) -> None:
+def test_f_inst_03_the_network_policy_denies_everything_else(env: Harness) -> None:
     values = {**REQUIRED, "networkPolicy": {"egress": {
         "gitlab": {"cidrs": ["10.0.0.0/24"]}, "models": {"cidrs": ["10.1.0.0/16"], "ports": [8000]},
     }}}  # fmt: skip
@@ -116,7 +116,7 @@ def test_the_network_policy_denies_everything_else(env: Harness) -> None:
     assert models["ports"] == [{"protocol": "TCP", "port": 8000}]
 
 
-def test_the_digest_seed_and_secret_files_options(env: Harness) -> None:
+def test_f_inst_04_the_digest_seed_and_secret_files_options(env: Harness) -> None:
     values = {
         **REQUIRED, "existingSecret": "",
         "image": {"repository": "reg/ai-review", "digest": "sha256:" + "a" * 64},
@@ -144,7 +144,9 @@ def test_the_digest_seed_and_secret_files_options(env: Harness) -> None:
         ({"networkPolicy": {"egress": {"gitlab": {"cidrs": []}}}}, "give the CIDRs of GitLab"),
     ],
 )
-def test_missing_required_values_are_named(env: Harness, change: dict[str, Any], message: str) -> None:
+def test_f_inst_05_missing_required_values_are_named(
+    env: Harness, change: dict[str, Any], message: str
+) -> None:
     done = _helm(env, HELM_IMAGES[0], "template", "ai-review", values={**REQUIRED, **change})
     assert done.returncode != 0 and message in done.stderr, done.stderr
 
@@ -152,7 +154,7 @@ def test_missing_required_values_are_named(env: Harness, change: dict[str, Any],
 # ── the Compose bundle ───────────────────────────────────────────────────────
 
 
-def test_the_compose_bundle_starts_hardened_and_reviews(env: Harness) -> None:
+def test_f_inst_06_the_compose_bundle_starts_hardened_and_reviews(env: Harness) -> None:
     """The bundle as shipped, plus a test override: the suite's network and repositories, no host port."""
     bundle = REPOS / "compose" / uuid.uuid4().hex[:8]
     shutil.copytree(DEPLOY / "compose", bundle)

@@ -148,6 +148,208 @@ CATALOGUE: dict[str, str] = {
     "question.failed": "⚠️ The AI could not answer this question: {reason}. Reference: `{reference}`.",
 }  # fmt: skip
 
+RETRY_T2 = (
+    "Tier 2: comment `/ai-review retry` or press Retry on the job — the review resumes after its last "
+    "saved step."
+)
+RETRY_T1 = "Tier 1: press Retry on the job, or run the manual job."
+
+# id → (what it means, what to do): the README's message table is generated from this (design §11).
+MESSAGE_HELP: dict[str, tuple[str, str]] = {
+    "failure.service_unreachable": (
+        "Tier 2: the CI job could not reach the Review Service. Nothing was reviewed; the gate did not "
+        "change.",
+        "Press Retry on the job once the service is back. Operators: check the service's /readyz.",
+    ),
+    "failure.provider_unavailable": (
+        "The model provider kept failing (4 attempts) during the named step. The gate did not change.",
+        f"{RETRY_T2} {RETRY_T1}",
+    ),
+    "failure.rate_limited": (
+        "The provider rate-limited the review for longer than it waits.",
+        f"Retry later. {RETRY_T2} If it repeats, operators lower concurrency.max_reviews or "
+        "review.investigations.parallel.",
+    ),
+    "failure.quota_exhausted": (
+        "The account's quota or spend limit with the provider is used up.",
+        "Operators raise the quota at the provider; then retry.",
+    ),
+    "failure.misconfigured": (
+        "The provider rejected the credentials, or the model is not enabled for the account; also when "
+        "GitLab "
+        "rejects the bot's token.",
+        "Operators fix the key, the role or the model access; then retry.",
+    ),
+    "failure.review_limit": (
+        "Partial review: the per-review token or time limit was reached. Findings confirmed so far are "
+        "published; the message names what was not read closely or not verified.",
+        "Tier 2: `/ai-review retry` reviews again, reusing the saved steps. Tier 1: run the manual job. "
+        "Operators can raise budget.per_review.",
+    ),
+    "failure.review_too_large": (
+        "Partial review: the MR is too large to read whole within the model's context; the riskiest parts "
+        "were "
+        "reviewed.",
+        "Split the MR, or ask the operators about review.max_review_diff_tokens and the model's context "
+        "window.",
+    ),
+    "failure.review_limit_unknown": (
+        "Partial review: a limit was reached before the review finished.",
+        "As for a partial review: retry, or ask the operators to raise budget.per_review.",
+    ),
+    "failure.daily_budget": (
+        "Tier 2: the installation's daily token budget is used up; the review did not start.",
+        "Comment `/ai-review` or run the manual job after the reset time, or ask the operators to raise "
+        "budget.daily.",
+    ),
+    "failure.internal": (
+        "A bug in the reviewer. The reference finds the full error in the service's or the job's log.",
+        "Retry. If it fails again, give the reference to the operators.",
+    ),
+    "failure.invalid_model_output": (
+        "The model's answer did not have the required format even after corrections, or the model refused or "
+        "never submitted its result.",
+        "Retry — answers vary between runs. If it repeats, the operators check the model choice.",
+    ),
+    "failure.invalid_project_file": (
+        "The project's ai-review-rules.yaml on the target branch does not validate; the message names the "
+        "line "
+        "and the setting. The pipeline passes with a warning.",
+        "Fix the file on the target branch (check it with `ai-review config validate`), then rerun the "
+        "pipeline.",
+    ),
+    "failure.analyser_reports_unavailable": (
+        "The pipeline's secret-detection report cannot be read (expired, too large or not JSON), so the code "
+        "is not sent to the model.",
+        "Rerun the pipeline, so secret detection runs again.",
+    ),
+    "failure.gitlab_unavailable": (
+        "GitLab did not answer while the reviewer cloned the code or published the review.",
+        "Retry the job. Tier 2 resumes at the publish step; threads are never posted twice.",
+    ),
+    "failure.process_crashed": (
+        "Tier 2: the review's own process stopped unexpectedly; other reviews go on.",
+        "`/ai-review retry` resumes after the last saved step. If it repeats, tell the operators.",
+    ),
+    "failure.memory_limit": (
+        "Tier 2: the review's process needed more memory than review_process.max_memory_mb.",
+        "`/ai-review retry`. If it repeats, the operators raise review_process.max_memory_mb and the "
+        "container's memory.",
+    ),
+    "failure.workspace_limit": (
+        "The repository's checkout is larger than review_process.max_workspace_mb.",
+        "The operators raise review_process.max_workspace_mb and the /work volume; then rerun.",
+    ),
+    "failure.still_running": (
+        "Tier 2: the job's time ran out before the review finished; the review goes on in the service.",
+        "When the summary note shows the result, press Retry on the job: it applies the verdict without a "
+        "new "
+        "review.",
+    ),
+    "job.time_limit": (
+        "Tier 1: the job stopped itself 2 minutes before its CI time limit, so a timeout cannot fail the "
+        "pipeline.",
+        "Rerun the job, or raise the component's timeout input together with budget.per_review.timeout_min.",
+    ),
+    "gate.forbidden": (
+        "The project's file says external_processing: forbidden — its code is never sent to a model.",
+        "Nothing. To allow reviews, change the setting on the target branch.",
+    ),
+    "gate.disabled": (
+        "The project is not enabled: `enabled: false`, or no setting while the installation's "
+        "projects.enabled_by_default is false.",
+        "To turn reviews on, add `enabled: true` to ai-review-rules.yaml on the target branch.",
+    ),
+    "gate.pipeline_off": (
+        "triggers.pipeline is off: pipelines never review or block.",
+        'Run the manual job "ai-review: review now", or comment `/ai-review` (Tier 2).',
+    ),
+    "gate.superseded": (
+        "A newer commit was pushed; that commit's pipeline decides the gate.",
+        "Nothing.",
+    ),
+    "gate.skipped": (
+        "The MR has the label ai-review::skip: the gate passes without a review, and the gate state does not "
+        "change.",
+        "Remove the label; the next pipeline reviews the MR as before.",
+    ),
+    "gate.fork_on_request": (
+        "An MR from a fork, with triggers.forks: on_request. Fork reviews never block.",
+        "A member of the project with Developer access comments `/ai-review` (Tier 2).",
+    ),
+    "gate.fork_off": (
+        "An MR from a fork, with triggers.forks: off.",
+        "Nothing; for forks the maintainers' review is the gate.",
+    ),
+    "gate.draft": (
+        "Draft MRs are not reviewed (triggers.review_drafts: false). The job fails because marking an MR "
+        "ready "
+        "does not start a pipeline.",
+        "Mark the MR ready, then rerun the pipeline.",
+    ),
+    "gate.reused": (
+        "The same commit was already checked (Retry, or a rerun without new commits): its outcome counts "
+        "again, without a review.",
+        "Push a fix, or resolve the blocking threads you accept and rerun the pipeline.",
+    ),
+    "gate.not_needed": (
+        "The gate is clear; with triggers.pipeline: until_clear, later commits are not reviewed "
+        "automatically.",
+        "For a review of the new commits run the manual job, or comment `/ai-review` (Tier 2); neither "
+        "blocks.",
+    ),
+    "verdict.blocked": (
+        "Blocking findings are open: findings at or above gate.fail_on whose threads are unresolved. The "
+        "pipeline fails.",
+        "Fix them and push — the next pipeline re-reviews — or resolve the threads you accept and rerun the "
+        "pipeline.",
+    ),
+    "verdict.commented": (
+        "Findings were posted; none blocks the pipeline.",
+        "Read the threads and resolve them, as with a human reviewer.",
+    ),
+    "verdict.passed": ("No finding at or above the threshold.", "Nothing."),
+    "verdict.advisory": (
+        "An advisory review (gate.mode: advisory, an MR from a fork, or an on-demand review): it never "
+        "blocks "
+        "and does not change the gate.",
+        "Read the threads.",
+    ),
+    "command.refused": (
+        "Only members with the Developer role or higher may use the `/ai-review` commands.",
+        "Ask a project member to comment.",
+    ),
+    "command.help": (
+        "The comment starts with /ai-review but is not a known command.",
+        "Use one of the commands the message lists.",
+    ),
+    "command.nothing_to_retry": (
+        "`/ai-review retry` continues a failed or partial review; the last review did neither.",
+        "Comment `/ai-review` to review the new commits instead.",
+    ),
+    "command.already_running": (
+        "A review of this MR is running; a second one is not started.",
+        "Wait for its result in the MR.",
+    ),
+    "command.stale": (
+        "New commits arrived while the request was being made.",
+        "Comment again to review the new commits.",
+    ),
+    "question.empty": ("`/ai-review ask` without a question.", "Write the question after `/ai-review ask`."),
+    "question.too_long": (
+        "The question is longer than review.questions.max_question_chars.",
+        "Ask a shorter question.",
+    ),
+    "question.footer": (
+        "Under every answer: answers come from the model and can be wrong.",
+        "Check the answer before you rely on it.",
+    ),
+    "question.failed": (
+        "The question could not be answered; the reason says why (a limit, the provider, the secret report).",
+        "Ask again later; give the reference to the operators if it repeats.",
+    ),
+}
+
 
 @dataclass(frozen=True)
 class Message:

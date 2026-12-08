@@ -10,8 +10,9 @@ the flowchart's answers):
    ``fork``;
 5. the MR is a draft and ``review_drafts`` is false → block (pass with ``gate.mode: advisory``), ``draft``;
 6. this commit was already gate-checked with a final outcome → that outcome, ``reused`` — unless it was
-   blocked and a person has since resolved or deleted a blocking thread: then a re-review, which on the same
-   commit only rechecks and needs no model call (F-GATE-05);
+   blocked and a person has since resolved or deleted a blocking thread, or no open blocking finding is left
+   in the state block (``review_orchestrator.blocker_accepted``): then a re-review, which on the same commit
+   only rechecks and needs no model call (F-GATE-05, I-RACE-03);
 7. gate state *none* → full review; *blocked* (or ``every_push`` with new commits) → re-review; *clear* →
    pass, ``not_needed``.
 

@@ -8,6 +8,7 @@ supervisor started) and not while it drains.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any, cast
 
 from fastapi import FastAPI
 from starlette.responses import JSONResponse
@@ -41,7 +42,7 @@ def create_app(
     app = FastAPI(
         title="AI review service",
         version=__version__,
-        description="Tier 2 Review Service (design §5): gate checks, reviews and GitLab events.",
+        description="Tier 2 Review Service: gate checks, reviews, GitLab events, configuration and reports.",
         openapi_url="/v1/openapi.json",
         docs_url=None,
         redoc_url=None,
@@ -66,3 +67,16 @@ def create_app(
         return JSONResponse({"status": "ready"})
 
     return ServiceApp(app=app, background=background)
+
+
+def openapi_document() -> dict[str, Any]:
+    """The service's OpenAPI document without a running service (the README generator, ``openapi.json``).
+
+    The routers only describe their endpoints here; no handler is called, so stand-ins take the services'
+    place. Every router is included, the optional ones too.
+    """
+    stand_in = cast(Any, object())
+    app = create_app(
+        service=stand_in, store=stand_in, auth=stand_in, reconfiguration=stand_in, report=stand_in
+    )
+    return app.app.openapi()

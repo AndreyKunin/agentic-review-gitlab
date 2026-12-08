@@ -1,8 +1,10 @@
 """The CI/CD component (templates/ai-review.yml) matches design §5.5: inputs, jobs, rules, exit codes."""
 
+import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,6 +47,31 @@ def test_the_tier_is_chosen_by_the_service_url() -> None:
     for name in ("ai-review", "ai-review: review now"):
         script = "\n".join(_job(name)["script"])
         assert script.index('if [ -n "$AI_REVIEW_SERVICE_URL" ]') < script.index("ai-review run")
+
+
+def _gitlab_interpolates(value: str, inputs: dict[str, Any]) -> Any:
+    """GitLab's ``$[[ inputs.x ]]``, as recorded on GitLab 19.6.2 (plan step 21, CI Lint of scratch
+    templates): a value that is only the interpolation takes the input's own type — an array stays an array;
+    inside a longer string an array is written as JSON."""
+    for name, given in inputs.items():
+        token = f"$[[ inputs.{name} ]]"
+        if value == token:
+            return given
+        rendered = json.dumps(given) if isinstance(given, list) else str(given)
+        value = value.replace(token, rendered)
+    return value
+
+
+@pytest.mark.parametrize("reports", [[], ["gl-sast-report.json", "dir/a b.json", 'q"x.json']])
+def test_every_variable_stays_a_string_and_the_reports_arrive_as_json(reports: list[str]) -> None:
+    # defect found by I-CMP-01 on GitLab 19.6.2: '$[[ inputs.analyser_artifacts ]]' became an array and GitLab
+    # refused every pipeline: "variable definition must be either a string or a hash"
+    inputs = {name: spec.get("default") for name, spec in SPEC["spec"]["inputs"].items()}
+    inputs["analyser_artifacts"] = reports
+    for name, value in JOBS[".ai-review"]["variables"].items():
+        assert isinstance(_gitlab_interpolates(value, inputs), str), name
+    given = _gitlab_interpolates(JOBS[".ai-review"]["variables"]["AI_REVIEW_REPORTS"], inputs)
+    assert json.loads(given) == reports  # what `ai-review run --reports-json` reads
 
 
 def test_every_input_is_used() -> None:
