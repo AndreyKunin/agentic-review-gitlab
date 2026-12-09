@@ -272,9 +272,12 @@ def test_make_help_lists_every_target() -> None:
     assert result.returncode == 0, result.stderr
     listed = [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
     assert sorted(listed) == sorted(t for t in phony if t != "help"), result.stdout
-    for line in makefile.splitlines():
-        if line.startswith("	@echo "):
-            assert not set(line) & set(";&|<>^`$()\"'"), line
+    lines = makefile.splitlines()
+    start = lines.index("help:") + 1
+    recipe = lines[start : next(i for i in range(start, len(lines)) if not lines[i].startswith("\t"))]
+    assert recipe and all(line.startswith("\t@echo ") for line in recipe), recipe
+    for line in recipe:
+        assert not set(line) & set(";&|<>^`$()\"'"), line
 
 
 def test_the_scripts_have_lf_line_endings() -> None:
