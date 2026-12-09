@@ -31,8 +31,11 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if not .Values.gitlabUrl -}}
 {{- fail "gitlabUrl is required (https://gitlab.example.com)" -}}
 {{- end -}}
+{{- if not .Values.seedDefaults -}}
+{{- fail "seedDefaults is required: the service's settings file, which chooses the model (write it with ai-review config init; there is no default model)" -}}
+{{- end -}}
 {{- if and (not .Values.existingSecret) (not .Values.secretFiles.enabled) -}}
-{{- fail "the service needs its secrets: set existingSecret, or secretFiles.enabled with secretFiles.secretName (design §8.8)" -}}
+{{- fail "the service needs its secrets: set existingSecret, or secretFiles.enabled with secretFiles.secretName" -}}
 {{- end -}}
 {{- if and .Values.secretFiles.enabled (not .Values.secretFiles.secretName) -}}
 {{- fail "secretFiles.secretName is required when secretFiles.enabled" -}}

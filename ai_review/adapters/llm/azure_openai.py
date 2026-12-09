@@ -16,7 +16,7 @@ from ai_review.adapters.llm.credentials import (
     HeaderAuth,
     RequestAuth,
 )
-from ai_review.adapters.llm.registry import AdapterContext, AdapterInfo, register
+from ai_review.adapters.llm.registry import AdapterContext, register
 from ai_review.adapters.llm.transport import JsonHttpAdapter, hosted_capabilities, join_url
 
 NAME = "azure_openai"
@@ -53,12 +53,4 @@ def create(settings: Any, secrets: SecretSource, context: AdapterContext) -> Jso
     )
 
 
-register(
-    NAME,
-    create,
-    AdapterInfo(
-        credentials="API key (env), or Entra ID default chain",
-        typical_hosts=("<resource>.openai.azure.com", "<resource>.services.ai.azure.com (Foundry)"),
-        auth_hosts=("login.microsoftonline.com (Entra ID)",),
-    ),
-)
+register(NAME, create)

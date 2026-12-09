@@ -1,13 +1,12 @@
 """The engine's view of the settings (ports/config.py), built from the merged configuration."""
 
 from ai_review.adapters.config.layering import MrOverrides, effective_config, review_config
-from ai_review.adapters.config.loader import builtin_defaults
 from ai_review.adapters.config.schema import validate_defaults, validate_project
 from ai_review.domain.findings import Severity
 from ai_review.ports.config import ComponentSpec, InvestigationLimits, VerifyLimits
-from tests.unit.config.helpers import changed, defaults_data, to_doc
+from tests.unit.config.helpers import changed, complete_defaults, defaults_data, to_doc
 
-DEFAULTS = validate_defaults(builtin_defaults())
+DEFAULTS = validate_defaults(complete_defaults())
 
 
 def test_built_in_defaults() -> None:

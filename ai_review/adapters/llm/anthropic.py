@@ -6,7 +6,7 @@ from ai_review.adapters.config.env import SecretSource
 from ai_review.adapters.config.schema import AnthropicModel
 from ai_review.adapters.llm.codecs import anthropic_messages as codec
 from ai_review.adapters.llm.credentials import HeaderAuth
-from ai_review.adapters.llm.registry import AdapterContext, AdapterInfo, register
+from ai_review.adapters.llm.registry import AdapterContext, register
 from ai_review.adapters.llm.transport import JsonHttpAdapter, hosted_capabilities, join_url
 
 NAME = "anthropic"
@@ -36,4 +36,4 @@ def create(settings: Any, secrets: SecretSource, context: AdapterContext) -> Jso
     )
 
 
-register(NAME, create, AdapterInfo(credentials="API key (env)", typical_hosts=("api.anthropic.com",)))
+register(NAME, create)

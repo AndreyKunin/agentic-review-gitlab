@@ -70,7 +70,7 @@ def create_app(
 
 
 def openapi_document() -> dict[str, Any]:
-    """The service's OpenAPI document without a running service (the README generator, ``openapi.json``).
+    """The service's OpenAPI document without a running service (``make openapi`` writes ``openapi.json``).
 
     The routers only describe their endpoints here; no handler is called, so stand-ins take the services'
     place. Every router is included, the optional ones too.
@@ -80,3 +80,10 @@ def openapi_document() -> dict[str, Any]:
         service=stand_in, store=stand_in, auth=stand_in, reconfiguration=stand_in, report=stand_in
     )
     return app.app.openapi()
+
+
+if __name__ == "__main__":  # make openapi
+    import json
+    import sys
+
+    sys.stdout.buffer.write(json.dumps(openapi_document(), indent=2, ensure_ascii=False).encode() + b"\n")

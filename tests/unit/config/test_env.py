@@ -26,6 +26,9 @@ FULL = {
     "GITLAB_TOKEN": "operator-token-marker",
     "AI_REVIEW_ADMINS": "a.kunin, ops.bot",
     "AI_REVIEW_SERVICE_URL": "https://ai-review.example.com",
+    "AI_REVIEW_DEFAULTS_FILE": "/etc/ai-review/defaults.yaml",
+    "AI_REVIEW_MODEL_ADAPTER": "openai",
+    "AI_REVIEW_MODEL": "gpt-x",
 }
 
 
@@ -41,8 +44,21 @@ def _missing(environ: dict[str, str], role: Role) -> set[str]:
 @pytest.mark.parametrize(
     ("role", "required"),
     [
-        (Role.RUN, {"GITLAB_URL", "GITLAB_API_TOKEN"}),
-        (Role.SERVE, {"GITLAB_URL", "GITLAB_API_TOKEN", "GITLAB_WEBHOOK_SECRET", "AI_REVIEW_ADMINS"}),
+        # Tier 1: the settings are CI/CD variables and there is no default model
+        (Role.RUN, {"GITLAB_URL", "GITLAB_API_TOKEN", "AI_REVIEW_MODEL_ADAPTER", "AI_REVIEW_MODEL"}),
+        # Tier 2's review and question processes: the service passes its settings file
+        (Role.CHILD, {"GITLAB_URL", "GITLAB_API_TOKEN", "AI_REVIEW_DEFAULTS_FILE"}),
+        (Role.READ, {"GITLAB_URL", "GITLAB_API_TOKEN"}),
+        (
+            Role.SERVE,
+            {
+                "GITLAB_URL",
+                "GITLAB_API_TOKEN",
+                "GITLAB_WEBHOOK_SECRET",
+                "AI_REVIEW_ADMINS",
+                "AI_REVIEW_DEFAULTS_FILE",
+            },
+        ),
         (Role.SUBMIT, {"AI_REVIEW_SERVICE_URL"}),
         (Role.ADMIN, {"AI_REVIEW_SERVICE_URL", "GITLAB_TOKEN"}),
     ],
@@ -93,6 +109,10 @@ def test_defaults_apply_when_unset() -> None:
         ("AI_REVIEW_ADMINS", "a,,b"),
         ("AI_REVIEW_PROJECT_FILE", "../rules.yaml"),
         ("AI_REVIEW_DATA_DIR", "   "),
+        ("AI_REVIEW_MODEL_ADAPTER", "claude"),
+        ("AI_REVIEW_MODEL_CONTEXT_WINDOW", "-5"),
+        ("AI_REVIEW_MAX_INPUT_TOKENS", "lots"),
+        ("AI_REVIEW_MODEL_BASE_URL", "llm.internal:8000"),
     ],
 )
 def test_invalid_values_are_named_but_not_repeated(name: str, value: str) -> None:
@@ -274,8 +294,7 @@ def test_collect_reads_the_process_environment(monkeypatch: pytest.MonkeyPatch) 
 # ── declarations and the design ──────────────────────────────────────────────
 
 
-def test_every_variable_is_described_once() -> None:
+def test_every_variable_is_declared_once_and_no_secret_has_a_default() -> None:
     names = [var.name for var in ENV_VARS]
     assert len(names) == len(set(names))
-    assert all(var.description.strip() for var in ENV_VARS)
     assert all(var.default is None for var in ENV_VARS if var.secret)

@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from ai_review.adapters.config.layering import MrOverrides, effective_config, gate_config, review_config
-from ai_review.adapters.config.loader import builtin_defaults, parse_text
+from ai_review.adapters.config.loader import parse_text
 from ai_review.adapters.config.schema import validate_defaults, validate_project
 from ai_review.adapters.gitlab.client import GitLabClient
 from ai_review.adapters.state.summary_note import SummaryNoteStore
@@ -34,6 +34,7 @@ from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES
 from tests.support import git_commits
 from tests.support.fakes import FakeClock
 from tests.support.gitlab_world import TOKENS, World, client_for
+from tests.unit.config.helpers import complete_defaults
 from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO
 from tests.unit.llm.test_adapters_with_emu import _adapter
 
@@ -41,7 +42,7 @@ from tests.unit.llm.test_adapters_with_emu import _adapter
 def configs(**labels: Any) -> tuple[ReviewConfig, GateConfig]:
     project = validate_project(parse_text(MONOREPO_RULES.encode(), "ai-review-rules.yaml"))
     effective = effective_config(
-        validate_defaults(builtin_defaults()), project, MrOverrides.from_mr(labels.get("labels", []))
+        validate_defaults(complete_defaults()), project, MrOverrides.from_mr(labels.get("labels", []))
     )
     return dataclasses.replace(
         review_config(effective), model="qwen", verifier_model="qwen", triage_model="qwen"

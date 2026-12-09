@@ -359,8 +359,11 @@ def create(settings: Settings, repo: Path) -> None:
     tier1, tier2 = groups["tier1"], groups["tier2"]
     _variable(gl, tier1, "GITLAB_URL", settings.gitlab)
     _variable(gl, tier1, "GITLAB_API_TOKEN", users["bot"]["token"], masked=True)
-    _variable(gl, tier1, "VLLM_BASE_URL", LLM_URL)
-    _variable(gl, tier1, "AI_REVIEW_DEFAULTS_FILE", defaults, variable_type="file")
+    # Tier 1's settings are CI/CD variables: llm-emu as an OpenAI-compatible server, as defaults_file has it
+    _variable(gl, tier1, "AI_REVIEW_MODEL_ADAPTER", "openai_compatible")
+    _variable(gl, tier1, "AI_REVIEW_MODEL", MODEL)
+    _variable(gl, tier1, "AI_REVIEW_MODEL_BASE_URL", LLM_URL)
+    _variable(gl, tier1, "AI_REVIEW_MODEL_CONTEXT_WINDOW", "200000")
     _variable(gl, tier2, "AI_REVIEW_SERVICE_URL", settings.service)
 
     runner_token = _runner(gl, top["id"], state)

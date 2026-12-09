@@ -22,6 +22,7 @@ build/
 .env
 .env.*
 !.env.example
+**/service.env
 *.pem
 *.key
 *.p12

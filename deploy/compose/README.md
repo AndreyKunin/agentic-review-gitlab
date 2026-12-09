@@ -1,30 +1,41 @@
 # ai-review with Docker Compose
 
-The AI review service (Tier 2) on one machine — any VM, on-premises or cloud — without Kubernetes. The full
-guide is the repository's [README](../../README.md#tier-2-on-docker-compose).
+The AI review service (Tier 2) on one machine, without Kubernetes. The full guide is the repository's
+[README, *On one machine with Docker Compose*](../../README.md#on-one-machine-with-docker-compose).
 
-1. Docker Engine with the Compose plugin. Enable user-namespace remapping or rootless Docker if the host's policy
-   asks for it.
-2. Copy this directory. Create the secrets file and protect it:
+The files of this folder:
+
+| File | What it is |
+|---|---|
+| `compose.yaml` | The service: hardened container, data volume, scratch volume, health check |
+| `service.env.example` | The template of `service.env`: the service's secrets and GitLab settings |
+| `Caddyfile.example` | A reverse proxy with TLS in front of the service |
+
+Before the first start, add two files to your copy of this folder:
+
+1. `service.env`: `cp service.env.example service.env`, fill it in, then `chmod 0400 service.env`. Never
+   commit it.
+2. `defaults.yaml`: the service's settings, which choose the model. Write it with the image:
 
    ```sh
-   cp .env.example .env.local && chmod 0400 .env.local     # fill in; never commit it
+   docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" registry.example.com/platform/ai-review:1.0.0 \
+     ai-review config init --adapter <adapter> --model <model id> --output /out/defaults.yaml
    ```
 
-3. A TLS reverse proxy in front of `127.0.0.1:8080` — e.g. Caddy with `Caddyfile.example`.
-4. Restrict outbound traffic to DNS, GitLab and the model endpoints (host firewall or egress proxy).
-5. Start it with the scanned image, pinned by digest:
+Then start it with the scanned image, pinned by digest:
 
-   ```sh
-   AI_REVIEW_IMAGE=registry.example.com/platform/ai-review@sha256:… docker compose up -d
-   docker compose ps          # healthy after the first start
-   ```
+```sh
+export AI_REVIEW_IMAGE=registry.example.com/platform/ai-review@sha256:<digest>
+docker compose up -d
+docker compose ps          # "healthy" after the first start
+```
 
-6. In GitLab: the projects' webhooks (`ai-review admin webhooks sync`) and the group CI/CD variable
-   `AI_REVIEW_SERVICE_URL=https://<your host>`.
+Every `docker compose` command in this folder needs `AI_REVIEW_IMAGE`, so keep it exported. The service listens
+on `127.0.0.1:8080`; set `AI_REVIEW_HOST_PORT` to use another port. Put a TLS reverse proxy in front of it and
+allow outbound traffic only to DNS, GitLab and the model endpoint.
 
-The container runs as user 10001 with a read-only root, all capabilities dropped and no new privileges; the
-service checks this at start and refuses to run without it (`sandbox: …` in its log).
+The container runs as user 10001 with a read-only root filesystem, all capabilities dropped and no new
+privileges. The service checks this at start and refuses to run without it (`sandbox: …` in its log).
 
-**Upgrade:** a new digest, `docker compose up -d`; a running review finishes its step and resumes.
-**Backup:** snapshot the `ai-review-data` volume.
+**Upgrade:** export the new `AI_REVIEW_IMAGE`, then `docker compose up -d`; a running review finishes its current
+step and continues after the start. **Back up:** snapshots of the `ai-review-data` volume.

@@ -7,7 +7,7 @@ from ai_review.adapters.config.env import SecretSource
 from ai_review.adapters.config.schema import BedrockModel
 from ai_review.adapters.llm.codecs import bedrock_converse as codec
 from ai_review.adapters.llm.credentials import SigV4Auth
-from ai_review.adapters.llm.registry import AdapterContext, AdapterInfo, register
+from ai_review.adapters.llm.registry import AdapterContext, register
 from ai_review.adapters.llm.transport import JsonHttpAdapter, hosted_capabilities, join_url
 
 NAME = "bedrock"
@@ -37,12 +37,4 @@ def create(settings: Any, secrets: SecretSource, context: AdapterContext) -> Jso
     )
 
 
-register(
-    NAME,
-    create,
-    AdapterInfo(
-        credentials="AWS default chain: IRSA / EKS Pod Identity, instance role, env keys",
-        typical_hosts=("bedrock-runtime.<region>.amazonaws.com",),
-        auth_hosts=("sts.<region>.amazonaws.com (IRSA / Pod Identity)",),
-    ),
-)
+register(NAME, create)

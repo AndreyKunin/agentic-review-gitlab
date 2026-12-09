@@ -7,11 +7,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from ai_review.adapters.config.layering import SKIP_LABEL, EffectiveConfig, MrOverrides, effective_config
-from ai_review.adapters.config.loader import ConfigInvalid, builtin_defaults
+from ai_review.adapters.config.loader import ConfigInvalid
 from ai_review.adapters.config.schema import DefaultsFile, ProjectFile, validate_defaults, validate_project
-from tests.unit.config.helpers import changed, defaults_data, to_doc
+from tests.unit.config.helpers import changed, complete_defaults, defaults_data, to_doc
 
-DEFAULTS = validate_defaults(builtin_defaults())
+DEFAULTS = validate_defaults(complete_defaults())
 
 
 def _project(data: dict[str, Any]) -> ProjectFile:

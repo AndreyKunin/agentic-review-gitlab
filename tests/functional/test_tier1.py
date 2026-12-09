@@ -133,19 +133,19 @@ def test_f_gate_13_a_system_error_keeps_the_gate(env: Harness) -> None:
 # ── which projects are reviewed (design §3.5) ────────────────────────────────
 
 
-def test_f_proj_01_no_project_file_is_not_reviewed_by_default(env: Harness) -> None:
+def test_f_proj_01_tier_1_reviews_a_project_without_a_file(env: Harness) -> None:
+    """Changed 2026-12-08: in Tier 1, including the component is the project's opt-in."""
+    env.scenario(SCENARIO)
     mr = env.mr()
     env.set_rules(mr, None)
     job = env.run(mr)
-    assert (
-        job.code == 0 and "AI review is not enabled for this project." in job.out and env.llm_requests() == []
-    )
+    assert job.code == 1 and "full_review" in job.out, job.out
 
 
 def test_f_proj_03_a_project_may_switch_itself_off(env: Harness) -> None:
     mr = env.mr()
     env.set_rules(mr, "version: 1\nenabled: false\n")
-    job = env.run(mr, defaults=env.defaults(projects__enabled_by_default=True))
+    job = env.run(mr)  # Tier 1 reviews every project that includes the component
     assert job.code == 0 and "not enabled" in job.out and env.llm_requests() == []
 
 
@@ -195,7 +195,7 @@ def test_f_t1_09_a_deleted_state_block_is_rebuilt(env: Harness) -> None:
 def test_f_bud_01_a_low_review_limit_gives_a_partial_review(env: Harness) -> None:
     env.scenario(SCENARIO)
     mr = env.mr()
-    job = env.run(mr, defaults=env.defaults(budget__per_review__max_input_tokens=1))
+    job = env.run(mr, env={"AI_REVIEW_MAX_INPUT_TOKENS": "1"})
     # triage was allowed (nothing spent yet); the review was not: no file was read closely
     assert job.code == 2 and "◐ Partial review: the 1-token limit was reached." in job.out, job.out
     assert "◐ Partial review" in (env.summary(mr) or "")
@@ -209,7 +209,7 @@ def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> Non
     mr = env.mr()
     commit = git_commits.commit(mr.repo, "planted", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"})
     env.update(mr)
-    report = env.report(
+    pipeline = env.pipeline(mr, commit, {"secret_detection": {"secret_detection":
         {
             "scan": {"type": "secret_detection"},
             "vulnerabilities": [
@@ -218,8 +218,9 @@ def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> Non
                               "commit": {"sha": commit}}}
             ],
         }
-    )  # fmt: skip
-    job = env.run(mr, "--secret-report", report)
+    }})  # fmt: skip
+    # the job reads the report from its pipeline in GitLab, as the CI component runs it
+    job = env.run(mr, env={"CI_PROJECT_ID": str(mr.project_id), "CI_PIPELINE_ID": str(pipeline)})
     assert job.code == 1
     assert value not in json.dumps(env.llm_requests()) and "[REDACTED: AWS access token]" in json.dumps(
         env.llm_requests()
@@ -298,7 +299,7 @@ def test_f_fail_12_a_workspace_larger_than_its_limit(env: Harness) -> None:
     env.scenario(SCENARIO)
     mr = env.mr()
     env.push(mr, {"services/pipeline/blob.txt": os.urandom(2_000_000).hex()})
-    job = env.run(mr, defaults=env.defaults(review_process__max_workspace_mb=1))
+    job = env.run(mr, env={"AI_REVIEW_MAX_WORKSPACE_MB": "1"})
     assert job.code == 2 and "larger than its workspace limit" in job.out
 
 

@@ -171,7 +171,7 @@ _ADAPTER = "Which access route to the model this installation uses."
 
 
 class _ModelBase(_Model):
-    model: Token = Field(description="The model id at the provider, e.g. claude-sonnet-5-5.")
+    model: Token = Field(description="The model id, as the adapter's provider names it.")
     verifier_model: Token = Field(
         description="The model for the sceptical verification pass; same adapter, may differ."
     )
@@ -590,7 +590,10 @@ class DefaultsFile(_Model):
     """defaults.yaml — the installation's settings. Every section is required."""
 
     version: Literal[1] = Field(description="Format version of the file; 1.")
-    model: ModelSettings = Field(description="The one adapter and model of the installation.")
+    model: ModelSettings = Field(
+        description="The one adapter and model of the installation. Required: there is no default adapter "
+        "or model; every installation chooses its own."
+    )
     network: NetworkSettings = Field(description="Outbound network settings.")
     projects: ProjectsSettings = Field(description="Which projects are reviewed.")
     budget: BudgetSettings = Field(description="Token and time budgets.")
@@ -827,8 +830,17 @@ REPLACED_SETTINGS = {
 }
 
 
+MODEL_REQUIRED = (
+    "is required: no model is chosen by default. Add a model section with the adapter ("
+    + ", ".join(ADAPTERS)
+    + "), its models and its connection, and the model endpoint's host in network.allowed_hosts"
+)
+
+
 def _message(error: Any, project_file: bool, path: FieldPath) -> str:
     kind = error["type"]
+    if kind == "missing" and tuple(path) == ("model",) and not project_file:
+        return MODEL_REQUIRED
     if kind == "extra_forbidden" and tuple(path) in REPLACED_SETTINGS:
         return REPLACED_SETTINGS[tuple(path)]  # type: ignore[index]
     if kind == "extra_forbidden" and project_file and len(path) == 1 and path[0] in OPERATOR_ONLY_SECTIONS:

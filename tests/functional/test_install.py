@@ -22,6 +22,7 @@ HELM_IMAGES = ("alpine/helm:3.22.1", "alpine/helm:4.3.2")
 REQUIRED = {
     "gitlabUrl": "https://gitlab.example.com",
     "existingSecret": "ai-review-env",
+    "seedDefaults": "version: 1\n",  # any text: the chart only passes it on
     "ingress": {"host": "ai-review.example.com", "tlsSecret": "ai-review-tls"},
     "networkPolicy": {"egress": {"gitlab": {"cidrs": ["10.0.0.0/24"]}}},
 }
@@ -59,8 +60,15 @@ def test_f_inst_01_the_chart_lints_cleanly(env: Harness, image: str) -> None:
 
 def test_f_inst_02_the_chart_renders_one_hardened_replica(env: Harness) -> None:
     objects = _render(env, REQUIRED)
-    assert set(objects) == {"Deployment", "PersistentVolumeClaim", "Service", "Ingress", "NetworkPolicy",
-                            "ServiceAccount"}  # fmt: skip
+    assert set(objects) == {
+        "Deployment",
+        "PersistentVolumeClaim",
+        "Service",
+        "Ingress",
+        "NetworkPolicy",
+        "ServiceAccount",
+        "ConfigMap",
+    }  # fmt: skip  (the seed: required since 2026-12-08)
     deployment = objects["Deployment"]["spec"]
     assert deployment["replicas"] == 1 and deployment["strategy"] == {"type": "Recreate"}
     pod = deployment["template"]["spec"]
@@ -84,7 +92,9 @@ def test_f_inst_02_the_chart_renders_one_hardened_replica(env: Harness) -> None:
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["work"]["emptyDir"] == {"sizeLimit": "6Gi"}
     assert volumes["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "64Mi"}
-    assert {m["mountPath"] for m in container["volumeMounts"]} == {"/data", "/work", "/tmp"}
+    # /seed: the installation's defaults.yaml, required since 2026-12-08 (no default model); read-only
+    assert {m["mountPath"] for m in container["volumeMounts"]} == {"/data", "/work", "/tmp", "/seed"}
+    assert next(m for m in container["volumeMounts"] if m["mountPath"] == "/seed")["readOnly"] is True
     assert {p["httpGet"]["path"] for p in (container["livenessProbe"], container["readinessProbe"])} == {
         "/healthz", "/readyz"}  # fmt: skip
     assert container["envFrom"] == [{"secretRef": {"name": "ai-review-env"}}]
@@ -139,6 +149,7 @@ def test_f_inst_04_the_digest_seed_and_secret_files_options(env: Harness) -> Non
     ("change", "message"),
     [
         ({"gitlabUrl": ""}, "gitlabUrl is required"),
+        ({"seedDefaults": ""}, "seedDefaults is required: the service's settings file"),
         ({"existingSecret": ""}, "the service needs its secrets"),
         ({"ingress": {"host": ""}}, "ingress.host is required"),
         ({"networkPolicy": {"egress": {"gitlab": {"cidrs": []}}}}, "give the CIDRs of GitLab"),
@@ -163,16 +174,19 @@ def test_f_inst_06_the_compose_bundle_starts_hardened_and_reviews(env: Harness) 
         "GITLAB_URL": GITLAB, "GITLAB_API_TOKEN": BOT_TOKEN, "GITLAB_WEBHOOK_SECRET": HOOK_SECRET,
         "AI_REVIEW_ADMINS": "ops", "AI_REVIEW_DEFAULTS_FILE": defaults, **model_env,
     }  # fmt: skip
-    (bundle / ".env.local").write_bytes("".join(f"{k}={v}\n" for k, v in variables.items()).encode())
+    (bundle / "service.env").write_bytes("".join(f"{k}={v}\n" for k, v in variables.items()).encode())
     override = {
         "services": {"ai-review": {
             "container_name": SERVICE_NAME, "ports": [], "networks": ["functional"],
-            "volumes": ["repos:/repos:ro"],
+            # the seed is read from the suite's volume, not ./defaults.yaml (a path on the Docker host)
+            "volumes": ["ai-review-data:/data", "ai-review-work:/work", "repos:/repos:ro"],
+            "environment": {"AI_REVIEW_DEFAULTS_FILE": defaults},
         }},
         "networks": {"functional": {"external": True, "name": env.network}},
         "volumes": {"repos": {"external": True, "name": env.volume}},
     }  # fmt: skip
     text = yaml.safe_dump(override).replace("ports: []", "ports: !reset []")
+    text = text.replace("    volumes:\n", "    volumes: !override\n")  # the service's list, not merged
     (bundle / "override.yaml").write_bytes(text.encode())
     project = f"aireview{bundle.name}"
     compose = ["docker-compose", "-p", project, "-f", "compose.yaml", "-f", "override.yaml"]

@@ -192,12 +192,15 @@ def test_f_thr_11_a_secret_outside_the_diff_gets_a_thread_on_the_mr(env: Harness
         mr.repo, "planted", {"services/pipeline/old.py": None}
     )  # removed again: not in the diff
     env.update(mr)
-    report = env.report({"scan": {"type": "secret_detection"}, "vulnerabilities": [
+    report = {"scan": {"type": "secret_detection"}, "vulnerabilities": [
         {"name": "GitHub token", "raw_source_code_extract": "ghp_EXAMPLEEXAMPLEEXAMPLE1234",
          "severity": "Critical",
          "location": {"file": "services/pipeline/old.py", "start_line": 1,
-                      "commit": {"sha": added}}}]})  # fmt: skip
-    assert env.run(mr, "--secret-report", report).code == 1
+                      "commit": {"sha": added}}}]}  # fmt: skip
+    head = env.inspect(mr)["mr"]["sha"]
+    pipeline = env.pipeline(mr, head, {"secret_detection": {"secret_detection": report}})
+    job = env.run(mr, env={"CI_PROJECT_ID": str(mr.project_id), "CI_PIPELINE_ID": str(pipeline)})
+    assert job.code == 1, job.out + job.err
     secret = _thread(env, mr, "Secret in the code: GitHub token")
     assert secret["notes"][0]["position"] is None  # on the MR itself, not on a line
 
@@ -260,7 +263,8 @@ def test_f_scp_03_reads_beyond_the_scope_are_limited_and_listed(env: Harness) ->
              tool("submit_review", findings=[], what_changed="Exports.")),
     ]})  # fmt: skip
     mr = env.mr()
-    env.run(mr, defaults=env.defaults(review__scope__max_expansions=1))
+    env.set_rules(mr, "version: 1\nreview:\n  scope:\n    max_expansions: 1\n")  # the project's own limit
+    env.run(mr)
     summary = env.summary(mr) or ""
     assert (
         "**Read beyond the scope:** `web` (the page shows exports) · `libs` (the schema) — refused: limit "
@@ -283,7 +287,7 @@ def test_f_scp_04_the_reference_mr_is_reviewed_as_a_whole(env: Harness) -> None:
     large = 200_000
     env.scenario(FIX_SCENARIO)
     mr = env.mr(branch="reference")
-    job = env.run(mr, defaults=env.defaults(model__connection__capabilities__context_window_tokens=large))
+    job = env.run(mr, env={"AI_REVIEW_MODEL_CONTEXT_WINDOW": str(large)})
     assert job.code == 0, job.out
     assert _steps(env) == ["triage", "review"]  # nothing to verify: the scenario's review finds nothing
     (first,) = _review_prompts(env)  # one review conversation, never a batch

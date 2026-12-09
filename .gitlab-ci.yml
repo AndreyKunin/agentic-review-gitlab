@@ -1,5 +1,5 @@
 # The repository's own pipeline (plan step 0): lint and unit tests; the product image built and scanned
-# (plan step 18).
+# (plan step 18). The project's own jobs run make targets only; their parameters are the variables below.
 
 default:
   image: python:3.15-slim
@@ -16,12 +16,37 @@ variables:
   UV_CACHE_DIR: "$CI_PROJECT_DIR/.cache/uv"
   UV_PYTHON_DOWNLOADS: "never"   # use the image's Python 3.15
   UV_LINK_MODE: copy
+  # The make targets' parameters (README "Building and deploying with make"). CI has no .env.local: these are
+  # the values; override them in the project's CI/CD variables or when running a pipeline by hand.
+  IMAGE_NAME:
+    value: "ai-review"
+    description: "make image-ci: name of the built image (required)."
+  IMAGE_TAG:
+    value: "$CI_COMMIT_SHORT_SHA"
+    description: "make image-ci: tag of the built image (required)."
+  TRIVY_IMAGE:
+    value: "aquasec/trivy:0.77.0"
+    description: "make image-ci: Trivy's image, pinned (required)."
 
 stages: [test, image]
 
 # GitLab Secret Detection on every push: the second line after the secret scan in test-unit (test plan §7).
 include:
   - template: Jobs/Secret-Detection.gitlab-ci.yml
+  # AI review of this project's own merge requests, by this project's CI component at a release tag, pinned so the
+  # job definition always matches the image. SELF_REVIEW_IMAGE (a project CI/CD variable, not set by default):
+  # the image of the same version, e.g. registry.example.com/platform/ai-review:1.0.0-rc.1 — it switches the
+  # review on and is the component's image input. The tag must exist in this project; at each release, change
+  # the tag here and the variable together. The project also needs the Tier 1 CI/CD variables (README
+  # "Building from this repository"). Checked on GitLab 19.6.2: without the variable the pipeline is valid and
+  # has no AI review job.
+  - component: $CI_SERVER_FQDN/$CI_PROJECT_PATH/ai-review@1.0.0-rc.1
+    inputs:
+      image: $SELF_REVIEW_IMAGE
+    rules:
+      - if: $SELF_REVIEW_IMAGE
+    variables:
+      AST_ENABLE_MR_PIPELINES: "true"
 
 lint:
   stage: test
@@ -38,38 +63,25 @@ secret_detection:
   cache: []
 
 
-# The product image, built and scanned (design §8.1 "Scanned in CI"; plan step 18). One job: the image (~115 MB,
-# already compressed) is over GitLab's artifact limit, so it never leaves the job.
-# - BuildKit without a Docker daemon: a daemon started in a job on a host-network runner manages the host's own
-#   interfaces (it removed docker0 when tried, 2026-12-03), while BuildKit with --oci-worker-net=host creates
-#   no interface — its build steps use the job's network.
-# - Trivy comes from its pinned image, copied out by BuildKit itself: no download script.
-# - Fails on any HIGH or CRITICAL vulnerability that has a fix; the JSON report is kept either way.
-# - Needs a privileged runner, and only this job gets one: the runner tagged `image-build` takes no untagged job,
-#   so lint, tests and every Tier 1 `ai-review` job stay on unprivileged runners (user's decision, 2026-12-03).
+# The product image, built and scanned (design §8.1 "Scanned in CI"; plan step 18) by `make image-ci`
+# (ci/image-ci.sh). One job: the image (~115 MB, already compressed) is over GitLab's artifact limit, so it
+# never leaves the job. BuildKit without a Docker daemon (see the script); fails on any HIGH or CRITICAL
+# vulnerability that has a fix; the JSON report is kept either way.
+# Needs a privileged runner, and only this job gets one: the runner tagged `image-build` takes no untagged job,
+# so lint, tests and every Tier 1 `ai-review` job stay on unprivileged runners (user's decision, 2026-12-03).
 product-image:
   stage: image
   tags: [image-build]
   image:
     name: moby/buildkit:v0.35.1
     entrypoint: [""]
-  before_script: []
+  before_script:
+    - apk add --no-cache --quiet make
   cache: []
   variables:
     BUILDKITD_FLAGS: --oci-worker-net=host
   script:
-    - mkdir -p .tools
-    - printf 'FROM scratch\nCOPY --from=aquasec/trivy:0.77.0 /usr/local/bin/trivy /trivy\n' > .tools/Dockerfile
-    - >-
-      buildctl-daemonless.sh build --frontend dockerfile.v0 --local context=.tools --local dockerfile=.tools
-      --output type=local,dest=.tools
-    - >-
-      buildctl-daemonless.sh build --frontend dockerfile.v0 --local context=. --local dockerfile=.
-      --opt target=runtime --output type=docker,name=ai-review:$CI_COMMIT_SHORT_SHA,dest=image.tar
-    - |
-      .tools/trivy image --quiet --cache-dir .trivy --input image.tar --severity HIGH,CRITICAL --ignore-unfixed \
-        --exit-code 1 --format json --output trivy-report.json \
-      || { .tools/trivy convert --format table trivy-report.json; exit 1; }
+    - make image-ci
   artifacts:
     when: always
     paths: [trivy-report.json]

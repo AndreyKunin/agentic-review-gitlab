@@ -113,9 +113,9 @@ def test_f_sec_03_tier_1_never_writes_a_secret(env: Harness) -> None:
     _marked_users(env)
     env.scenario(SCENARIO)
     mr = env.mr()
-    path, _ = env.defaults("openai")
-    job = env.run(mr, adapter="openai", defaults=(path, {"OPENAI_API_KEY": KEY_MARK}),
-                  env={"GITLAB_API_TOKEN": BOT_MARK})  # fmt: skip
+    job = env.run(
+        mr, adapter="openai", env={"AI_REVIEW_MODEL_API_KEY": KEY_MARK, "GITLAB_API_TOKEN": BOT_MARK}
+    )
     assert job.code == 1, job.out + job.err  # it reviewed with those secrets
     assert _leaks(job.out, job.err, env.inspect(mr), _bodies(env)) == []
 
@@ -156,11 +156,13 @@ def test_f_sec_03_tier_2_never_writes_a_secret_and_logs_json_lines(env: Harness)
 
 
 def test_f_sec_04_a_model_endpoint_outside_the_allowed_hosts_is_refused(env: Harness) -> None:
-    env.scenario(SCENARIO)
-    mr = env.mr()
-    job = env.run(mr, env={"VLLM_BASE_URL": "http://outside.example/v1"})
-    assert job.code == 2, job.out + job.err
-    assert (
-        "VLLM_BASE_URL points to outside.example, which is not in network.allowed_hosts" in job.out + job.err
-    )
-    assert env.llm_requests() == [] and env.threads(mr) == []
+    """Tier 2: the service's settings list the hosts it may call. (A Tier 1 job's allowed hosts are the ones
+    its own variables name, so there is nothing to refuse there.)"""
+    env.start_service(env={"VLLM_BASE_URL": "http://outside.example/v1"}, wait=False)
+    try:
+        assert env.service_exit_code() == 2
+        logs = env.service_logs()
+        assert "VLLM_BASE_URL points to outside.example, which is not in network.allowed_hosts" in logs, logs
+    finally:
+        env.stop_service()
+    assert env.llm_requests() == []

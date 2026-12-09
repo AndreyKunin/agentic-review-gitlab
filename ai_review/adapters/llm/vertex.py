@@ -13,7 +13,7 @@ from ai_review.adapters.config.env import SecretSource
 from ai_review.adapters.config.schema import VertexModel
 from ai_review.adapters.llm.codecs import anthropic_messages, gemini
 from ai_review.adapters.llm.credentials import BearerAuth, GoogleTokenSource
-from ai_review.adapters.llm.registry import AdapterContext, AdapterInfo, register
+from ai_review.adapters.llm.registry import AdapterContext, register
 from ai_review.adapters.llm.transport import JsonHttpAdapter, hosted_capabilities, join_url
 from ai_review.ports.llm import CompletionRequest, CompletionResult, ModelCapabilities
 
@@ -91,12 +91,4 @@ def create(settings: Any, secrets: SecretSource, context: AdapterContext) -> Ver
     return VertexAdapter(gemini_adapter, claude_adapter)
 
 
-register(
-    NAME,
-    create,
-    AdapterInfo(
-        credentials="Google default chain: Workload Identity Federation, service account, ADC",
-        typical_hosts=("<region>-aiplatform.googleapis.com", "aiplatform.googleapis.com (global)"),
-        auth_hosts=("oauth2.googleapis.com", "sts.googleapis.com", "iamcredentials.googleapis.com"),
-    ),
-)
+register(NAME, create)

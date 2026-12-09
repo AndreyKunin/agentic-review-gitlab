@@ -1,62 +1,80 @@
 # ai-review Helm chart
 
-The AI review service (Tier 2) on Kubernetes: **one** hardened replica (`Recreate`, never two copies on the
-same SQLite file), its database on a `ReadWriteOnce` volume, scratch space in `emptyDir`, a default-deny
-NetworkPolicy. Works with Helm 3 and Helm 4.
+The AI review service (Tier 2) on Kubernetes, with Helm 3 or 4. The chart runs exactly one hardened replica
+(an upgrade stops the old pod before it starts the new one), keeps the database on a `ReadWriteOnce` volume and
+comes with a network policy that blocks all traffic you do not allow.
 
-The full guide — secrets, settings, webhooks, sizing, verification — is the repository's
-[README, *Tier 2 on Kubernetes (Helm)*](../../../README.md#tier-2-on-kubernetes-helm). This page is the short
-version.
+The full guide is the repository's [README, *On Kubernetes with Helm*](../../../README.md#on-kubernetes-with-helm).
 
 ## Install
 
-1. A namespace that refuses anything privileged:
+1. A namespace that refuses privileged containers:
 
    ```sh
    kubectl create namespace ai-review
    kubectl label namespace ai-review pod-security.kubernetes.io/enforce=restricted
    ```
 
-2. The service's secrets in a Secret (or produced by External Secrets, Sealed Secrets or Vault):
+2. The service's secrets in a Secret (External Secrets, Sealed Secrets or Vault can produce it as well):
 
    ```sh
    kubectl -n ai-review create secret generic ai-review-env \
-     --from-literal=GITLAB_API_TOKEN=… --from-literal=GITLAB_WEBHOOK_SECRET=… \
-     --from-literal=ANTHROPIC_API_KEY=…            # the key your defaults.yaml names
+     --from-literal=GITLAB_API_TOKEN=<bot token> \
+     --from-literal=GITLAB_WEBHOOK_SECRET=<random string> \
+     --from-literal=AI_REVIEW_MODEL_API_KEY=<model key>
    ```
 
-3. A values file — the four required settings:
+3. The service's settings file, which chooses the model:
+
+   ```sh
+   docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" registry.example.com/platform/ai-review:1.0.0 \
+     ai-review config init --adapter <adapter> --model <model id> --output /out/defaults.yaml
+   ```
+
+4. A values file with the required values:
 
    ```yaml
    gitlabUrl: https://gitlab.example.com
+   admins: [alice, bob]
    existingSecret: ai-review-env
-   image: { repository: registry.example.com/platform/ai-review, digest: sha256:… }   # the scanned image
+   image: { repository: registry.example.com/platform/ai-review, digest: "sha256:<digest>" }
    ingress: { host: ai-review.example.com, tlsSecret: ai-review-tls }
    networkPolicy:
      egress:
-       gitlab: { cidrs: [10.20.0.0/24] }         # GitLab's addresses
-       models: { cidrs: [10.30.0.0/16] }         # a self-hosted model (vLLM), or:
-       proxy:  { cidrs: [10.40.0.5/32], ports: [3128] }   # the egress proxy to public model APIs
+       gitlab: { cidrs: [10.20.0.0/24] }                    # GitLab's addresses
+       proxy:  { cidrs: [10.40.0.5/32], ports: [3128] }     # an egress proxy to the model's public API, or:
+       models: { cidrs: [10.30.0.0/16] }                    # your own model server's addresses
    ```
 
-4. `helm install ai-review deploy/helm/ai-review -n ai-review -f values.yaml`, then follow the printed notes:
-   the projects' webhooks (`ai-review admin webhooks sync`), the group CI/CD variable `AI_REVIEW_SERVICE_URL`.
+5. Install:
 
-## Settings
+   ```sh
+   helm install ai-review deploy/helm/ai-review -n ai-review -f values.yaml --set-file seedDefaults=defaults.yaml
+   ```
+
+   Then follow the printed notes: the projects' webhooks (`ai-review admin webhooks sync`) and the group CI/CD
+   variable `AI_REVIEW_SERVICE_URL`.
+
+## Values
+
+Every value is described in [`values.yaml`](values.yaml). The main ones:
 
 | Value | Default | Meaning |
 |---|---|---|
-| `image.digest` | — | Pin the image by digest (preferred over `image.tag`) |
-| `existingSecret` / `secretFiles` | — | Secrets as environment variables, or a Secret mounted as files (`secrets.provider: kubernetes` in the seed) |
-| `seedDefaults` | built-in | `defaults.yaml` for the **first** start; later changes go through `ai-review admin configuration set` |
-| `admins` | `[]` | GitLab usernames allowed to use the admin API |
-| `persistence.size` / `storageClass` / `existingClaim` | `2Gi` | `/data` — block storage, not NFS; kept when the chart is uninstalled |
-| `workVolume.sizeLimit` | `6Gi` | `/work`, one workspace per running review |
-| `resources` | 1.5 CPU / 5 Gi requested, 4 CPU / 6.5 Gi limit | Sized for 5 reviews and 2 questions at once |
-| `networkPolicy.egress.*` | deny | GitLab, model, proxy CIDRs; DNS is always allowed. `enabled: false` only if the platform enforces egress |
-| `networkPolicy.ingressFrom` | `ingress-nginx` namespace | Who may call the service |
-| `serviceAccount.annotations` | — | IRSA / Workload Identity for keyless cloud models |
-| `runtimeClassName` | — | e.g. `gvisor`, a stronger sandbox where offered |
+| `gitlabUrl` | — (required) | Your GitLab's address |
+| `admins` | `[]` | GitLab usernames allowed to change the settings and read reports |
+| `existingSecret` | — | A Secret whose keys become the service's environment variables |
+| `secretFiles` | off | Instead: a Secret mounted as files, read with `secrets.provider: kubernetes` in the settings file |
+| `seedDefaults` | — (required) | The settings file. Applied at the first start and whenever it changes |
+| `image.digest` | — | Pin the scanned image by digest (preferred over `image.tag`) |
+| `ingress.host`, `ingress.tlsSecret` | — | The service's host name and its TLS certificate |
+| `persistence.size` | `2Gi` | The `/data` volume: block storage, not NFS. Kept when the chart is uninstalled |
+| `workVolume.sizeLimit` | `6Gi` | The `/work` scratch space: one copy of a repository per running review |
+| `resources` | 1.5 CPU and 5 GiB requested, 4 CPU and 6.5 GiB limit | Enough for 5 reviews and 2 questions at the same time |
+| `networkPolicy.egress` | everything blocked | The addresses of GitLab, your model server or an egress proxy. DNS is always allowed |
+| `networkPolicy.ingressFrom` | the `ingress-nginx` namespace | Who may call the service |
+| `serviceAccount.annotations` | — | For keyless cloud models: IRSA (AWS) or Workload Identity (Google) |
+| `runtimeClassName` | — | For example `gvisor`, a stronger sandbox where the cluster offers one |
 
-**Upgrade:** `helm upgrade` with the new digest — the old pod stops first; interrupted reviews resume.
-**Backup:** snapshots of the volume (its storage class).
+**Upgrade:** `helm upgrade` with the new digest; the old pod stops first, and interrupted reviews continue after
+the start. **Back up:** snapshots of the volume.

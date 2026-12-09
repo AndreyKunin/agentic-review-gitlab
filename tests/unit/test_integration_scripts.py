@@ -224,7 +224,12 @@ needs_make = pytest.mark.skipif(MAKE is None, reason="make is not installed")
 def _dry_run(target: str, *variables: str) -> str:
     assert MAKE is not None
     result = subprocess.run(
-        [MAKE, "-s", "-n", "-C", str(REPO), target, *variables], capture_output=True, text=True, timeout=60
+        # never the developer's .env.local (tests/unit/test_makefile.py covers the parameter file)
+        [MAKE, "-s", "-n", "-C", str(REPO), target, "MAKE_ENV_FILE=tests/no-such-env-file", *variables],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={k: v for k, v in os.environ.items() if k != "WSL_DISTRO"},
     )
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
@@ -247,7 +252,7 @@ def test_on_linux_make_runs_the_docker_levels_directly(target: str, script: str)
 @needs_make
 @pytest.mark.parametrize(("target", "script"), IN_LINUX)
 def test_on_windows_make_runs_the_docker_levels_in_the_wsl_distro(target: str, script: str) -> None:
-    command = _dry_run(target, "OS=Windows_NT")
+    command = _dry_run(target, "OS=Windows_NT", "WSL_DISTRO=Ubuntu-22.04")
     assert command.endswith(f"wsl.exe -d Ubuntu-22.04 -- sh {script}"), command
 
 

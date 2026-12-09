@@ -37,7 +37,11 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, Any]]:
 
 
 def _environ(tmp_path: Path, **extra: str) -> dict[str, str]:
-    return {**ENVIRON, "AI_REVIEW_DATA_DIR": str(tmp_path), **extra}
+    """The service's environment, with the seed an installation must give (the built-in file has none)."""
+    seed = tmp_path / "seed.yaml"
+    if not seed.exists():
+        seed.write_bytes(yaml.safe_dump(defaults_data()).encode())
+    return {**ENVIRON, "AI_REVIEW_DATA_DIR": str(tmp_path), "AI_REVIEW_DEFAULTS_FILE": str(seed), **extra}
 
 
 async def _statuses(tmp_path: Path) -> dict[int, ConfigStatus]:
@@ -62,6 +66,15 @@ async def test_the_first_start_takes_the_seed(tmp_path: Path, ran: list[tuple[in
         "GITLAB_API_TOKEN": "token", "GITLAB_WEBHOOK_SECRET": "hook", "ANTHROPIC_API_KEY": "key"
     }  # fmt: skip
     assert await _statuses(tmp_path) == {1: ConfigStatus.ACTIVE}
+
+
+async def test_without_a_seed_the_first_start_is_refused_with_the_reason(
+    tmp_path: Path, ran: list[tuple[int, Any]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ = {k: v for k, v in _environ(tmp_path).items() if k != "AI_REVIEW_DEFAULTS_FILE"}
+    assert await cli._serve(environ) == cli.EXIT_ENVIRONMENT
+    assert ran == [] and await _statuses(tmp_path) == {}
+    assert cli.SEED_MISSING in capsys.readouterr().err
 
 
 async def test_a_pending_revision_starts_and_becomes_active(

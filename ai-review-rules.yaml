@@ -1,0 +1,36 @@
+# AI review of this project's own merge requests (README "Project settings"). Used only where the CI/CD
+# variable SELF_REVIEW_IMAGE switches the review on (.gitlab-ci.yml); anywhere else this file does nothing.
+version: 1
+enabled: true
+
+components:
+  - name: domain
+    paths: ["ai_review/domain/**", "ai_review/ports/**"]
+  - name: application
+    paths: ["ai_review/application/**"]
+    depends_on: [domain]
+  - name: adapters
+    paths: ["ai_review/adapters/**"]
+    depends_on: [domain]
+  - name: service
+    paths: ["ai_review/http/**", "ai_review/*.py"]
+    depends_on: [application, adapters]
+  - name: deployment
+    paths: ["Dockerfile", "deploy/**", "templates/**", "ci/**", "Makefile", ".gitlab-ci.yml"]
+    depends_on: [service]
+  - name: tests
+    paths: ["tests/**"]
+    depends_on: [service]
+
+ignore:
+  - "**/*.lock"
+  - "**/generated/**"
+  - "openapi.json"
+
+instructions: |
+  ## Must flag (critical)
+  - SQL built from strings instead of parameters.
+  - An authentication or authorisation check that can be skipped or passed without the credential.
+  - A secret value written to a log, a message, a note or an error.
+  ## Never flag
+  - Formatting and import order: ruff owns them.

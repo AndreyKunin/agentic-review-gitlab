@@ -3,7 +3,6 @@
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
 
 from ai_review.adapters.config.loader import (
     ConfigError,
@@ -15,8 +14,7 @@ from ai_review.adapters.config.loader import (
 from ai_review.adapters.config.schema import (
     ADAPTERS,
     MAX_INSTRUCTIONS_CHARS,
-    DefaultsFile,
-    ProjectFile,
+    MODEL_REQUIRED,
     model_environment_names,
     static_endpoint_host,
     validate_defaults,
@@ -25,7 +23,9 @@ from ai_review.adapters.config.schema import (
 from ai_review.domain.findings import Severity
 from tests.unit.config.helpers import (
     DELETE,
+    TEST_MODEL,
     changed,
+    complete_defaults,
     defaults_data,
     to_doc,
 )
@@ -51,13 +51,30 @@ def _only(errors: tuple[ConfigError, ...]) -> ConfigError:
 # ── the built-in defaults and the design ─────────────────────────────────────
 
 
-def test_builtin_defaults_are_valid() -> None:
-    defaults = validate_defaults(builtin_defaults())
-    assert defaults.model.adapter == "anthropic"
+def test_the_builtin_file_is_a_template_that_chooses_no_model() -> None:
+    """Decided by the user 2026-12-08: no default adapter; every installation chooses its own."""
+    template = builtin_defaults()
+    assert "model" not in template.data and template.data["network"]["allowed_hosts"] == []
+    with pytest.raises(ConfigInvalid) as caught:
+        validate_defaults(template)
+    (error,) = caught.value.errors
+    assert (error.field, error.message) == ("model", MODEL_REQUIRED)
+    assert all(adapter in error.message for adapter in ADAPTERS)
+
+
+def test_the_template_with_a_model_section_is_valid() -> None:
+    assert validate_defaults(complete_defaults()).model.adapter == TEST_MODEL["adapter"]
+
+
+def test_a_missing_model_is_named_the_same_way_beside_other_errors() -> None:
+    data = changed(changed(defaults_data(), ("model",), DELETE), ("gate", "mode"), "strict")
+    errors = _defaults_errors(data)
+    assert {(e.field, e.message) for e in errors if e.field == "model"} == {("model", MODEL_REQUIRED)}
+    assert len(errors) == 2
 
 
 def test_builtin_values_match_design_section_1_4() -> None:
-    defaults = validate_defaults(builtin_defaults())
+    defaults = validate_defaults(complete_defaults())
     # budget defaults confirmed by the user 2026-12-02 (design §7): twice a large review; ~200 typical a day
     assert (defaults.budget.per_review.max_input_tokens, defaults.budget.per_review.max_output_tokens) == (
         300_000,
@@ -318,7 +335,7 @@ def test_each_validation_error_names_the_field(
 
 
 def test_error_reports_the_line_of_the_field() -> None:
-    text = builtin_defaults().data
+    text = defaults_data()
     doc = to_doc(changed(text, ("gate", "mode"), "strict"))
     with pytest.raises(ConfigInvalid) as caught:
         validate_defaults(doc)
@@ -609,39 +626,3 @@ def test_off_is_a_valid_trigger_value_in_yaml() -> None:
     project = validate_project(doc)
     assert project.triggers is not None
     assert (project.triggers.pipeline, project.triggers.forks) == ("off", "off")
-
-
-# ── descriptions (needed by the README generator, design §11) ────────────────
-
-
-def _undescribed(model: type[BaseModel], prefix: str = "") -> list[str]:
-    missing = []
-    for name, field in model.model_fields.items():
-        if not field.description:
-            missing.append(prefix + name)
-        for candidate in _nested_models(field.annotation):
-            missing.extend(_undescribed(candidate, f"{prefix}{name}."))
-    return missing
-
-
-def _nested_models(annotation: Any) -> list[type[BaseModel]]:
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return [annotation]
-    result: list[type[BaseModel]] = []
-    for argument in getattr(annotation, "__args__", ()) or ():
-        result.extend(_nested_models(argument))
-    metadata_origin = getattr(annotation, "__origin__", None)
-    if metadata_origin is not None and hasattr(annotation, "__metadata__"):
-        result.extend(_nested_models(metadata_origin))
-    return result
-
-
-@pytest.mark.parametrize("model", [DefaultsFile, ProjectFile])
-def test_every_setting_has_a_description(model: type[BaseModel]) -> None:
-    assert _undescribed(model) == []
-
-
-def test_descriptions_check_reaches_nested_settings() -> None:
-    # Guards the check above: it must look inside unions and Annotated types, or it would pass vacuously.
-    names = {model.__name__ for model in _nested_models(DefaultsFile.model_fields["model"].annotation)}
-    assert {"AnthropicModel", "OpenAICompatibleModel"} <= names

@@ -19,8 +19,6 @@ EVERY_INPUT = {
     "stage": "review",
     "image": "ai-review:it",
     "timeout": "20m",
-    "secret_detection_report": "reports/secrets.json",
-    "analyser_artifacts": ["gl-sast-report.json", "dir/a b.json"],
     "runner_tags": ["ai-review", "large"],
 }
 
@@ -42,8 +40,7 @@ def test_i_cmp_01_gitlab_accepts_and_expands_the_component(it: It, inputs: dict[
     result = _lint(it, inputs)
     assert result["valid"] is True, result["errors"]
     merged = yaml.safe_load(result["merged_yaml"])
-    given = {**{"stage": "test", "timeout": "35m", "runner_tags": ["ai-review"], "analyser_artifacts": []},
-             **(inputs or {})}  # fmt: skip
+    given = {**{"stage": "test", "timeout": "35m", "runner_tags": ["ai-review"]}, **(inputs or {})}
     for name in ("ai-review", "ai-review: review now"):
         job = {**merged[".ai-review"], **merged[name]} if ".ai-review" in merged else merged[name]
         assert job["stage"] == given["stage"] and job["timeout"] == given["timeout"]
@@ -51,11 +48,8 @@ def test_i_cmp_01_gitlab_accepts_and_expands_the_component(it: It, inputs: dict[
         assert job["resource_group"] == "ai-review-$CI_MERGE_REQUEST_IID"
         assert job["id_tokens"]["AI_REVIEW_ID_TOKEN"]["aud"] == "ai-review"
         assert job["image"]["entrypoint"] == [""]
-        assert job["needs"] == [{"job": "secret_detection", "artifacts": True, "optional": True}]
-        variables = job["variables"]
-        assert variables["GIT_STRATEGY"] == "none" and variables["GITLAB_URL"] == "$CI_SERVER_URL"
-        assert all(isinstance(v, str) for v in variables.values()), variables
-        assert json.loads(variables["AI_REVIEW_REPORTS"]) == given["analyser_artifacts"]
+        assert job["needs"] == [{"job": "secret_detection", "artifacts": False, "optional": True}]
+        assert job["variables"] == {"GIT_STRATEGY": "none", "GITLAB_URL": "$CI_SERVER_URL"}
     assert merged["ai-review"]["allow_failure"] == {"exit_codes": [2]}
     assert merged["ai-review: review now"]["allow_failure"] is True
     assert merged["ai-review: review now"]["rules"][0]["when"] == "manual"
@@ -192,20 +186,21 @@ SAST = {
 def test_i_cmp_07_an_analyser_report_of_an_earlier_job_reaches_the_review(it: It, llm: It) -> None:
     pipeline_file = {
         "stages": ["build", "test"],
-        "include": [it.component_include({"analyser_artifacts": ["gl-sast-report.json", "missing.json"]})],
+        "include": [it.component_include()],
         "workflow": MR_ONLY,
         "sast": {
             "stage": "build",
             "image": {"name": it.settings.image, "entrypoint": [""]},
             "variables": {"GIT_STRATEGY": "none"},
             "script": [f"printf '%s' '{json.dumps(SAST)}' > gl-sast-report.json"],
-            "artifacts": {"paths": ["gl-sast-report.json"]},
+            "artifacts": {"reports": {"sast": "gl-sast-report.json"}},
         },
-        # the project names the report's job in needs (design §5.5: analyser_artifacts come from needs)
+        # the review reads the pipeline's report artifacts from GitLab; to wait for the SAST job, the project
+        # adds it to the job's needs (README, step 7)
         "ai-review": {
             "needs": [
-                {"job": "secret_detection", "artifacts": True, "optional": True},
-                {"job": "sast", "artifacts": True},
+                {"job": "secret_detection", "artifacts": False, "optional": True},
+                {"job": "sast", "artifacts": False},
             ]
         },
     }
@@ -218,7 +213,7 @@ def test_i_cmp_07_an_analyser_report_of_an_earlier_job_reaches_the_review(it: It
     assert jobs["sast"]["status"] == "success" and jobs["ai-review"]["status"] == "failed", log[-3000:]
     sent = json.dumps(it.llm_requests(), ensure_ascii=False)
     assert "services/pipeline/db.py:2 [high] B608 — SQL injection" in sent
-    assert len(it.threads(mr)) == 2  # the missing file was skipped: the review went on
+    assert len(it.threads(mr)) == 2
 
 
 def test_i_cmp_08_stage_tags_and_timeout(it: It, llm: It) -> None:
@@ -287,7 +282,7 @@ def test_i_cmp_09_no_job_outside_merge_request_pipelines(it: It) -> None:
         assert names == {"build"}, (pipeline["source"], names)
 
 
-@pytest.mark.parametrize("missing", ["GITLAB_API_TOKEN", "VLLM_BASE_URL"])
+@pytest.mark.parametrize("missing", ["GITLAB_API_TOKEN", "AI_REVIEW_MODEL_BASE_URL"])
 def test_i_cmp_10_a_missing_variable_is_named_and_no_secret_is_shown(it: It, missing: str) -> None:
     project = it.project("tier1", {"include": [it.component_include()], "workflow": MR_ONLY},
                          sample="sample-small", variables={missing: ""})  # fmt: skip

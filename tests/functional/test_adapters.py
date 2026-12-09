@@ -18,12 +18,11 @@ from tests.unit.engine.test_engine_with_emu import SCENARIO
 def test_f_adp_gate_01_and_04_with_each_adapter(env: Harness, adapter: str) -> None:
     env.scenario(SCENARIO)
     mr = env.mr()
-    defaults = env.defaults(adapter)
-    first = env.run(mr, defaults=defaults)
+    first = env.run(mr, adapter=adapter)
     assert first.code == 1, first.out + first.err
     assert len(env.threads(mr)) == 2
     env.push(mr, {"services/pipeline/db.py": BASE_FILES["services/pipeline/db.py"]})
     env.scenario(FIX_SCENARIO)
-    fixed = env.run(mr, defaults=defaults)
+    fixed = env.run(mr, adapter=adapter)
     assert fixed.code == 0, fixed.out + fixed.err
     assert env.state_block(mr)["gate"] == "clear"  # type: ignore[index]

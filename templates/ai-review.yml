@@ -1,11 +1,5 @@
-# The ai-review CI/CD component — set-up steps: the README's Quick start. A project includes it with
-#
-#   include:
-#     - component: $CI_SERVER_FQDN/platform/ai-review/ai-review@1
-#
-# and sets, as masked CI/CD variables: GITLAB_API_TOKEN (the bot's token) and the model credentials its
-# installation's defaults.yaml names. Tier 2 is chosen by setting AI_REVIEW_SERVICE_URL; otherwise the jobs
-# review in the job (Tier 1).
+# The ai-review CI/CD component. Projects include it as the README's "Quick start" shows; its settings are
+# CI/CD variables of the group or project (README "Configuration").
 spec:
   inputs:
     stage:
@@ -16,18 +10,11 @@ spec:
       description: The ai-review image.
     timeout:
       default: 35m
-      description: Job time limit (review limit + margin); the job stops itself 2 minutes earlier.
-    secret_detection_report:
-      default: gl-secret-detection-report.json
-      description: Report of the GitLab Secret Detection job, which runs before this one.
-    analyser_artifacts:
-      type: array
-      default: []
-      description: Further analyser report files from earlier jobs.
+      description: Time limit of the review job; the review ends 3 minutes earlier to publish what it has.
     runner_tags:
       type: array
       default: [ai-review]
-      description: Tier 1 runs on the dedicated runner whose limit caps concurrent reviews.
+      description: Tags of the runners that run the review job.
 ---
 .ai-review:
   stage: $[[ inputs.stage ]]
@@ -39,9 +26,9 @@ spec:
   resource_group: ai-review-$CI_MERGE_REQUEST_IID
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-  needs:
+  needs: # waits for the secret detection report, which the review reads from the pipeline
     - job: secret_detection
-      artifacts: true
+      artifacts: false
       optional: true
   id_tokens:
     AI_REVIEW_ID_TOKEN:
@@ -49,21 +36,13 @@ spec:
   variables:
     GIT_STRATEGY: none # the reviewer clones what it needs itself
     GITLAB_URL: $CI_SERVER_URL
-    AI_REVIEW_SECRET_REPORT: $[[ inputs.secret_detection_report ]]
-    # the leading space keeps it a string: alone, an array input stays an array, which GitLab refuses as a
-    # variable; inside a string GitLab writes it as JSON (checked on GitLab 19.6.2)
-    AI_REVIEW_REPORTS: ' $[[ inputs.analyser_artifacts ]]'
 
 ai-review:
   extends: .ai-review
   allow_failure:
     exit_codes: [2] # a system error never fails the pipeline
   script:
-    - |
-      if [ -n "$AI_REVIEW_SERVICE_URL" ]; then
-        exec ai-review submit --wait
-      fi
-      exec ai-review run --secret-report "$AI_REVIEW_SECRET_REPORT" --reports-json "$AI_REVIEW_REPORTS"
+    - ai-review ci
 
 "ai-review: review now":
   extends: .ai-review
@@ -72,8 +51,4 @@ ai-review:
       when: manual
   allow_failure: true # never blocks
   script:
-    - |
-      if [ -n "$AI_REVIEW_SERVICE_URL" ]; then
-        exec ai-review submit --wait --on-demand
-      fi
-      exec ai-review run --on-demand --secret-report "$AI_REVIEW_SECRET_REPORT" --reports-json "$AI_REVIEW_REPORTS"
+    - ai-review ci --on-demand

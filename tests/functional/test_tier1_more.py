@@ -87,8 +87,8 @@ def test_f_gate_09_pipelines_off_never_review(env: Harness) -> None:
 def test_f_proj_02_a_project_that_enables_itself_is_reviewed(env: Harness) -> None:
     env.scenario(SCENARIO)
     mr = env.mr()
-    env.set_rules(mr, MONOREPO_RULES)  # enabled: true; the installation enables no project by default
-    job = env.run(mr, defaults=env.defaults(projects__enabled_by_default=False))
+    env.set_rules(mr, MONOREPO_RULES)  # enabled: true
+    job = env.run(mr)
     assert job.code == 1 and "full_review" in job.out, job.out
 
 
@@ -144,7 +144,7 @@ def test_f_bud_05_a_partial_review_that_found_a_blocker_fails_the_pipeline(env: 
     # but the SQL problem it found is confirmed and blocks
     env.scenario(_investigating(GOOD_QUOTE))
     mr = env.mr()
-    job = env.run(mr, defaults=env.defaults(budget__per_review__max_input_tokens=20_000))
+    job = env.run(mr, env={"AI_REVIEW_MAX_INPUT_TOKENS": "20000"})
     assert job.code == 1, job.out
     summary = env.summary(mr) or ""
     assert "◐ Partial review" in summary and "SQL built by concatenation" in summary

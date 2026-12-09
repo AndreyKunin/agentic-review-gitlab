@@ -136,6 +136,40 @@ def test_f_cfg_04_settings_that_pass_the_check_but_fail_at_start_are_rejected(se
     assert review["status"] == "succeeded"
 
 
+def test_f_cfg_08_a_model_changed_through_the_api_is_the_one_reviews_use(service: Harness) -> None:
+    """A model changed with `configuration set` is the one the review processes call: the model name travels
+    in the job's effective configuration, not in the seed file the processes read (checked 2026-12-08)."""
+    etag, data = _active(service)
+    data["model"]["model"] = data["model"]["verifier_model"] = "qwen-next"
+    put = _put(service, data, etag)
+    assert put.status_code == 202, put.text
+    assert service.wait_revision(put.json()["revision"])["status"] == "active"
+    blocked(service)
+    models = {request["body"].get("model") for request in service.llm_requests()}
+    assert models == {"qwen-next"}, models
+
+
+def test_f_cfg_09_an_adapter_changed_through_the_api_is_the_one_reviews_use(service: Harness) -> None:
+    """Another adapter set with `configuration set` is the one the review processes connect with — not the
+    seed's (the seed here is openai_compatible)."""
+    path, env = service.defaults()
+    service.start_service((path, env), env={"ANTHROPIC_API_KEY": "emu"})
+    etag, data = _active(service)
+    data["model"] = {
+        **data["model"],
+        "adapter": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "verifier_model": "claude-sonnet-5-5",
+        "connection": {"api_key_env": "ANTHROPIC_API_KEY", "base_url": "http://llm-emu:8080"},
+    }
+    put = _put(service, data, etag)
+    assert put.status_code == 202, put.text
+    assert service.wait_revision(put.json()["revision"])["status"] == "active"
+    blocked(service)
+    protocols = {request["protocol"] for request in service.llm_requests()}
+    assert protocols == {"anthropic"}, protocols
+
+
 def test_f_cfg_05_a_review_running_during_a_change_completes(service: Harness) -> None:
     mr = _slow_review(service)
     etag, data = _active(service)

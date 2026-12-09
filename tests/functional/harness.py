@@ -105,6 +105,28 @@ ADAPTERS: dict[str, tuple[dict[str, Any], dict[str, str], str]] = {
 }
 GOOGLE_KEY = REPOS / "config" / "google-sa.json"
 
+# Tier 1: name → the CI/CD variables that choose the same model and connection as ADAPTERS
+TIER_1: dict[str, dict[str, str]] = {
+    "openai_compatible": {"AI_REVIEW_MODEL_BASE_URL": f"{LLM}/v1", "AI_REVIEW_MODEL_CONTEXT_WINDOW": "32768"},
+    "anthropic": {"AI_REVIEW_MODEL_API_KEY": "emu", "AI_REVIEW_MODEL_BASE_URL": LLM},
+    "openai": {"AI_REVIEW_MODEL_API_KEY": "emu", "AI_REVIEW_MODEL_BASE_URL": f"{LLM}/v1"},
+    "gemini": {"AI_REVIEW_MODEL_API_KEY": "emu", "AI_REVIEW_MODEL_BASE_URL": LLM},
+    "bedrock": {
+        "AI_REVIEW_MODEL_REGION": "eu-central-1",
+        "AI_REVIEW_MODEL_BASE_URL": LLM,
+        "AWS_ACCESS_KEY_ID": "AKIDEMU",
+        "AWS_SECRET_ACCESS_KEY": "emu-secret",
+    },
+    "azure_openai": {"AI_REVIEW_MODEL_BASE_URL": LLM, "AI_REVIEW_MODEL_API_KEY": "emu"},
+    "vertex-gemini": {
+        "AI_REVIEW_MODEL_PROJECT": "emu-project",
+        "AI_REVIEW_MODEL_REGION": "europe-west4",
+        "AI_REVIEW_MODEL_BASE_URL": LLM,
+        "GOOGLE_APPLICATION_CREDENTIALS": "/repos/config/google-sa.json",
+    },
+}
+TIER_1["vertex-claude"] = TIER_1["vertex-gemini"]
+
 
 @dataclass
 class Job:
@@ -389,23 +411,26 @@ class Harness:
         mr: Mr,
         *args: str,
         adapter: str = "openai_compatible",
-        defaults: tuple[str, dict[str, str]] | None = None,
         env: dict[str, str] | None = None,
         timeout: float = 300,
     ) -> Job:
-        """``ai-review run`` as the MR pipeline's CI job: the product image on the environment's network."""
-        path, model_env = defaults or self.defaults(adapter)
+        """``ai-review run`` as the MR pipeline's CI job: the product image on the environment's network. Its
+        settings are CI/CD variables (``TIER_1``); ``env`` adds or replaces variables."""
         head = self.inspect(mr)["mr"]["sha"]
+        model = {
+            "AI_REVIEW_MODEL_ADAPTER": ADAPTERS[adapter][0]["adapter"],
+            "AI_REVIEW_MODEL": ADAPTERS[adapter][2],
+            **TIER_1[adapter],
+        }
         variables = {
             "GITLAB_URL": GITLAB,
             "GITLAB_API_TOKEN": BOT_TOKEN,
-            "AI_REVIEW_DEFAULTS_FILE": path,
             "CI_MERGE_REQUEST_PROJECT_ID": str(mr.project_id),
             "CI_MERGE_REQUEST_SOURCE_PROJECT_ID": str(mr.project_id),
             "CI_MERGE_REQUEST_IID": str(mr.iid),
             "CI_COMMIT_SHA": head,
             "CI_JOB_ID": "4242",
-            **model_env,
+            **model,
             **(env or {}),
         }
         command = [

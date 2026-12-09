@@ -1,85 +1,72 @@
-# Built-in installation settings. Changing a default = editing this file, not code.
-# Tier 1: replace it with the File-type CI variable AI_REVIEW_DEFAULTS_FILE.
-# Tier 2: the seed of the service's configuration; later changes go through the API.
-# Every setting is required: a replacement file must be complete. Check one with: ai-review config validate <file>
+# Settings of the AI review service (Tier 2).
+#
+# This template ships in the image and has no model section, because there is no default model. Create your
+# service's file with
+#   ai-review config init --adapter <adapter> --model <model id> --output defaults.yaml
+# which adds the model and the hosts it needs, then change any value below. Every setting must be present.
+# Check a file with:  ai-review config validate defaults.yaml
 version: 1
 
-# ── Model: ONE adapter and model for the whole installation. Names of env vars only — never values.
-model:
-  adapter: anthropic                # anthropic | openai | gemini | bedrock | azure_openai | vertex | openai_compatible
-  model: claude-sonnet-5-5
-  verifier_model: claude-sonnet-5-5 # same adapter; may be a different model
-  # triage_model: claude-haiku-5-5  # step 2 (triage); same adapter; default: model
-  connection:                       # adapter-specific; examples for the other adapters below
-    api_key_env: ANTHROPIC_API_KEY
-  max_concurrency_per_review: 4
-  # openai:            { api_key_env: OPENAI_API_KEY, base_url: "https://eu.api.openai.com/v1" }
-  # gemini:            { api_key_env: GEMINI_API_KEY }
-  # bedrock:           { region: eu-central-1 }                       # AWS default credential chain
-  # azure_openai:      { endpoint_env: AZURE_OPENAI_ENDPOINT, api_key_env: AZURE_OPENAI_API_KEY }
-  # vertex:            { project_env: GCP_PROJECT_ID, location: europe-west4 }   # Google default chain
-  # openai_compatible: { base_url_env: VLLM_BASE_URL, api_key_env: VLLM_API_KEY,
-  #                      capabilities: { tool_calling: true, context_window_tokens: 131072 } }
-
-# ── Outbound hosts besides GitLab
+# ── Outbound hosts besides GitLab: the model endpoint and, for bedrock and vertex, their sign-in hosts
 network:
-  allowed_hosts:
-    - api.anthropic.com
+  allowed_hosts: []
 
 # ── Which projects are reviewed
 projects:
-  enabled_by_default: false         # false: projects opt in with `enabled: true`; true: projects opt out with `enabled: false`
+  enabled_by_default: false         # false: a project is reviewed after it sets `enabled: true` in ai-review-rules.yaml
+                                    # true:  every project is reviewed unless it sets `enabled: false`
 
-# ── Token budget. The daily budget applies in Tier 2 only.
+# ── Token and time limits
 budget:
   per_review:   { max_input_tokens: 300000, max_output_tokens: 30000, timeout_min: 30 }
   per_question: { max_input_tokens: 200000, max_output_tokens: 10000, timeout_min: 5 }
-  daily:        { max_input_tokens: 10000000, max_output_tokens: 1000000, resets_at: "00:00Z" }
+  daily:        { max_input_tokens: 10000000, max_output_tokens: 1000000, resets_at: "00:00Z" }   # all reviews and answers of one day (UTC)
 
-# ── Concurrency and isolation (Tier 2; Tier 1 uses the runner's `limit`)
+# ── How much runs at the same time
 concurrency:
-  max_reviews: 5                    # reviews running at the same time; more wait in the queue
-  max_questions: 2                  # /ai-review ask answers running at the same time
+  max_reviews: 5                    # reviews at the same time; more wait in a queue
+  max_questions: 2                  # answers to /ai-review ask at the same time
 review_process:
-  max_memory_mb: 1024               # per review process (Tier 2) — stopped and reported if exceeded
-  max_workspace_mb: 1024            # per review workspace (both tiers)
+  max_memory_mb: 1024               # memory of one review; a review that needs more is stopped and reported
+  max_workspace_mb: 1024            # disk space of one review's copy of the repository
 
-# ── Data kept by the service (Tier 2)
+# ── How long the service keeps its records
 retention:
-  review_details_days: 90           # step outputs, findings, conversations, question records
-  review_records_days: 400          # review rows, attempts, daily usage totals
-  backups_kept: 2                   # daily database copies on the volume
+  review_details_days: 90           # findings, model conversations and answers
+  review_records_days: 400          # one line per review and the daily token totals (for reports)
+  backups_kept: 2                   # daily copies of the database on the data volume
 
-# ── Defaults a project may override
+# ── Defaults for every project; a project changes them in its ai-review-rules.yaml
 triggers:
-  pipeline: until_clear             # until_clear | every_push | off
-  review_drafts: false
-  forks: on_request                 # on_request | auto | off — fork reviews are always advisory
+  pipeline: until_clear             # until_clear: review until the gate passes, then only on request
+                                    # every_push: review every pipeline; off: only on request
+  review_drafts: false              # true: review draft merge requests too
+  forks: on_request                 # merge requests from forks: on_request | auto | off (never blocking)
 
 review:
-  severity_threshold: high          # findings below this go only into the summary table (blocking ones always get a thread)
-  max_inline_comments: 15           # further non-blocking findings go into the summary table
-  focus: [security, correctness, api-compatibility]
-  max_turns: 12                     # tool rounds of the review agent
-  max_file_diff_lines: 1500         # a longer compressed diff of one file is sent as its change-map line only
-  max_review_diff_tokens: auto      # the review's first message; auto = half the context window
-  investigations: { max_per_review: 8, parallel: 3, max_turns: 8 }   # child agents; max_turns also /ai-review ask
-  verify: { max_items_per_call: 10, max_tokens_per_call: 20000 }     # more findings: grouped by file
-  scope: { max_expansions: 5 }
-  questions: { max_question_chars: 2000, max_answer_chars: 8000, max_conversation_chars: 60000, max_note_chars: 4000 }   # /ai-review ask (Tier 2)
+  severity_threshold: high          # lower findings are listed in the summary only, without a comment thread
+  max_inline_comments: 15           # further findings are listed in the summary only
+  focus: [security, correctness, api-compatibility]   # what the reviewer looks at first
+  max_turns: 12                     # how many times the reviewer may read code before it must answer
+  max_file_diff_lines: 1500         # a file with a longer change is summarized instead of shown in full
+  max_review_diff_tokens: auto      # size of the change shown at once; auto: half of the model's context window
+  investigations: { max_per_review: 8, parallel: 3, max_turns: 8 }   # follow-up checks of suspected problems
+  verify: { max_items_per_call: 10, max_tokens_per_call: 20000 }     # how findings are double-checked
+  scope: { max_expansions: 5 }      # how many times a review may widen to code outside the merge request
+  questions: { max_question_chars: 2000, max_answer_chars: 8000, max_conversation_chars: 60000, max_note_chars: 4000 }   # /ai-review ask
 
 gate:
-  mode: blocking                    # blocking | advisory
+  mode: blocking                    # blocking: open findings at or above fail_on fail the pipeline; advisory: never
   fail_on: critical                 # critical | high | medium
 
-ignore:
+ignore:                             # files never reviewed
   - "**/*.lock"
   - "**/generated/**"
 
-# ── Secrets of the service (Tier 2). Tier 1 reads CI/CD variables: keep `environment` there.
+# ── Where the service reads its secrets
 secrets:
   provider: environment             # environment | kubernetes | vault | aws
   # kubernetes: { directory: /var/run/secrets/ai-review }                 # a mounted Secret: one file per name
   # vault:      { address: "https://vault.example.com:8200", auth_method: kubernetes, auth_mount: kubernetes,
   #               role: ai-review, token_file: /var/run/secrets/vault/token, mount: secret, path: ai-review }
-  # aws:        { region: eu-central-1, secret_id: ai-review/production } # JSON object: one key per name
+  # aws:        { region: eu-central-1, secret_id: ai-review/production } # a JSON object: one key per name

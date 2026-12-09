@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from ai_review.adapters.config.layering import effective_config, review_config
-from ai_review.adapters.config.loader import builtin_defaults, parse_text
+from ai_review.adapters.config.loader import parse_text
 from ai_review.adapters.config.schema import validate_defaults, validate_project
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
@@ -21,6 +21,7 @@ from tests.fixtures.samples import MONOREPO_RULES
 from tests.support import git_commits
 from tests.support.fakes import FakeClock
 from tests.support.scripted import ScriptedAdapter
+from tests.unit.config.helpers import complete_defaults
 
 
 @pytest.fixture
@@ -30,7 +31,7 @@ def repo(sample_repos: dict[str, Path], tmp_path: Path) -> Path:
 
 def sample_config(**changes: Any) -> ReviewConfig:
     project = validate_project(parse_text(MONOREPO_RULES.encode(), "ai-review-rules.yaml"))
-    config = review_config(effective_config(validate_defaults(builtin_defaults()), project))
+    config = review_config(effective_config(validate_defaults(complete_defaults()), project))
     return dataclasses.replace(config, model="m", verifier_model="v", **changes)
 
 

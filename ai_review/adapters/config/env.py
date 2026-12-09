@@ -1,7 +1,7 @@
 """Environment variables — the only module that reads them (design §4.6, §9.1).
 
 Each variable is declared once with its tier, whether it is a secret, what kind of value it takes, which
-commands need it, and a description (the README's table is generated from these, design §11). Values are
+commands need it, and a short description. Values are
 checked at start-up; an error names the variable and the problem, never the value. Secrets are wrapped in
 ``SecretValue`` so they cannot end up in a log line, a repr or an f-string by accident.
 
@@ -18,7 +18,7 @@ from pathlib import Path
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from ai_review.adapters.config.schema import DefaultsFile, model_environment_names
+from ai_review.adapters.config.schema import ADAPTERS, DefaultsFile, model_environment_names
 from ai_review.domain.scope import is_clean_repository_path
 from ai_review.domain.secrets import SecretValue
 
@@ -33,16 +33,20 @@ class Tier(StrEnum):
 class Role(StrEnum):
     """What the process is about to do; decides which variables are required."""
 
-    RUN = "run"  # Tier 1 CI job: ai-review run
+    RUN = "run"  # Tier 1 CI job: ai-review run; its settings are CI/CD variables
     SUBMIT = "submit"  # Tier 2 CI client: ai-review submit
     SERVE = "serve"  # Tier 2 service: ai-review serve
+    CHILD = "child"  # Tier 2 review and question processes, started by the service
+    READ = "read"  # ai-review config show --project --mr: reads GitLab
     ADMIN = "admin"  # operator's admin CLI: ai-review admin …
-    OFFLINE = "offline"  # ai-review config …, docs …: no network
+    OFFLINE = "offline"  # ai-review config …: no network
 
 
 class Kind(StrEnum):
     TEXT = "text"
     URL = "url"
+    NUMBER = "number"
+    ADAPTER = "adapter"
     PORT = "port"
     LOG_LEVEL = "log_level"
     USERNAMES = "usernames"
@@ -61,18 +65,46 @@ class EnvVar:
     default: str | None = None
 
 
+_GITLAB_ROLES = frozenset({Role.RUN, Role.SERVE, Role.CHILD, Role.READ})
+
 ENV_VARS: tuple[EnvVar, ...] = (
-    EnvVar(
-        "GITLAB_URL", "GitLab base URL.", Tier.BOTH, Kind.URL, required_for=frozenset({Role.RUN, Role.SERVE})
-    ),
+    EnvVar("GITLAB_URL", "GitLab base URL.", Tier.BOTH, Kind.URL, required_for=_GITLAB_ROLES),
     EnvVar(
         "GITLAB_API_TOKEN",
         "Bot token: read MRs, post reviews, reply to and resolve its own threads.",
         Tier.BOTH,
         Kind.TEXT,
         secret=True,
-        required_for=frozenset({Role.RUN, Role.SERVE}),
+        required_for=_GITLAB_ROLES,
     ),
+    # ── Tier 1: the installation's settings are CI/CD variables (config/variables.py)
+    EnvVar(
+        "AI_REVIEW_MODEL_ADAPTER",
+        "Tier 1: the model provider's adapter.",
+        Tier.ONE,
+        Kind.ADAPTER,
+        required_for=frozenset({Role.RUN}),
+    ),
+    EnvVar(
+        "AI_REVIEW_MODEL",
+        "Tier 1: the review model's id.",
+        Tier.ONE,
+        Kind.TEXT,
+        required_for=frozenset({Role.RUN}),
+    ),
+    EnvVar("AI_REVIEW_VERIFIER_MODEL", "Tier 1: the model that verifies findings.", Tier.ONE, Kind.TEXT),
+    EnvVar("AI_REVIEW_TRIAGE_MODEL", "Tier 1: the model that plans the review.", Tier.ONE, Kind.TEXT),
+    EnvVar("AI_REVIEW_MODEL_API_KEY", "The model provider's API key.", Tier.BOTH, Kind.TEXT, secret=True),
+    EnvVar("AI_REVIEW_MODEL_BASE_URL", "The model endpoint's URL.", Tier.BOTH, Kind.URL),
+    EnvVar("AI_REVIEW_MODEL_REGION", "Tier 1: bedrock region or vertex location.", Tier.ONE, Kind.TEXT),
+    EnvVar("AI_REVIEW_MODEL_PROJECT", "The Google Cloud project of vertex.", Tier.BOTH, Kind.TEXT),
+    EnvVar(
+        "AI_REVIEW_MODEL_CONTEXT_WINDOW", "Tier 1: openai_compatible's context window.", Tier.ONE, Kind.NUMBER
+    ),
+    EnvVar("AI_REVIEW_MAX_CONCURRENCY", "Tier 1: model calls at the same time.", Tier.ONE, Kind.NUMBER),
+    EnvVar("AI_REVIEW_MAX_INPUT_TOKENS", "Tier 1: input tokens of one review.", Tier.ONE, Kind.NUMBER),
+    EnvVar("AI_REVIEW_MAX_OUTPUT_TOKENS", "Tier 1: output tokens of one review.", Tier.ONE, Kind.NUMBER),
+    EnvVar("AI_REVIEW_MAX_WORKSPACE_MB", "Tier 1: size limit of the review's clone.", Tier.ONE, Kind.NUMBER),
     EnvVar(
         "GITLAB_READ_TOKEN",
         "Separate read-only token for cloning; falls back to GITLAB_API_TOKEN.",
@@ -127,10 +159,10 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar(
         "AI_REVIEW_DEFAULTS_FILE",
-        "Tier 1: replaces the built-in defaults.yaml. "
-        "Tier 2: the seed, applied at first start and when it changes.",
-        Tier.BOTH,
+        "Tier 2: the service's defaults.yaml, applied at first start and whenever it changes.",
+        Tier.TWO,
         Kind.PATH,
+        required_for=frozenset({Role.SERVE, Role.CHILD}),
     ),
     EnvVar(
         "AI_REVIEW_PROJECT_FILE",
@@ -209,6 +241,12 @@ def _check(var: EnvVar, value: str) -> str | None:
         case Kind.PORT:
             if not value.isdigit() or not 1 <= int(value) <= 65535:
                 return "must be a port number 1-65535"
+        case Kind.NUMBER:
+            if not value.isdigit() or int(value) < 1:
+                return "must be a whole number above 0"
+        case Kind.ADAPTER:
+            if value not in ADAPTERS:
+                return f"must be one of: {', '.join(ADAPTERS)}"
         case Kind.LOG_LEVEL:
             if value not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
                 return "must be DEBUG, INFO, WARNING or ERROR"

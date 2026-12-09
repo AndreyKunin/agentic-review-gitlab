@@ -15,7 +15,6 @@ import yaml
 
 from ai_review.adapters.config.candidate import ConfigCandidateChecker
 from ai_review.adapters.config.layering import GitLabMrSettings
-from ai_review.adapters.config.loader import builtin_defaults
 from ai_review.adapters.config.schema import validate_defaults
 from ai_review.adapters.config.store import ConfigFiles
 from ai_review.adapters.state.sqlite import SqliteStateStore
@@ -40,6 +39,7 @@ from tests.emulators.gitlab_emu.model import DEVELOPER, MergeRequest
 from tests.emulators.gitlab_emu.webhooks import note_payload
 from tests.support.fakes import FakeClock
 from tests.support.gitlab_world import BASE, TOKENS, World, client_for
+from tests.unit.config.helpers import complete_defaults, defaults_data
 
 WEBHOOK_SECRET = "hook-secret-1234"
 ADMIN = "maintainer"  # in AI_REVIEW_ADMINS
@@ -209,12 +209,12 @@ async def api(world: World, http: httpx.AsyncClient, tmp_path: Path) -> AsyncIte
     gitlab = client_for(http)
     async with SqliteStateStore(tmp_path / "ai-review.db") as store:
         files = ConfigFiles(tmp_path)
-        seed = yaml.safe_dump(builtin_defaults().data, sort_keys=False).encode()
+        seed = yaml.safe_dump(defaults_data(), sort_keys=False).encode()
         await start_succeeded(store, await plan_start(store, files, seed))  # revision 1, as serve starts
         restarts: list[int] = []
         notified: list[int] = []
         settings = GitLabMrSettings(
-            validate_defaults(builtin_defaults()),
+            validate_defaults(complete_defaults()),
             gitlab,
             project_file_name="ai-review-rules.yaml",
             config_revision=1,

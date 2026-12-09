@@ -1,4 +1,4 @@
-# The AI review service on Kubernetes. Required: gitlabUrl, existingSecret (or secretFiles),
+# The AI review service on Kubernetes. Required: gitlabUrl, existingSecret (or secretFiles), seedDefaults,
 # ingress.host, and — with the network policy on, as it is by default — where GitLab and the model are.
 
 image:
@@ -12,16 +12,18 @@ gitlabUrl: ""                 # https://gitlab.example.com
 admins: []                    # GitLab usernames allowed to use the admin API (AI_REVIEW_ADMINS)
 logLevel: INFO
 
-# The service's secrets (GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, the model key), one of:
+# The service's secrets (GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, AI_REVIEW_MODEL_API_KEY), one of:
 existingSecret: ""            # a Secret whose keys become environment variables (secrets.provider: environment)
-secretFiles:                  # or a Secret mounted as files (secrets.provider: kubernetes in the seed defaults)
+secretFiles:                  # or a Secret mounted as files (secrets.provider: kubernetes in the settings file)
   enabled: false
   secretName: ""
   mountPath: /var/run/secrets/ai-review
 # Either may be produced by External Secrets, Sealed Secrets or Vault; the chart only references it.
 
-# defaults.yaml for the FIRST start only; afterwards the active configuration lives on the volume
-# and changes go through the API (`ai-review admin configuration set`). Empty: the built-in defaults.
+# Required: the service's settings file, defaults.yaml, which chooses the model (there is no default model).
+# Write it with `ai-review config init` and pass it with `--set-file seedDefaults=defaults.yaml`. It is applied
+# at the first start and whenever it changes; changes made with `ai-review admin configuration set` last until
+# then.
 seedDefaults: ""
 
 extraEnv: []                  # further plain variables, e.g. [{name: AI_REVIEW_PROJECT_FILE, value: …}]

@@ -13,9 +13,34 @@ REPO = Path(__file__).resolve().parents[3]
 DELETE = object()
 
 
-def defaults_data() -> dict[str, Any]:
-    """A fresh, editable copy of the built-in defaults."""
+# The built-in defaults.yaml is a template that chooses no model: every installation adds its own. The tests
+# add this one (any adapter would do; most tests never call a model).
+TEST_MODEL: dict[str, Any] = {
+    "adapter": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "verifier_model": "claude-sonnet-5-5",
+    "connection": {"api_key_env": "ANTHROPIC_API_KEY"},
+    "max_concurrency_per_review": 4,
+}
+TEST_MODEL_HOST = "api.anthropic.com"
+
+
+def template_data() -> dict[str, Any]:
+    """A fresh, editable copy of the built-in template, without a model."""
     return copy.deepcopy(builtin_defaults().data)
+
+
+def defaults_data() -> dict[str, Any]:
+    """A complete installation file: the built-in template plus the test model and its host."""
+    template = template_data()
+    data = {"version": template.pop("version"), "model": copy.deepcopy(TEST_MODEL), **template}
+    data["network"]["allowed_hosts"] = [TEST_MODEL_HOST]
+    return data
+
+
+def complete_defaults() -> LoadedYaml:
+    """``defaults_data()`` as a loaded file, ready for validate_defaults."""
+    return to_doc(defaults_data())
 
 
 def to_doc(data: dict[str, Any], source: str = "defaults.yaml") -> LoadedYaml:

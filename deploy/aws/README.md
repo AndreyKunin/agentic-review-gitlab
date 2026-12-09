@@ -1,6 +1,6 @@
 # ai-review on AWS
 
-The full installation guide is the repository's [README](../../README.md#installation).
+The full installation guide is the repository's [README](../../README.md#install-tier-2).
 
 | Option | When | How |
 |---|---|---|
@@ -13,7 +13,7 @@ The full installation guide is the repository's [README](../../README.md#install
 | Item | Setting |
 |---|---|
 | **Bedrock without keys** | An IAM role — for the pod (IRSA or EKS Pod Identity) or the instance profile — allowing only `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the model ARNs your `defaults.yaml` names |
-| **Secrets** | AWS Secrets Manager: read by the service itself (`secrets.provider: aws` in `defaults.yaml`), or through External Secrets (EKS), or written by a start-up script into `.env.local` with mode `0400` (EC2) — never in user data or plain-text task definitions |
+| **Secrets** | AWS Secrets Manager: read by the service itself (`secrets.provider: aws` in `defaults.yaml`), or through External Secrets (EKS), or written by a start-up script into the Compose bundle's `service.env` with mode `0400` (EC2) — never in user data or plain-text task definitions |
 | **Storage** | EBS `gp3`, encrypted — the EBS CSI driver (EKS) or a volume attached to the instance (EC2) |
 | **Instance metadata** | IMDSv2 only, hop limit 1, so pods cannot reach the node's role |
 | **Network** | Private subnets; outbound through NAT, ideally an egress proxy or AWS Network Firewall with a host-name allow-list (GitLab, the Bedrock or model endpoints); inbound HTTPS only from the load balancer |
