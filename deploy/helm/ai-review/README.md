@@ -8,6 +8,9 @@ The full guide is the repository's [README, *On Kubernetes with Helm*](../../../
 
 ## Install
 
+A word in angle brackets is a value you replace: `<reviewer image>:<image tag>` is the reviewer image (the AI
+review service) as you pushed it to your registry, for example `registry.example.com/platform/ai-review:1.0.0`.
+
 1. A namespace that refuses privileged containers:
 
    ```sh
@@ -27,18 +30,18 @@ The full guide is the repository's [README, *On Kubernetes with Helm*](../../../
 3. The service's settings file, which chooses the model:
 
    ```sh
-   docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" registry.example.com/platform/ai-review:1.0.0 \
+   docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
      ai-review config init --adapter <adapter> --model <model id> --output /out/defaults.yaml
    ```
 
 4. A values file with the required values:
 
    ```yaml
-   gitlabUrl: https://gitlab.example.com
-   admins: [alice, bob]
+   gitlabUrl: <your GitLab address>                      # for example https://gitlab.example.com
+   admins: [<GitLab username>, …]                         # AI_REVIEW_ADMINS
    existingSecret: ai-review-env
-   image: { repository: registry.example.com/platform/ai-review, digest: "sha256:<digest>" }
-   ingress: { host: ai-review.example.com, tlsSecret: ai-review-tls }
+   image: { repository: "<reviewer image>", digest: "sha256:<digest>" }
+   ingress: { host: <the service's host name>, tlsSecret: <TLS Secret for that host> }
    networkPolicy:
      egress:
        gitlab: { cidrs: [10.20.0.0/24] }                    # GitLab's addresses
@@ -66,7 +69,7 @@ Every value is described in [`values.yaml`](values.yaml). The main ones:
 | `existingSecret` | — | A Secret whose keys become the service's environment variables |
 | `secretFiles` | off | Instead: a Secret mounted as files, read with `secrets.provider: kubernetes` in the settings file |
 | `seedDefaults` | — (required) | The settings file. Applied at the first start and whenever it changes |
-| `image.digest` | — | Pin the scanned image by digest (preferred over `image.tag`) |
+| `image.digest` | — | Pin the scanned image by digest (preferred over the image tag, `image.tag`) |
 | `ingress.host`, `ingress.tlsSecret` | — | The service's host name and its TLS certificate |
 | `persistence.size` | `2Gi` | The `/data` volume: block storage, not NFS. Kept when the chart is uninstalled |
 | `workVolume.sizeLimit` | `6Gi` | The `/work` scratch space: one copy of a repository per running review |

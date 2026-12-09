@@ -1,4 +1,4 @@
-"""End to end on real GitLab (test plan §5.4, I-E2E): MR pipelines on the cluster's runner, the CI component
+"""End to end on real GitLab (test plan §5.4, I-E2E): MR pipelines on the cluster's runner, the AI review jobs
 from the platform project, the installed service (Tier 2) or the job alone (Tier 1)."""
 
 import json

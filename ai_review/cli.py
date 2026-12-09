@@ -32,6 +32,7 @@ import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib import resources
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol, TextIO
 
@@ -197,13 +198,24 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument("--full", action="store_true", help="As if /ai-review full was asked for.")
     ci = commands.add_parser(
         "ci",
-        help="The CI component's job: review in the job (Tier 1) or ask the service (Tier 2).",
-        description="What the CI component's jobs run. With AI_REVIEW_SERVICE_URL set, this is "
-        "ai-review submit --wait (Tier 2); otherwise ai-review run (Tier 1).",
-        epilog="Exit codes: 0 pass, 1 block, 2 system error (the component lets the job fail with 2: the "
+        help="The AI review jobs' command: review in the job (Tier 1) or ask the service (Tier 2).",
+        description="What the AI review jobs run (ai-review ci-template prints the jobs). With "
+        "AI_REVIEW_SERVICE_URL set, this is ai-review submit --wait (Tier 2); otherwise ai-review run "
+        "(Tier 1).",
+        epilog="Exit codes: 0 pass, 1 block, 2 system error (the job may fail with 2: the "
         "pipeline passes with a warning).",
     )
     ci.add_argument("--on-demand", action="store_true", help="Review without gating: never blocks.")
+    ci_template = commands.add_parser(
+        "ci-template",
+        help="Print the AI review jobs for a project's .gitlab-ci.yml.",
+        description="Print the two AI review jobs (the gate job and the manual job) to paste into a "
+        "project's .gitlab-ci.yml.",
+    )
+    ci_template.add_argument(
+        "--image",
+        help="The reviewer image with its image tag, written into the jobs; default: a placeholder",
+    )
     ci_job.add_parser(commands)
     ci_client.add_parser(commands)
     admin_client.add_parser(commands)
@@ -238,6 +250,15 @@ def build_parser() -> argparse.ArgumentParser:
         commands.add_parser(name)
     commands._choices_actions = [a for a in commands._choices_actions if a.dest not in internal]
     return parser
+
+
+CI_JOBS_PLACEHOLDER = "<reviewer image>:<image tag>"
+
+
+def ci_template_text(image: str | None = None) -> str:
+    """The AI review jobs for a project's .gitlab-ci.yml (``ai_review/ci_jobs.yml``), the image filled in."""
+    text = resources.files("ai_review").joinpath("ci_jobs.yml").read_bytes().decode()
+    return text if image is None else text.replace(f"name: {CI_JOBS_PLACEHOLDER}", f"name: {image}")
 
 
 def _print_errors(errors: Sequence[object], stream: TextIO) -> None:
@@ -425,7 +446,10 @@ def main(
     err = err or sys.stderr
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command == "ci":  # the component's one command: the tier follows AI_REVIEW_SERVICE_URL
+    if args.command == "ci-template":
+        out.write(ci_template_text(args.image))
+        return EXIT_OK
+    if args.command == "ci":  # the jobs' one command: the tier follows AI_REVIEW_SERVICE_URL
         tier_2 = bool(collect_environment(environ).get("AI_REVIEW_SERVICE_URL"))
         command = ["submit", "--wait"] if tier_2 else ["run"]
         command += ["--on-demand"] if args.on_demand else []

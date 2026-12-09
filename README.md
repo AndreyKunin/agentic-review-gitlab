@@ -25,7 +25,7 @@ with the provider (see [Licensing](#licensing)).
 - [Command reference](#command-reference)
 - [API reference (Tier 2)](#api-reference-tier-2)
 - [Security, sizing and network](#security-sizing-and-network)
-- [Building from this repository](#building-from-this-repository)
+- [Building the reviewer image](#building-the-reviewer-image)
 - [Licensing](#licensing)
 - Changes in each version: [CHANGELOG.md](CHANGELOG.md)
 
@@ -42,8 +42,20 @@ The words used in this document:
 | **Gate** | The reviewer's verdict on the pipeline. **Blocked**: an important finding is still open, so the review job fails the pipeline. **Clear**: nothing is in the way. |
 | **Blocking finding** | A finding at or above the severity the project chose (default `critical`) whose thread is still unresolved. |
 | **Adapter** | The part of the reviewer that talks to one kind of model provider. An installation uses exactly one adapter. |
-| **Image** | The Docker image that contains the reviewer. Every job and the service run it. |
-| **CI component** | The pipeline job definition that projects include in their `.gitlab-ci.yml` (file `templates/ai-review.yml` of this repository). |
+| **The reviewer image** | The Docker image that contains the reviewer. The reviewer is delivered only as this image: nothing of the reviewer goes into your GitLab projects or their version control. Every review job and the service run it. |
+| **Your project** | A project whose merge requests are reviewed. Its `.gitlab-ci.yml` gets the two AI review jobs. |
+| **AI review jobs** | The two CI jobs your project's `.gitlab-ci.yml` gets: `ai-review` and `ai-review: review now`. They run the reviewer image. `ai-review ci-template` prints them. |
+
+**Tag** means two different things here, always named in full:
+
+| Term | Meaning |
+|---|---|
+| **Image tag** | The tag of the reviewer image: the part after `:` in its name, for example `1.0.0` in `registry.example.com/platform/ai-review:1.0.0`. It says which version of the reviewer runs |
+| **Runner tag** | A label of a GitLab runner. The review job runs only on runners with the runner tag `ai-review` |
+
+In commands and examples, a word in angle brackets such as `<reviewer image>` or `<image tag>` is a value you
+replace with your own; everything else is written as shown. Where an example value helps, it follows with "for
+example".
 
 When a pipeline runs for an MR, the review job:
 
@@ -98,10 +110,10 @@ The short version of [Install Tier 1](#install-tier-1). Each step links to its f
 1. [Check the requirements](#1-check-the-requirements): GitLab 19.4 or later, a model provider account, a runner
    host with Docker.
 2. [Create the bot user and its token](#2-create-the-bot-user-and-its-token).
-3. [Publish the image](#3-publish-the-image) to a registry your runners can pull from.
-4. [Publish the CI component](#4-publish-the-ci-component): this repository as a GitLab project, with a release tag.
-5. [Register a runner](#5-register-a-runner) with the tag `ai-review`.
-6. [Set the CI/CD variables](#6-set-the-cicd-variables) in the group of your projects, for example for OpenAI:
+3. [Put the reviewer image in your registry](#3-put-the-reviewer-image-in-your-registry), where your runners
+   can pull it.
+4. [Register a runner](#4-register-a-runner) with the runner tag `ai-review`.
+5. [Set the CI/CD variables](#5-set-the-cicd-variables) in the group of your projects, for example for OpenAI:
 
    | Variable | Value | Masked |
    |---|---|---|
@@ -110,19 +122,14 @@ The short version of [Install Tier 1](#install-tier-1). Each step links to its f
    | `AI_REVIEW_MODEL` | the model id, as OpenAI names it | no |
    | `AI_REVIEW_MODEL_API_KEY` | the OpenAI API key | yes |
 
-7. [Add the reviewer to a project](#7-add-the-reviewer-to-a-project): in its `.gitlab-ci.yml`
+6. [Add the AI review jobs to your project](#6-add-the-ai-review-jobs-to-your-project): print them with the image
+   and paste them into your project's `.gitlab-ci.yml`, with GitLab Secret Detection:
 
-   ```yaml
-   include:
-     - template: Jobs/Secret-Detection.gitlab-ci.yml
-     - component: $CI_SERVER_FQDN/platform/ai-review/ai-review@1.0.0
-       inputs:
-         image: registry.example.com/platform/ai-review:1.0.0
-   variables:
-     AST_ENABLE_MR_PIPELINES: "true"
+   ```sh
+   docker run --rm <reviewer image>:<image tag> ai-review ci-template --image <reviewer image>:<image tag>
    ```
 
-8. [Open a merge request](#8-check-it-works). The `ai-review` job posts the summary note and threads.
+7. [Open a merge request](#7-check-it-works). The `ai-review` job posts the summary note and threads.
 
 ## Install Tier 1
 
@@ -146,34 +153,40 @@ The short version of [Install Tier 1](#install-tier-1). Each step links to its f
 4. Optional: a second token of the same user with only the scope `read_repository`, as `GITLAB_READ_TOKEN`. The
    reviewer then uses it to clone the code, and the `api` token only for the API.
 
-### 3. Publish the image
+### 3. Put the reviewer image in your registry
 
-The image is built from the `Dockerfile` of this repository, target `runtime`. Build it, scan it and push it to
-a registry your runners can pull from:
+The reviewer is delivered as a Docker image, `<reviewer image>:<image tag>`. Put it into a registry your
+runners can pull from:
 
 ```sh
-docker build --pull --target runtime -t registry.example.com/platform/ai-review:1.0.0 .
-docker push registry.example.com/platform/ai-review:1.0.0
+docker pull <the image as you received it>
+docker tag <the image as you received it> <reviewer image>:<image tag>
+docker push <reviewer image>:<image tag>
 ```
 
-From a checkout of this repository `make image image-scan image-push` does the same, with the names taken from
-`.env.local` (see [Building from this repository](#building-from-this-repository)).
+- `<reviewer image>`: the image's name in your registry, for example `registry.example.com/platform/ai-review`.
+- `<image tag>`: its image tag, the reviewer's version, for example `1.0.0`.
 
-### 4. Publish the CI component
+If you have the reviewer's source code instead of a delivered image, build the image yourself. In the root of the
+source code, with the parameters in `.env.local` (see [Build and push the image](#build-and-push-the-image)):
 
-Projects include the reviewer's job as a GitLab CI component.
+```sh
+make image image-scan image-push
+```
 
-1. Push this repository to your GitLab, for example as the project `platform/ai-review`.
-2. Create a tag with a version number, for example `1.0.0`.
+Without `make`, the same with Docker:
 
-The component is then available as `$CI_SERVER_FQDN/platform/ai-review/ai-review@1.0.0`:
-`$CI_SERVER_FQDN` is your GitLab's host name (GitLab fills it in), `platform/ai-review` the project's path,
-`ai-review` the component's name and `1.0.0` the tag.
+```sh
+docker build --pull --target runtime -t <reviewer image>:<image tag> .
+docker push <reviewer image>:<image tag>
+```
 
-### 5. Register a runner
+The rest of this README writes the image as `<reviewer image>:<image tag>`.
 
-Register a runner with the tag **`ai-review`**. The component sends its job only to runners with that tag
-(change the tag with the component's `runner_tags` input). The runner's `limit` is how many reviews run at the
+### 4. Register a runner
+
+Register a runner with the runner tag **`ai-review`**. The AI review jobs run only on runners with that runner
+tag (you may change it in the jobs' `tags`). The runner's `limit` is how many reviews run at the
 same time. Example for the Docker executor in the runner's `config.toml`:
 
 ```toml
@@ -185,7 +198,7 @@ same time. Example for the Docker executor in the runner's `config.toml`:
     privileged = false
     cap_drop = ["ALL"]
     security_opt = ["no-new-privileges"]
-    allowed_images = ["registry.example.com/platform/ai-review:*"]
+    allowed_images = ["<reviewer image>:*"]          # the reviewer image of step 3
 ```
 
 One review job needs about 700 MiB of memory, 0.25 to 2 CPUs and 1 GiB of disk (see [Sizing](#sizing)).
@@ -193,7 +206,7 @@ One review job needs about 700 MiB of memory, 0.25 to 2 CPUs and 1 GiB of disk (
 The job prints lines starting with `sandbox: warning:` when the runner does not isolate it as strictly as the
 service is (a read-only root filesystem, for example). These are warnings only; the job goes on.
 
-### 6. Set the CI/CD variables
+### 5. Set the CI/CD variables
 
 Set the variables in **Settings → CI/CD → Variables** of the group that contains your projects, so every
 project gets them. Do not mark them **Protected**: MR pipelines usually run on unprotected branches and would
@@ -219,54 +232,51 @@ What else depends on the provider:
 
 Every variable, its values and its default: [Tier 1 settings: CI/CD variables](#tier-1-settings-cicd-variables).
 
-### 7. Add the reviewer to a project
+### 6. Add the AI review jobs to your project
 
-1. In the project's `.gitlab-ci.yml`, include GitLab Secret Detection and the component, and let Secret
-   Detection run in MR pipelines:
+1. Print the two AI review jobs with your image filled in:
+
+   ```sh
+   docker run --rm <reviewer image>:<image tag> ai-review ci-template --image <reviewer image>:<image tag>
+   ```
+
+2. Paste them into your project's `.gitlab-ci.yml`, and add GitLab Secret Detection:
 
    ```yaml
    include:
      - template: Jobs/Secret-Detection.gitlab-ci.yml
-     - component: $CI_SERVER_FQDN/platform/ai-review/ai-review@1.0.0
-       inputs:
-         image: registry.example.com/platform/ai-review:1.0.0
    variables:
      AST_ENABLE_MR_PIPELINES: "true"   # Secret Detection runs in MR pipelines too
+
+   # the AI review jobs, as ai-review ci-template printed them
+   .ai-review:
+     image:
+       name: <reviewer image>:<image tag>
+       entrypoint: [""]
+     stage: test
+     timeout: 35m
+     tags: [ai-review]
+     # … the rest as printed
    ```
 
    Secret Detection is strongly recommended. Without its report the review still runs, but the summary note
    warns that the code was sent to the model without a secret scan.
 
-   The review job waits for the `secret_detection` job and reads its report from the pipeline. It also reads the
-   reports of SAST, dependency scanning and Code Quality jobs (`artifacts:reports`) that finished before the
-   review started. To make the review wait for one of them, add that job to the review job's `needs` in your
-   `.gitlab-ci.yml`:
-
-   ```yaml
-   ai-review:
-     needs:
-       - { job: secret_detection, artifacts: false, optional: true }
-       - { job: semgrep-sast, artifacts: false }
-   ```
-
-   **`image`** is the name of the image you published in [step 3](#3-publish-the-image), written here directly:
-   it is the component's input, not a CI/CD variable, and Tier 1 has no other place where the image is set. The
-   runner pulls it from your registry. To upgrade, change the version in `image` (and in the component's tag).
-
-2. Optional: add [`ai-review-rules.yaml`](#project-settings-ai-review-rulesyaml) to the repository root to
+3. Optional: add [`ai-review-rules.yaml`](#project-settings-ai-review-rulesyaml) to the repository root to
    change how strict the review is, add team rules, or switch the reviewer off with `enabled: false`. Without
    the file the defaults apply.
 
-The component's inputs, all optional:
+What you may change in the pasted jobs; leave everything else as printed:
 
-| Input | Default | Meaning |
+| Key (in `.ai-review`) | As printed | Meaning |
 |---|---|---|
-| `image` | `registry.example.com/platform/ai-review:1` (a placeholder) | The reviewer's image, as you published it in [step 3](#3-publish-the-image). Always set it. |
-| `stage` | `test` | The pipeline stage of the review jobs. |
-| `timeout` | `35m` | Time limit of the review job. The review stops 3 minutes earlier and posts what it has. |
-| `runner_tags` | `[ai-review]` | The tags of the runners that run the review job. |
+| `image: name:` | `<reviewer image>:<image tag>` | The reviewer image. To upgrade the reviewer, change the image tag here |
+| `stage` | `test` | The pipeline stage of the review jobs. The stage must exist in your pipeline |
+| `timeout` | `35m` | Time limit of the review job. The review stops 3 minutes earlier and posts what it has |
+| `tags` | `[ai-review]` | The runner tags of the runners that run the review jobs |
+| `needs` | `secret_detection` | The jobs the review waits for. See below |
 
-The component adds two jobs to MR pipelines:
+The jobs:
 
 - **`ai-review`** runs in every MR pipeline. It fails the pipeline when the gate is blocked. If the reviewer
   itself has a problem (the provider is down, for example), the job ends with a warning and never fails the
@@ -274,24 +284,34 @@ The component adds two jobs to MR pipelines:
 - **`ai-review: review now`** is a manual job. Start it for an extra review at any time. It never fails the
   pipeline.
 
-### 8. Check it works
+The review waits for the `secret_detection` job and reads its report from the pipeline. It also reads the
+reports of SAST, dependency scanning and Code Quality jobs (`artifacts:reports`) that finished before the review
+started. To make the review wait for one of them, add that job to `needs` in `.ai-review`:
+
+```yaml
+  needs:
+    - { job: secret_detection, artifacts: false, optional: true }
+    - { job: semgrep-sast, artifacts: false }
+```
+
+### 7. Check it works
 
 Open an MR in the project. The `ai-review` job runs after `secret_detection`, and the MR gets a comment headed
 **AI review**. If something is wrong, the job log and that comment say what (see
 [When something goes wrong](#when-something-goes-wrong)). To see the settings an MR gets, run
-`ai-review config show --project <group/project> --mr <number>` with the image (see
+`ai-review config show --project <group of your project>/<name of your project> --mr <MR number>` with the image (see
 [Command reference](#command-reference)).
 
 ### Try it on one MR without posting
 
 To see what the reviewer would say about an MR before you install anything, run it from your machine with
-`--dry-run`: it reads GitLab as usual and prints the review instead of posting it. Put the variables of step 6
+`--dry-run`: it reads GitLab as usual and prints the review instead of posting it. Put the variables of step 5
 and `GITLAB_URL` into a private file, for example `trial.env`, one `NAME=value` per line, then:
 
 ```sh
 docker run --rm --user 10001:10001 --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp --tmpfs /work --env-file trial.env \
-  registry.example.com/platform/ai-review:1.0.0 ai-review run --project <group/project> --mr <number> --dry-run
+  <reviewer image>:<image tag> ai-review run --project <group of your project>/<name of your project> --mr <MR number> --dry-run
 ```
 
 Delete `trial.env` afterwards; it holds the bot's token and the model key.
@@ -319,8 +339,8 @@ branch just as the Tier 2 service does.
 | `AI_REVIEW_MODEL` | yes | The id of the model that reviews, as the provider names it. Bedrock: the model or inference profile id or ARN. Azure OpenAI: the deployment name | — |
 | `AI_REVIEW_VERIFIER_MODEL` | no | The model that double-checks each finding before it is posted. Same provider | `AI_REVIEW_MODEL` |
 | `AI_REVIEW_TRIAGE_MODEL` | no | The model that plans the review (one short call). A cheaper model works here | `AI_REVIEW_MODEL` |
-| `AI_REVIEW_MODEL_API_KEY` | see the table in [step 6](#6-set-the-cicd-variables) | The provider's API key. Masked | — |
-| `AI_REVIEW_MODEL_BASE_URL` | see [step 6](#6-set-the-cicd-variables) | The endpoint's URL. Required for `azure_openai` and `openai_compatible`. For the others it replaces the provider's public endpoint, for example with a company proxy | The provider's endpoint |
+| `AI_REVIEW_MODEL_API_KEY` | see the table in [step 5](#5-set-the-cicd-variables) | The provider's API key. Masked | — |
+| `AI_REVIEW_MODEL_BASE_URL` | see [step 5](#5-set-the-cicd-variables) | The endpoint's URL. Required for `azure_openai` and `openai_compatible`. For the others it replaces the provider's public endpoint, for example with a company proxy | The provider's endpoint |
 | `AI_REVIEW_MODEL_REGION` | `bedrock`, `vertex` | Bedrock: the AWS region, e.g. `eu-central-1`. Vertex AI: the location, e.g. `europe-west4`, or `global` | — |
 | `AI_REVIEW_MODEL_PROJECT` | `vertex` | The Google Cloud project id | — |
 | `AI_REVIEW_MODEL_CONTEXT_WINDOW` | `openai_compatible` | The served model's context window, in tokens, e.g. `131072`. The server must support tool calling | — |
@@ -346,7 +366,7 @@ cloud's usual variables:
 | `AI_REVIEW_MAX_CONCURRENCY` | Model calls one review may make at the same time. Lower it if the provider limits your rate | `4` |
 | `AI_REVIEW_MAX_WORKSPACE_MB` | Disk space for the review's copy of the repository, in MB | `1024` |
 
-The time limit of a review is the job's: the component's `timeout` input.
+The time limit of a review is the job's: `timeout` in the AI review jobs.
 
 **Other**
 
@@ -356,14 +376,15 @@ The time limit of a review is the job's: the component's `timeout` input.
 | `LOG_LEVEL` | How much the job log shows: `DEBUG`, `INFO`, `WARNING` or `ERROR` | `WARNING` |
 | `AI_REVIEW_SERVICE_URL` | Tier 2 only: the service's URL. When it is set the jobs ask the service instead of reviewing themselves, and ignore every model variable | — |
 
-The component sets `GITLAB_URL` to your GitLab's address and `GIT_STRATEGY` to `none` itself; do not set them.
+The AI review jobs set `GITLAB_URL` to your GitLab's address and `GIT_STRATEGY` to `none` themselves; do not
+set them.
 
-Every project that includes the component is reviewed. A project switches itself off with `enabled: false` in
+Every project that has the AI review jobs is reviewed. A project switches itself off with `enabled: false` in
 its `ai-review-rules.yaml`.
 
 ## Install Tier 2
 
-Tier 2 installs the Review Service. The CI component stays the same; with the group variable
+Tier 2 installs the Review Service. The AI review jobs stay the same; with the group variable
 `AI_REVIEW_SERVICE_URL` set, its jobs ask the service for the review instead of reviewing themselves.
 
 ### What the service needs
@@ -382,13 +403,13 @@ secrets](#where-the-service-reads-its-secrets)):
 
 | Variable | Required | Value | Default |
 |---|---|---|---|
-| `GITLAB_URL` | yes | Your GitLab's address, e.g. `https://gitlab.example.com` | — |
+| `GITLAB_URL` | yes | Your GitLab's address, for example `https://gitlab.example.com` | — |
 | `AI_REVIEW_ADMINS` | yes | GitLab usernames, comma-separated, of the people who may change the settings and read reports | — |
 | `AI_REVIEW_DEFAULTS_FILE` | yes | The path of the settings file inside the container. The Helm chart and the Compose bundle set it to `/seed/defaults.yaml` | — |
 | `AI_REVIEW_MODEL_BASE_URL` | `azure_openai`, `openai_compatible` | The endpoint's URL, as for Tier 1 | — |
 | `AI_REVIEW_MODEL_PROJECT` | `vertex` | The Google Cloud project id | — |
 | `AI_REVIEW_OIDC_ISSUER` | no | GitLab's external address, if the service reaches GitLab at a different one. CI jobs sign their ID tokens with the external address | `GITLAB_URL` |
-| `AI_REVIEW_OIDC_AUDIENCE` | no | The audience of the CI jobs' ID tokens. The component asks for `ai-review` | `ai-review` |
+| `AI_REVIEW_OIDC_AUDIENCE` | no | The audience of the CI jobs' ID tokens. The AI review jobs ask for `ai-review` | `ai-review` |
 | `AI_REVIEW_PROJECT_FILE` | no | The name of the project settings file | `ai-review-rules.yaml` |
 | `AI_REVIEW_DATA_DIR` | no | The folder of the persistent volume | `/data` |
 | `AI_REVIEW_WORK_DIR` | no | The scratch folder for the reviews' copies of repositories | `/work` |
@@ -410,7 +431,7 @@ The root filesystem is read-only; only these folders are writable.
 init` (see [Tier 2 settings: the settings file](#tier-2-settings-the-settings-file)):
 
 ```sh
-docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" registry.example.com/platform/ai-review:1.0.0 \
+docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
   ai-review config init --adapter openai --model <model id> --output /out/defaults.yaml
 ```
 
@@ -439,14 +460,14 @@ The chart is in `deploy/helm/ai-review` (Helm 3 or 4). It runs exactly one repli
 3. Write a values file. The required values:
 
    ```yaml
-   gitlabUrl: https://gitlab.example.com
-   admins: [alice, bob]                       # AI_REVIEW_ADMINS
+   gitlabUrl: <your GitLab address>              # for example https://gitlab.example.com
+   admins: [<GitLab username>, …]             # AI_REVIEW_ADMINS
    existingSecret: ai-review-env              # the Secret of step 2
    image:
-     repository: registry.example.com/platform/ai-review
+     repository: <reviewer image>
      digest: sha256:<digest of the scanned image>
    ingress:
-     host: ai-review.example.com
+     host: <the service's host name>          # for example ai-review.example.com
      tlsSecret: ai-review-tls                 # a TLS certificate for the host
    networkPolicy:
      egress:
@@ -481,12 +502,12 @@ The bundle is the folder `deploy/compose`. It suits one virtual machine, on your
       Never commit `service.env`.
    2. Write the settings file there as `defaults.yaml` (the `docker run … config init` command above).
 3. Start the service. `AI_REVIEW_IMAGE` is an environment variable of your shell that tells `compose.yaml` which
-   image to run: the image you published (see [step 3 of Tier 1](#3-publish-the-image)), pinned by its digest so
+   image to run: the reviewer image in your registry (see [step 3 of Tier 1](#3-put-the-reviewer-image-in-your-registry)), pinned by its digest so
    exactly the scanned image runs. After `docker push`, print the digest with
-   `docker inspect --format '{{index .RepoDigests 0}}' registry.example.com/platform/ai-review:1.0.0`.
+   `docker inspect --format '{{index .RepoDigests 0}}' <reviewer image>:<image tag>`.
 
    ```sh
-   export AI_REVIEW_IMAGE=registry.example.com/platform/ai-review@sha256:<digest>
+   export AI_REVIEW_IMAGE=<reviewer image>@sha256:<digest>
    docker compose up -d
    docker compose ps          # "healthy" after the first start
    ```
@@ -521,7 +542,7 @@ More detail: `deploy/aws/README.md`.
 ### Connect GitLab to the service
 
 1. **Point the CI jobs at the service.** Set the group CI/CD variable `AI_REVIEW_SERVICE_URL` to the service's
-   address, e.g. `https://ai-review.example.com`. If Tier 1 ran before, delete `GITLAB_API_TOKEN` and the model
+   address, `https://<the service's host name>`. If Tier 1 ran before, delete `GITLAB_API_TOKEN` and the model
    variables from the CI/CD variables: the CI jobs no longer need them.
 2. **Forward comments to the service.** The service learns about `/ai-review` comments through a webhook in
    each project (GitLab Free has no group webhooks for comments). An administrator creates the missing ones with
@@ -540,7 +561,7 @@ More detail: `deploy/aws/README.md`.
    Outbound requests → Allow requests to the local network from webhooks and integrations**.
 
 3. **Check the installation:**
-   - [ ] `curl -fsS https://ai-review.example.com/readyz` answers `{"status":"ready"}`.
+   - [ ] `curl -fsS https://<the service's host name>/readyz` answers `{"status":"ready"}`.
    - [ ] `ai-review secrets check`, run in the service's container, prints `ok` for every secret.
    - [ ] `ai-review admin configuration get` prints the settings file.
    - [ ] An MR in an enabled project gets the **AI review** comment from its pipeline.
@@ -561,7 +582,7 @@ The administrator's GitLab username must be in the service's `AI_REVIEW_ADMINS`.
 
 ```sh
 docker run --rm --env-file admin.env -v "$PWD:/w" -w /w --user "$(id -u):$(id -g)" \
-  registry.example.com/platform/ai-review:1.0.0 ai-review admin configuration get --output defaults.yaml
+  <reviewer image>:<image tag> ai-review admin configuration get --output defaults.yaml
 ```
 
 `admin.env` holds the variables above, one `NAME=value` per line; keep it private.
@@ -570,9 +591,9 @@ docker run --rm --env-file admin.env -v "$PWD:/w" -w /w --user "$(id -u):$(id -g
 
 | | Helm | Docker Compose | Tier 1 |
 |---|---|---|---|
-| Upgrade | `helm upgrade` with the new image digest. The old pod stops first; a running review finishes its current step and resumes after the start | Export the new `AI_REVIEW_IMAGE`, then `docker compose up -d` | A new `image` input and component tag in the projects |
+| Upgrade | `helm upgrade` with the new image digest. The old pod stops first; a running review finishes its current step and resumes after the start | Export the new `AI_REVIEW_IMAGE`, then `docker compose up -d` | A new image tag in `image: name:` of the AI review jobs in your projects |
 | Back up | Snapshots of the volume | Snapshots of the `ai-review-data` volume | Nothing to back up: each MR's state is in its summary note |
-| Uninstall | `helm uninstall ai-review -n ai-review`. The volume is kept; delete its PersistentVolumeClaim to delete the data | `docker compose down`; `docker compose down -v` also deletes the data | Remove the component from the projects |
+| Uninstall | `helm uninstall ai-review -n ai-review`. The volume is kept; delete its PersistentVolumeClaim to delete the data | `docker compose down`; `docker compose down -v` also deletes the data | Remove the AI review jobs from your projects |
 
 After uninstalling the service, delete the group variable `AI_REVIEW_SERVICE_URL` and the projects' webhooks to
 `/v1/gitlab-events`. The review state of every MR stays in GitLab, so a new service can carry on.
@@ -732,7 +753,7 @@ An example:
 ```yaml
 version: 1
 
-enabled: true                        # false: no AI review in this project
+enabled: true                        # false: this file's project is not reviewed
 external_processing: allowed         # forbidden: the code may not leave the company; never reviewed
 
 triggers:
@@ -791,7 +812,7 @@ instructions: |
 | `gate.mode` | `blocking`, `advisory` | `blocking` | `advisory`: findings are posted but never fail the pipeline |
 | `gate.fail_on` | `critical`, `high`, `medium` | `critical` | The lowest severity that blocks |
 | `components` | list | — | The parts of the repository and what depends on what. The reviewer then checks the parts an MR affects. Each item: `name` (one word, unique), `paths` (file patterns, at least one), `depends_on` (names of the parts it uses) |
-| `instructions` | text, at most 20000 characters | — | Your team's rules, in plain language, given to the reviewer |
+| `instructions` | text, at most 20000 characters | — | Your team's rules, in plain language. The review reports a breach of a rule as a finding, even when it is not a bug, and the double-check judges such a finding by the same rule. Give each rule a short id (for example `SEC-1`): the finding shows it instead of a category |
 | `ignore` | list of file patterns | `["**/*.lock", "**/generated/**"]` | Files never reviewed. The project's list replaces the installation's |
 
 File patterns use `*` for any characters within a folder name and `**` for any number of folders, for example
@@ -804,7 +825,7 @@ File patterns use `*` for any characters within a folder name and `**` for any n
 | Never fail the pipeline, only comment | `gate.mode: advisory` |
 | Block on `high` findings as well | `gate.fail_on: high` |
 | Review every push | `triggers.pipeline: every_push` (more tokens) |
-| Stop AI reviews of this project now | `enabled: false` |
+| Stop AI reviews of your project now | `enabled: false` |
 | The code must not leave the company | `external_processing: forbidden` |
 | Add a team rule | A line in `instructions` |
 | Skip one MR | The MR label `ai-review::skip` |
@@ -817,7 +838,7 @@ For operators:
 |---|---|---|
 | Use another model of the same provider | Change `AI_REVIEW_MODEL` | `model.model`, then `ai-review admin configuration set` |
 | Use another provider | Change `AI_REVIEW_MODEL_ADAPTER`, `AI_REVIEW_MODEL` and the provider's variables | Add the new key to the secrets and restart; then change `model` and `network.allowed_hosts` and `configuration set` |
-| Allow larger reviews | `AI_REVIEW_MAX_INPUT_TOKENS`; the component's `timeout` input | `budget.per_review` |
+| Allow larger reviews | `AI_REVIEW_MAX_INPUT_TOKENS`; `timeout` in the AI review jobs | `budget.per_review` |
 | Limit the spending per day | The provider's spend limit | `budget.daily` |
 | More reviews at the same time | The runner's `limit` | `concurrency.max_reviews`, with more memory for the container |
 | The provider limits your rate | Lower `AI_REVIEW_MAX_CONCURRENCY`, or the runner's `limit` | Lower `model.max_concurrency_per_review` or `concurrency.max_reviews` |
@@ -867,7 +888,7 @@ GitLab Ultimate's pipeline execution policies.
 
 ## When something goes wrong
 
-A problem of the reviewer itself never fails the pipeline: the job ends with exit code 2, which the component
+A problem of the reviewer itself never fails the pipeline: the job ends with exit code 2, which the AI review job
 allows, so the pipeline passes with a warning and the gate stays as it was. The next pipeline, or **Retry** on
 the job, asks again.
 
@@ -893,7 +914,7 @@ the job, asks again.
 | ⚠️ … the model's answer did not have the required format | The model kept answering in a wrong format, or refused | Retry. If it repeats, operators try another model |
 | ⚠️ AI review stopped …: its process crashed / exceeded its memory limit | Tier 2: that review stopped; other reviews go on | `/ai-review retry`. If it repeats, operators raise `review_process.max_memory_mb` and the container's memory |
 | ⚠️ … the repository is larger than its workspace limit | The repository does not fit the review's disk space | Operators raise `AI_REVIEW_MAX_WORKSPACE_MB` (Tier 1) or `review_process.max_workspace_mb` (Tier 2) |
-| ⚠️ AI review stopped 2 minutes before the CI job's time limit | Tier 1: the job stopped itself so a timeout cannot fail the pipeline | Rerun, or raise the component's `timeout` input |
+| ⚠️ AI review stopped 2 minutes before the CI job's time limit | Tier 1: the job stopped itself so a timeout cannot fail the pipeline | Rerun, or raise `timeout` in the AI review jobs |
 | AI review service is unreachable | Tier 2: the CI job could not reach the service | Retry when the service is back; operators check `/readyz` |
 | AI review is still running | Tier 2: the job's time ran out, the review goes on in the service | When the summary note shows the result, Retry the job to apply it |
 | This MR is a draft | Drafts are not reviewed | Mark it ready, rerun the pipeline |
@@ -915,8 +936,8 @@ error in the job log (Tier 1) or the service log (Tier 2).
 
 | Symptom | Cause and fix |
 |---|---|
-| `AI_REVIEW_MODEL_ADAPTER is not set` or `AI_REVIEW_MODEL is not set` in the job log | Tier 1 has no default model: set the [CI/CD variables](#6-set-the-cicd-variables). Check they are not **Protected** |
-| `AI_REVIEW_MODEL_… is not set (needed by the … adapter)` | The chosen adapter needs that variable (see the table in [step 6](#6-set-the-cicd-variables)) |
+| `AI_REVIEW_MODEL_ADAPTER is not set` or `AI_REVIEW_MODEL is not set` in the job log | Tier 1 has no default model: set the [CI/CD variables](#5-set-the-cicd-variables). Check they are not **Protected** |
+| `AI_REVIEW_MODEL_… is not set (needed by the … adapter)` | The chosen adapter needs that variable (see the table in [step 5](#5-set-the-cicd-variables)) |
 | `AI_REVIEW_MODEL_… does not apply to the … adapter` | Delete that variable, or set the adapter it belongs to |
 | `GITLAB_API_TOKEN is not set` | The variable is missing, or **Protected** while the MR's branch is not |
 | The job says the service is unreachable | Tier 2: `AI_REVIEW_SERVICE_URL` is wrong, or the runner cannot reach the service |
@@ -936,11 +957,12 @@ error in the job log (Tier 1) or the service log (Tier 2).
 ## Command reference
 
 The image contains the command `ai-review`. It has no entrypoint, so a command always starts with `ai-review`,
-for example `docker run --rm <image> ai-review --help`. `--help` after any command lists its options.
+for example `docker run --rm <reviewer image>:<image tag> ai-review --help`. `--help` after any command lists its options.
 
 | Command | What it does |
 |---|---|
-| `ai-review ci [--on-demand]` | What the CI component runs. Reviews in the job (Tier 1), or asks the service when `AI_REVIEW_SERVICE_URL` is set (Tier 2). `--on-demand`: a review that never blocks |
+| `ai-review ci-template [--image <reviewer image>:<image tag>]` | Prints the AI review jobs for your project's `.gitlab-ci.yml`, with the image filled in |
+| `ai-review ci [--on-demand]` | What the AI review jobs run. Reviews in the job (Tier 1), or asks the service when `AI_REVIEW_SERVICE_URL` is set (Tier 2). `--on-demand`: a review that never blocks |
 | `ai-review run` | Tier 1: reviews an MR. In a CI job every option has its default from GitLab's variables. Options: `--project <id or path>`, `--mr <number>`, `--sha <commit>`, `--on-demand`, `--dry-run` (print the review instead of posting it), `--job-timeout <seconds>`, `--pipeline <id>` (whose Secret Detection and other analyser reports to read) |
 | `ai-review submit` | Tier 2: asks the service for a review. Options: `--project`, `--mr`, `--sha`, `--on-demand`, `--full` (with `--on-demand`: the whole MR), `--wait`, `--job-timeout` |
 | `ai-review config validate <file> [--kind defaults\|project]` | Checks a settings file or a project settings file without contacting anything |
@@ -1048,38 +1070,67 @@ The reviewer calls only GitLab and the model provider. For a firewall or an egre
 A Tier 2 service with a secret store also calls the store: Vault's host, or
 `secretsmanager.<region>.amazonaws.com`.
 
-## Building from this repository
+## Building the reviewer image
 
-This section is for whoever builds the image and deploys the service from a checkout of this repository.
+This section is for whoever builds the reviewer image from its source code and deploys the service with the
+`make` targets of the source. Paths are relative to the root of the source code. People who install the
+reviewer from a delivered image do not need it.
 
 ### What is where
 
 | Path | What it is |
 |---|---|
-| `Dockerfile` | The image. Target `runtime` is the image to publish |
-| `templates/ai-review.yml` | The CI component |
+| `Dockerfile` | The reviewer image. Target `runtime` is the image to deliver |
+| `ai_review/ci_jobs.yml` | The AI review jobs that `ai-review ci-template` prints |
 | `deploy/helm/ai-review/` | The Helm chart; `values.yaml` describes every value |
 | `deploy/compose/` | The Docker Compose bundle: `compose.yaml`, `service.env.example`, `Caddyfile.example` |
 | `deploy/aws/README.md` | Notes for AWS |
-| `ai-review-rules.yaml` | This project's own project settings file |
+| `ai-review-rules.yaml` | The source's own project settings, used when its own merge requests are reviewed |
 | `openapi.json` | The service's API description |
 | `Makefile`, `.env.example` | Build and deploy commands and their parameters (below) |
-| `ci/image-ci.sh` | The image build and scan used by this repository's pipeline |
+| `ci/image-ci.sh` | The image build and scan of the source's own pipeline |
+
+### Build and push the image
+
+You need Docker (on Windows, Docker in a WSL distribution) and GNU `make`. In the root of the source code:
+
+1. Create the parameter file: `cp .env.example .env.local`.
+2. In `.env.local`, set `IMAGE_NAME` and `IMAGE_TAG` (the image tag of the reviewer image), `IMAGE_REGISTRY`
+   (where to push it), `TRIVY_IMAGE` (the scanner) and, on Windows, `WSL_DISTRO`. The table under
+   [make targets](#make-targets) describes each one.
+3. Log in to the registry: `docker login <your registry's host>`.
+4. Build, scan and push:
+
+   ```sh
+   make image image-scan image-push
+   ```
+
+   `make image` builds `IMAGE_NAME:IMAGE_TAG` from the `Dockerfile`, target `runtime`. `make image-scan` stops
+   with an error if the image has a HIGH or CRITICAL vulnerability that has a fix. `make image-push` pushes it as
+   `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`. At the end the output names both images, for example:
+
+   ```
+   built ai-review:1.0.0
+   pushed registry.example.com/platform/ai-review:1.0.0
+   ```
+
+That pushed name is the `<reviewer image>:<image tag>` the rest of this README uses. To build a different
+image tag once, give it on the command line: `make image image-scan image-push IMAGE_TAG=<image tag>`.
 
 ### make targets
 
-`make help` lists the targets. Each target takes its parameters from the file `.env.local` in the repository
-root. Create it from the template (`cp .env.example .env.local`) and fill in what the targets you use need. It
-is ignored by Git and holds no secrets: the targets read secrets from the files it names. A value on the command
-line wins over the file (`make image IMAGE_TAG=dev`), and the file wins over environment variables. A target
-stops and names any parameter it needs that is missing. On Windows, the Docker targets run in the WSL
+`make help` lists the targets. Each target takes its parameters from the file `.env.local` in the root of the
+source code. Create it from the template (`cp .env.example .env.local`) and fill in what the targets you use
+need. It is ignored by Git and holds no secrets: the targets read secrets from the files it names. A value on the
+command line wins over the file (`make image IMAGE_TAG=dev`), and the file wins over environment variables. A
+target stops and names any parameter it needs that is missing. On Windows, the Docker targets run in the WSL
 distribution `WSL_DISTRO`, and paths in `.env.local` are paths in that distribution.
 
 | Target | What it does |
 |---|---|
-| `image` | Builds the image `IMAGE_NAME:IMAGE_TAG` from a fresh base image |
+| `image` | Builds the reviewer image `IMAGE_NAME:IMAGE_TAG` from a fresh base image, then prints `built <name>:<image tag>` |
 | `image-scan` | Scans it with Trivy (`TRIVY_IMAGE`); fails on a HIGH or CRITICAL vulnerability that has a fix |
-| `image-push` | Tags it as `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG` and pushes it (run `docker login` first) |
+| `image-push` | Tags it as `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG` and pushes it (run `docker login` first), then prints `pushed <registry>/<name>:<image tag>` |
 | `image-ci` | For the pipeline: builds with BuildKit without a Docker daemon into `image.tar`, and scans it into `trivy-report.json` |
 | `defaults-file` | Tier 2: writes the settings file `DEFAULTS_FILE` with `ai-review config init`; never overwrites. Its folder must exist |
 | `config-validate` | Tier 2: checks the settings file `DEFAULTS_FILE` |
@@ -1098,11 +1149,11 @@ The parameters in `.env.local`:
 | Parameter | Used by | Value |
 |---|---|---|
 | `WSL_DISTRO` | Docker targets, on Windows | The WSL distribution with Docker, e.g. `Ubuntu-22.04` |
-| `IMAGE_NAME` | `image*`, deploying targets | The image's name, e.g. `ai-review` |
-| `IMAGE_TAG` | `image*`, deploying targets | The image's tag, e.g. `1.0.0` |
+| `IMAGE_NAME` | `image*`, deploying targets | The name of the reviewer image, e.g. `ai-review` |
+| `IMAGE_TAG` | `image*`, deploying targets | The image tag of the reviewer image, e.g. `1.0.0` |
 | `IMAGE_REGISTRY` | `image-push`, deploying targets | The registry path, e.g. `registry.example.com/platform`. Empty: the local image only |
 | `TRIVY_IMAGE` | `image-scan`, `image-ci` | Trivy's image, e.g. `aquasec/trivy:0.77.0` |
-| `DEPLOY_IMAGE` | deploying targets | The exact image to run, e.g. `registry.example.com/platform/ai-review@sha256:<digest>`. Empty: `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, or the local image without a registry |
+| `DEPLOY_IMAGE` | deploying targets | The exact reviewer image to run, e.g. `registry.example.com/platform/ai-review@sha256:<digest>`. Empty: `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, or the local image without a registry |
 | `DEFAULTS_FILE` | `defaults-file`, `config-validate` | The path of the Tier 2 settings file, e.g. `/opt/ai-review/defaults.yaml` |
 | `MODEL_ADAPTER`, `MODEL_NAME` | `defaults-file` | `config init`'s `--adapter` and `--model` |
 | `VERIFIER_MODEL`, `MODEL_REGION`, `MODEL_ENDPOINT_HOST`, `MODEL_CONTEXT_WINDOW` | `defaults-file` | `config init`'s `--verifier-model`, `--region`, `--endpoint-host`, `--context-window`; each only when set |
@@ -1116,34 +1167,32 @@ The parameters in `.env.local`:
 The deploying targets (`defaults-file`, `config-validate`, `compose*`, `helm-deploy`, `admin`) run
 `DEPLOY_IMAGE` if it is set, else `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, else the local `IMAGE_NAME:IMAGE_TAG`.
 
-### This repository's pipeline
+### The source's own pipeline
 
-The pipeline runs `make lint`, `make test-unit` and `make image-ci`. It has no `.env.local`; the parameters are
-CI/CD variables defined in `.gitlab-ci.yml`, and can be changed in the project's CI/CD settings:
+When the source code is a GitLab project, its pipeline runs `make lint`, `make test-unit` and `make image-ci`. It
+has no `.env.local`; the parameters are CI/CD variables defined in `.gitlab-ci.yml`, and can be changed in the
+project's CI/CD settings:
 
 | Variable | Value in `.gitlab-ci.yml` |
 |---|---|
 | `IMAGE_NAME` | `ai-review` |
 | `IMAGE_TAG` | `$CI_COMMIT_SHORT_SHA` |
 | `TRIVY_IMAGE` | `aquasec/trivy:0.77.0` |
+| `SELF_REVIEW_IMAGE` | Not set. See below |
 
-The `product-image` job needs a runner with the tag `image-build` that may run privileged containers (BuildKit
-needs it). Every other job runs on unprivileged runners.
+The `product-image` job needs a runner with the runner tag `image-build` that may run privileged containers
+(BuildKit needs it). Every other job runs on unprivileged runners.
 
-**This project can review its own merge requests.** Its `.gitlab-ci.yml` includes its own CI component, but
-only when the project's CI/CD variable `SELF_REVIEW_IMAGE` is set; it is not set anywhere by default, so
-nothing is reviewed until you set it. To switch it on, in this project's GitLab project:
+**The source's own merge requests can be reviewed.** Its `.gitlab-ci.yml` has the AI review jobs, with the image
+taken from the CI/CD variable `SELF_REVIEW_IMAGE`. That variable is not set anywhere by default, so there is no
+AI review job until you set it. To switch it on, in the source's GitLab project:
 
-1. Build and publish the image (`make image image-push`, or [step 3](#3-publish-the-image)), and create the tag
-   the include names, `1.0.0-rc.1` in this version. The include is pinned to that tag so the job definition
-   always matches the image; at each release, change the tag in `.gitlab-ci.yml` and `SELF_REVIEW_IMAGE`
-   together.
-2. In **Settings → CI/CD → Variables**, add `SELF_REVIEW_IMAGE` with the image of the same version, for example
-   `registry.example.com/platform/ai-review:1.0.0-rc.1`. It switches the review on and is passed to the
-   component as its `image` input.
-3. Add the Tier 1 CI/CD variables of [step 6](#6-set-the-cicd-variables) and register a runner tagged
-   `ai-review` ([step 5](#5-register-a-runner)), as for any project. `ai-review-rules.yaml` in the repository
-   root holds this project's own review settings.
+1. Put a reviewer image into your registry (`make image image-push`).
+2. In **Settings → CI/CD → Variables**, add `SELF_REVIEW_IMAGE`: that image with its image tag,
+   `<reviewer image>:<image tag>`.
+3. Add the Tier 1 CI/CD variables of [step 5](#5-set-the-cicd-variables) and register a runner with the runner
+   tag `ai-review` ([step 4](#4-register-a-runner)), as for any project. `ai-review-rules.yaml` in the root holds
+   the review settings of the source's own merge requests.
 
 To switch it off again, delete `SELF_REVIEW_IMAGE`.
 

@@ -98,8 +98,11 @@ test-live:
 openapi:
 	$(UV) run --locked python -m ai_review.http.app > openapi.json
 
+# image and image-push end with the image's full name (echo runs on the host: it is in cmd and sh); make stops
+# before it when a command fails
 image:
 	$(IN_LINUX) docker build --pull --no-cache --target runtime -t $(IMAGE) .
+	@echo built $(IMAGE)
 
 image-scan:
 	$(call require,TRIVY_IMAGE)$(IN_LINUX) docker run --rm -v /var/run/docker.sock:/var/run/docker.sock $(TRIVY_IMAGE) image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 $(IMAGE)
@@ -107,6 +110,7 @@ image-scan:
 image-push:
 	$(IN_LINUX) docker tag $(IMAGE) $(REGISTRY_IMAGE)
 	$(IN_LINUX) docker push $(REGISTRY_IMAGE)
+	@echo pushed $(REGISTRY_IMAGE)
 
 # In CI's BuildKit image (no Docker daemon): image.tar and trivy-report.json
 image-ci:

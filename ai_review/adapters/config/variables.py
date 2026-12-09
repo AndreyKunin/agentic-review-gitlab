@@ -13,7 +13,7 @@ Variables (all ``AI_REVIEW_``):
 - ``MAX_CONCURRENCY``, ``MAX_INPUT_TOKENS``, ``MAX_OUTPUT_TOKENS``, ``MAX_WORKSPACE_MB`` — optional limits.
 
 The model endpoint's host and the hosts a keyless sign-in calls go into ``network.allowed_hosts`` by
-themselves. Including the component is the project's choice to be reviewed: ``projects.enabled_by_default``
+themselves. Adding the AI review jobs is the project's choice to be reviewed: ``projects.enabled_by_default``
 is true, and a project may still switch itself off with ``enabled: false``.
 """
 

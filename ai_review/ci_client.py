@@ -100,7 +100,7 @@ async def submit_job(
     sha = args.sha or environ.get("CI_COMMIT_SHA")
     if not token:
         print(
-            "ai-review submit needs the job's ID token in AI_REVIEW_ID_TOKEN (the component's id_tokens)",
+            "ai-review submit needs the job's ID token in AI_REVIEW_ID_TOKEN (the AI review jobs' id_tokens)",
             file=err,
         )
         return EXIT_ERROR

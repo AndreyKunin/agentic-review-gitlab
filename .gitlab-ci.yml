@@ -16,14 +16,15 @@ variables:
   UV_CACHE_DIR: "$CI_PROJECT_DIR/.cache/uv"
   UV_PYTHON_DOWNLOADS: "never"   # use the image's Python 3.15
   UV_LINK_MODE: copy
-  # The make targets' parameters (README "Building and deploying with make"). CI has no .env.local: these are
+  AST_ENABLE_MR_PIPELINES: "true"   # Secret Detection runs in MR pipelines too: the AI review reads its report
+  # The make targets' parameters (README "Building from the reviewer's repository"). CI has no .env.local: these are
   # the values; override them in the project's CI/CD variables or when running a pipeline by hand.
   IMAGE_NAME:
     value: "ai-review"
-    description: "make image-ci: name of the built image (required)."
+    description: "make image-ci: name of the reviewer image (required)."
   IMAGE_TAG:
     value: "$CI_COMMIT_SHORT_SHA"
-    description: "make image-ci: tag of the built image (required)."
+    description: "make image-ci: image tag of the reviewer image (required)."
   TRIVY_IMAGE:
     value: "aquasec/trivy:0.77.0"
     description: "make image-ci: Trivy's image, pinned (required)."
@@ -33,20 +34,48 @@ stages: [test, image]
 # GitLab Secret Detection on every push: the second line after the secret scan in test-unit (test plan §7).
 include:
   - template: Jobs/Secret-Detection.gitlab-ci.yml
-  # AI review of this project's own merge requests, by this project's CI component at a release tag, pinned so the
-  # job definition always matches the image. SELF_REVIEW_IMAGE (a project CI/CD variable, not set by default):
-  # the image of the same version, e.g. registry.example.com/platform/ai-review:1.0.0-rc.1 — it switches the
-  # review on and is the component's image input. The tag must exist in this project; at each release, change
-  # the tag here and the variable together. The project also needs the Tier 1 CI/CD variables (README
-  # "Building from this repository"). Checked on GitLab 19.6.2: without the variable the pipeline is valid and
-  # has no AI review job.
-  - component: $CI_SERVER_FQDN/$CI_PROJECT_PATH/ai-review@1.0.0-rc.1
-    inputs:
-      image: $SELF_REVIEW_IMAGE
-    rules:
-      - if: $SELF_REVIEW_IMAGE
-    variables:
-      AST_ENABLE_MR_PIPELINES: "true"
+
+# AI review of this project's own merge requests: the jobs `ai-review ci-template` prints (ai_review/ci_jobs.yml),
+# with the image from SELF_REVIEW_IMAGE, a project CI/CD variable that is not set by default: the reviewer's
+# image with its image tag, e.g. registry.example.com/platform/ai-review:1.0.0-rc.1. Without it there is no AI
+# review job. With it, the project also needs the Tier 1 CI/CD variables (README "Building from the reviewer's
+# repository").
+.ai-review:
+  image:
+    name: $SELF_REVIEW_IMAGE
+    entrypoint: [""]
+  stage: test
+  timeout: 35m
+  tags: [ai-review]
+  resource_group: ai-review-$CI_MERGE_REQUEST_IID
+  rules:
+    - if: $SELF_REVIEW_IMAGE && $CI_PIPELINE_SOURCE == "merge_request_event"
+  needs:
+    - job: secret_detection
+      artifacts: false
+      optional: true
+  id_tokens:
+    AI_REVIEW_ID_TOKEN:
+      aud: ai-review
+  variables:
+    GIT_STRATEGY: none
+    GITLAB_URL: $CI_SERVER_URL
+
+ai-review:
+  extends: .ai-review
+  allow_failure:
+    exit_codes: [2]
+  script:
+    - ai-review ci
+
+"ai-review: review now":
+  extends: .ai-review
+  rules:
+    - if: $SELF_REVIEW_IMAGE && $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+  allow_failure: true
+  script:
+    - ai-review ci --on-demand
 
 lint:
   stage: test

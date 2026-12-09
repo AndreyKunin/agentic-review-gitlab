@@ -55,7 +55,6 @@ RUN apt-get update -qq \
 RUN uv sync --locked --no-install-project
 COPY tests tests
 COPY deploy deploy
-COPY templates templates
 COPY Makefile openapi.json .env.example ./
 RUN uv sync --locked
 ENV PATH=/app/.venv/bin:$PATH

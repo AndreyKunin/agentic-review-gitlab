@@ -214,7 +214,7 @@ async def verify(
             message += "\n\n".join(f"### {i.label}\n{i.text}" for i in earlier)
         try:
             result = await context.converse(
-                system=prompts.verify_group_system(),
+                system=prompts.verify_group_system(context.config.instructions),
                 message=message,
                 submission=submission,
                 limits=context.limits(max_turns=VERIFY_TURNS),

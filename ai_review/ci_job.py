@@ -8,8 +8,8 @@ pipeline the job passes at once, before it reads any setting (design §3.5: Tier
 would have no secrets there).
 
 The analyser reports are read from the pipeline's job artifacts in GitLab, as the Tier 2 service reads them
-(application/analyser_reports.py); the component's ``needs: secret_detection`` makes the job wait for that
-report.
+(application/analyser_reports.py); the jobs' ``needs: secret_detection`` (``ai_review/ci_jobs.yml``) makes
+the job wait for that report.
 
 The job's time limit is the review's: the review ends ``SELF_STOP_S + PUBLISH_MARGIN_S`` (3 min) before it and
 publishes what it has (partial); the job stops itself ``SELF_STOP_S`` (2 min) before it, so GitLab's own
@@ -67,7 +67,7 @@ def add_parser(commands: Any) -> None:
         help="Gate check (or on-demand review) of an MR, inside its CI job (Tier 1).",
         description="Review the MR in this CI job and gate the pipeline. Defaults come from GitLab's CI "
         "variables.",
-        epilog="Exit codes: 0 pass, 1 block, 2 system error (the CI component lets the job fail with 2: "
+        epilog="Exit codes: 0 pass, 1 block, 2 system error (the AI review job may fail with 2: "
         "the pipeline passes with a warning).",
     )
     run.add_argument("--project", help="Target project id or path; default: CI_MERGE_REQUEST_PROJECT_ID.")

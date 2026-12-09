@@ -134,7 +134,7 @@ def test_f_gate_13_a_system_error_keeps_the_gate(env: Harness) -> None:
 
 
 def test_f_proj_01_tier_1_reviews_a_project_without_a_file(env: Harness) -> None:
-    """Changed 2026-12-08: in Tier 1, including the component is the project's opt-in."""
+    """Changed 2026-12-08: in Tier 1, adding the AI review jobs is the project's opt-in."""
     env.scenario(SCENARIO)
     mr = env.mr()
     env.set_rules(mr, None)
@@ -145,7 +145,7 @@ def test_f_proj_01_tier_1_reviews_a_project_without_a_file(env: Harness) -> None
 def test_f_proj_03_a_project_may_switch_itself_off(env: Harness) -> None:
     mr = env.mr()
     env.set_rules(mr, "version: 1\nenabled: false\n")
-    job = env.run(mr)  # Tier 1 reviews every project that includes the component
+    job = env.run(mr)  # Tier 1 reviews every project that has the AI review jobs
     assert job.code == 0 and "not enabled" in job.out and env.llm_requests() == []
 
 
@@ -219,7 +219,7 @@ def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> Non
             ],
         }
     }})  # fmt: skip
-    # the job reads the report from its pipeline in GitLab, as the CI component runs it
+    # the job reads the report from its pipeline in GitLab, as the AI review job runs it
     job = env.run(mr, env={"CI_PROJECT_ID": str(mr.project_id), "CI_PIPELINE_ID": str(pipeline)})
     assert job.code == 1
     assert value not in json.dumps(env.llm_requests()) and "[REDACTED: AWS access token]" in json.dumps(

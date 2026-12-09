@@ -133,7 +133,18 @@ def investigate_message(summary: str, question: str, hint_paths: Sequence[str]) 
     return f"## What the merge request does\n{summary}\n\n## Question\n{question}{start}"
 
 
-def verify_group_system() -> str:
+def _rules_to_verify(instructions: str | None) -> str:
+    if not instructions:
+        return ""
+    return (
+        "\n\nThe team's rules. A finding with a Rule line is judged by that rule: a breach of a team rule is "
+        "a real finding even when it is not a bug, so confirm it when the code breaks the rule as written "
+        "and reject it when the rule does not apply to this code. The severity rules below still hold.\n"
+        f"{instructions.strip()}"
+    )
+
+
+def verify_group_system(instructions: str | None) -> str:
     return (
         "Review step: verify\n\n"
         "You check findings of a code review sceptically, all at once. For each new finding (C1, C2, ...) "
@@ -144,7 +155,8 @@ def verify_group_system() -> str:
         "reformatted; give its line at the head), fixed (the code was changed so the problem is gone), or "
         "obsolete (the code it was about was removed). The code around each finding is given; read more "
         "with the tools only when it does not settle it. Give a verdict for every new finding and a recheck "
-        f"for every earlier one.\n\n{SEVERITY_RUBRIC}\n\n{DATA_NOT_INSTRUCTIONS}\n\n"
+        f"for every earlier one.{_rules_to_verify(instructions)}\n\n{SEVERITY_RUBRIC}\n\n"
+        f"{DATA_NOT_INSTRUCTIONS}\n\n"
         "End by calling submit_verdicts."
     )
 

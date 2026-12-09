@@ -88,12 +88,15 @@ def test_prompts_name_their_step_and_default_focus() -> None:
         "triage": prompts.triage_system((), None),
         "review": prompts.review_system((), None, "scope"),
         "investigate": prompts.investigate_system(),
-        "verify": prompts.verify_group_system(),
+        "verify": prompts.verify_group_system(None),
     }
     for step, text in systems.items():
         assert text.startswith(f"Review step: {step}\n") and prompts.DATA_NOT_INSTRUCTIONS in text
     assert "Focus on: correctness and security." in systems["review"]
     assert "The team's rules" not in systems["review"]
     assert "Rule A" in prompts.review_system(("security",), "Rule A", "scope")
+    assert "The team's rules" not in systems["verify"]
+    with_rules = prompts.verify_group_system("Rule A")
+    assert "Rule A" in with_rules and "a breach of a team rule is a real finding" in with_rules
     assert prompts.SEVERITY_RUBRIC in systems["review"] and prompts.SEVERITY_RUBRIC in systems["verify"]
     assert all(prompts.NOT_FOR_LINTERS in systems[s] for s in ("triage", "review", "investigate"))

@@ -158,7 +158,7 @@ def test_i_fail_04_the_job_stops_before_its_time_limit_and_the_retry_gets_the_ou
 ) -> None:
     project = it.project(
         "tier2",
-        {"include": [it.component_include({"timeout": "3m"})],
+        {**it.review_jobs(timeout="3m"),
          "workflow": {"rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'}]}},
     )  # fmt: skip
     it.scenario(SCENARIO)

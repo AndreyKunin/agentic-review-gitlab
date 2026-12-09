@@ -20,7 +20,9 @@ from typing import Any
 from urllib.parse import quote
 
 import httpx
+import yaml
 
+from ai_review.cli import ci_template_text
 from tests.fixtures.samples import build_samples
 from tests.integration.provision import GitLab, Settings, _commit_files, _project, _push
 
@@ -142,9 +144,12 @@ class It:
 
     # ── projects of a scenario's own (as the ops user, a Maintainer) ─────────
 
-    def component_include(self, inputs: dict[str, Any] | None = None, ref: str = "1.0.0") -> dict[str, Any]:
-        component = f"$CI_SERVER_FQDN/{self.settings.group}/platform/ai-review/ai-review@{ref}"
-        return {"component": component, "inputs": {"image": self.settings.image, **(inputs or {})}}
+    def review_jobs(self, **changes: Any) -> dict[str, Any]:
+        """The AI review jobs as `ai-review ci-template` prints them, with the cluster's image. ``changes``
+        are what a project may change in its copy (stage, timeout, tags), or needs, on the shared job."""
+        jobs: dict[str, Any] = yaml.safe_load(ci_template_text(self.settings.image))
+        jobs[".ai-review"].update(changes)
+        return jobs
 
     def project(
         self,

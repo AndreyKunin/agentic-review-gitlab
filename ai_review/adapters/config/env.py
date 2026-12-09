@@ -152,7 +152,7 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar(
         "AI_REVIEW_SERVICE_URL",
-        "URL of the Review Service; setting it in CI variables switches the CI component to Tier 2.",
+        "URL of the Review Service; setting it in CI variables switches the AI review jobs to Tier 2.",
         Tier.TWO,
         Kind.URL,
         required_for=frozenset({Role.SUBMIT, Role.ADMIN}),

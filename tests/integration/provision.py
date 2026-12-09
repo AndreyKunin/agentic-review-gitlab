@@ -6,7 +6,7 @@
 - users ``review-it-bot`` (the reviewer's bot), ``review-it-dev`` (a Developer opening MRs) and
   ``review-it-ops`` (Maintainer, the AI review administrator), each with a fresh 7-day personal access token;
 - groups ``<group>``, ``<group>/tier1`` (CI-native: the job reviews by itself), ``<group>/tier2`` (the jobs
-  call the service), ``<group>/platform`` (the CI component, tagged ``1.0.0``, and the projects' pipeline);
+  call the service), ``<group>/platform`` (the projects' pipeline: the AI review jobs);
 - the sample repositories (test plan §2.4) pushed into both tier groups, their pipeline read from the
   platform project (``ci_config_path``), so the samples keep their commit SHAs;
 - a group runner (tag ``ai-review``) for the cluster's runner chart;
@@ -36,6 +36,7 @@ from urllib.parse import quote
 import httpx
 import yaml
 
+from ai_review.cli import ci_template_text
 from tests.fixtures.samples import build_samples
 from tests.unit.config.helpers import defaults_data
 
@@ -198,21 +199,10 @@ def _commit_files(gl: GitLab, project_id: int, files: dict[str, str], message: s
     gl.call("POST", f"/projects/{project_id}/repository/commits", json=body)
 
 
-def _component_files(repo: Path) -> dict[str, str]:
-    return {
-        "templates/ai-review.yml": (repo / "templates" / "ai-review.yml").read_bytes().decode(),
-        "README.md": "# ai-review\n\nThe CI/CD component under test (integration suite).\n",
-    }
-
-
 def pipeline_file(settings: Settings) -> str:
-    """The sample projects' pipeline: the component, from the platform project, with the cluster's image."""
-    return (
-        "include:\n"
-        f"  - component: $CI_SERVER_FQDN/{settings.group}/platform/ai-review/ai-review@1.0.0\n"
-        "    inputs:\n"
-        f"      image: {settings.image}\n"
-    )
+    """The sample projects' pipeline: the AI review jobs as `ai-review ci-template` prints them, with the
+    cluster's image."""
+    return ci_template_text(settings.image)
 
 
 def defaults_file(max_reviews: int = 2) -> str:
@@ -282,29 +272,6 @@ def _runner(gl: GitLab, group_id: int, state: dict[str, Any]) -> str:
     return str(created["token"])
 
 
-def _publish(gl: GitLab, project_id: int, full_path: str) -> None:
-    """The component in the CI/CD Catalog, released as 1.0.0, so that ``@1.0.0`` and ``@~latest`` resolve
-    (I-CMP-02). Seen on GitLab 19.6.2: making a catalog resource needs the Owner role (the admin here); a
-    release made through the Releases API after that is published as a catalog version."""
-    gl.call("PUT", f"/projects/{project_id}", json={"description": "AI review of merge requests"})
-    graphql = str(gl.http.base_url).removesuffix("/api/v4/") + "/api/graphql"
-    query = "query($p: ID!) { ciCatalogResource(fullPath: $p) { id } }"
-    found = gl.call("POST", graphql, json={"query": query, "variables": {"p": full_path}})
-    if not (found.get("data") or {}).get("ciCatalogResource"):
-        # asked only once: for a project that is a catalog resource already, GitLab 19.6.2 answers 500
-        mutation = "mutation($p: ID!) { catalogResourcesCreate(input: {projectPath: $p}) { errors } }"
-        created = gl.call("POST", graphql, json={"query": mutation, "variables": {"p": full_path}})
-        result = (created.get("data") or {}).get("catalogResourcesCreate") or {}
-        if created.get("errors") or result.get("errors"):
-            raise SystemExit(f"GitLab: the component is no catalog resource: {json.dumps(created)[:300]}")
-    if gl.http.get(f"/projects/{project_id}/releases/1.0.0").status_code == 200:
-        # only when it is there: for a missing release of a new catalog project GitLab 19.6.2 answers 403
-        gl.call("DELETE", f"/projects/{project_id}/releases/1.0.0")
-    gl.call("DELETE", f"/projects/{project_id}/repository/tags/1.0.0", ok=(204, 404))
-    gl.call("POST", f"/projects/{project_id}/repository/tags", json={"tag_name": "1.0.0", "ref": "main"})
-    gl.call("POST", f"/projects/{project_id}/releases", json={"tag_name": "1.0.0", "description": "1.0.0"})
-
-
 def create(settings: Settings, repo: Path) -> None:
     gl = GitLab(settings.gitlab, ROOT_TOKEN_FILE.read_bytes().decode().strip())
     state = settings.load()
@@ -335,9 +302,6 @@ def create(settings: Settings, repo: Path) -> None:
     groups["forks"] = _group(gl, f"{settings.group}/tier2/forks", groups["tier2"])["id"]
     _member(gl, groups["forks"], users["dev"]["id"], MAINTAINER)
 
-    component = _project(gl, groups["platform"], f"{settings.group}/platform/ai-review")
-    _commit_files(gl, component["id"], _component_files(repo), "the ai-review component")
-    _publish(gl, component["id"], f"{settings.group}/platform/ai-review")
     pipelines = _project(gl, groups["platform"], f"{settings.group}/platform/pipelines")
     _commit_files(gl, pipelines["id"], {"ai-review.yml": pipeline_file(settings)}, "the samples' pipeline")
     ci_config = f"ai-review.yml@{settings.group}/platform/pipelines"

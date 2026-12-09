@@ -1,0 +1,39 @@
+# The AI review jobs for your project's .gitlab-ci.yml. Print them with the image filled in:
+#   docker run --rm <reviewer image>:<image tag> ai-review ci-template --image <reviewer image>:<image tag>
+# Values you may change: image, stage, timeout, tags (the runner tags). Everything else stays as it is.
+.ai-review:
+  image:
+    name: <reviewer image>:<image tag>
+    entrypoint: [""]
+  stage: test
+  timeout: 35m # the review stops 3 minutes earlier and posts what it has
+  tags: [ai-review]
+  resource_group: ai-review-$CI_MERGE_REQUEST_IID
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  needs:
+    - job: secret_detection
+      artifacts: false
+      optional: true
+  id_tokens:
+    AI_REVIEW_ID_TOKEN:
+      aud: ai-review
+  variables:
+    GIT_STRATEGY: none
+    GITLAB_URL: $CI_SERVER_URL
+
+ai-review:
+  extends: .ai-review
+  allow_failure:
+    exit_codes: [2] # a problem of the reviewer itself never fails the pipeline
+  script:
+    - ai-review ci
+
+"ai-review: review now":
+  extends: .ai-review
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+  allow_failure: true # never blocks
+  script:
+    - ai-review ci --on-demand

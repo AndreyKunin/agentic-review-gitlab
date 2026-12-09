@@ -1,6 +1,6 @@
-"""The CI/CD component on real GitLab (test plan §5.4, I-CMP): GitLab accepts, includes and expands
-``templates/ai-review.yml`` as design §5.5 says. The component is published by setup.sh in
-``<group>/platform/ai-review`` and tagged ``1.0.0``."""
+"""The AI review jobs on real GitLab (test plan §5.4, I-CMP): GitLab accepts and runs the jobs that
+``ai-review ci-template`` prints (``ai_review/ci_jobs.yml``), pasted into a project's pipeline, as design §5.5
+says. No component, no release tag (changed 2026-12-09)."""
 
 import json
 import secrets
@@ -15,39 +15,30 @@ import yaml
 from tests.integration.harness import FINISHED, It
 from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO
 
-EVERY_INPUT = {
-    "stage": "review",
-    "image": "ai-review:it",
-    "timeout": "20m",
-    "runner_tags": ["ai-review", "large"],
-}
+CHANGED = {"stage": "review", "timeout": "20m", "tags": ["ai-review", "large"]}  # what a project may change
 
 
-def _lint(it: It, inputs: dict[str, Any] | None) -> dict[str, Any]:
-    component = f"$CI_SERVER_FQDN/{it.settings.group}/platform/ai-review/ai-review@1.0.0"
-    include: dict[str, Any] = {"component": component}
-    if inputs:
-        include["inputs"] = inputs
-    content = yaml.safe_dump({"stages": ["test", "review"], "include": [include]}, sort_keys=False)
+def _lint(it: It, changes: dict[str, Any]) -> dict[str, Any]:
+    content = yaml.safe_dump({"stages": ["test", "review"], **it.review_jobs(**changes)}, sort_keys=False)
     project = it.projects["tier1"]["sample-small"]
     response = it.ops.post(f"/projects/{project}/ci/lint", json={"content": content})
     result: dict[str, Any] = it._ok(response)
     return result
 
 
-@pytest.mark.parametrize("inputs", [None, EVERY_INPUT], ids=["defaults", "every-input"])
-def test_i_cmp_01_gitlab_accepts_and_expands_the_component(it: It, inputs: dict[str, Any] | None) -> None:
-    result = _lint(it, inputs)
+@pytest.mark.parametrize("changes", [{}, CHANGED], ids=["as-printed", "changed"])
+def test_i_cmp_01_gitlab_accepts_and_expands_the_jobs(it: It, changes: dict[str, Any]) -> None:
+    result = _lint(it, changes)
     assert result["valid"] is True, result["errors"]
     merged = yaml.safe_load(result["merged_yaml"])
-    given = {**{"stage": "test", "timeout": "35m", "runner_tags": ["ai-review"]}, **(inputs or {})}
+    given = {"stage": "test", "timeout": "35m", "tags": ["ai-review"], **changes}
     for name in ("ai-review", "ai-review: review now"):
         job = {**merged[".ai-review"], **merged[name]} if ".ai-review" in merged else merged[name]
         assert job["stage"] == given["stage"] and job["timeout"] == given["timeout"]
-        assert job["tags"] == given["runner_tags"]
+        assert job["tags"] == given["tags"]
+        assert job["image"] == {"name": it.settings.image, "entrypoint": [""]}
         assert job["resource_group"] == "ai-review-$CI_MERGE_REQUEST_IID"
         assert job["id_tokens"]["AI_REVIEW_ID_TOKEN"]["aud"] == "ai-review"
-        assert job["image"]["entrypoint"] == [""]
         assert job["needs"] == [{"job": "secret_detection", "artifacts": False, "optional": True}]
         assert job["variables"] == {"GIT_STRATEGY": "none", "GITLAB_URL": "$CI_SERVER_URL"}
     assert merged["ai-review"]["allow_failure"] == {"exit_codes": [2]}
@@ -55,7 +46,7 @@ def test_i_cmp_01_gitlab_accepts_and_expands_the_component(it: It, inputs: dict[
     assert merged["ai-review: review now"]["rules"][0]["when"] == "manual"
 
 
-# ── I-CMP-02…13: the component in real pipelines ─────────────────────────────
+# ── I-CMP-03…13: the jobs in real pipelines ─────────────────────────────
 
 MR_ONLY = {"rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'}]}
 SECRET_DETECTION = {"template": "Jobs/Secret-Detection.gitlab-ci.yml"}
@@ -84,16 +75,6 @@ def _lint_content(it: It, content: dict[str, Any]) -> dict[str, Any]:
     return found
 
 
-def test_i_cmp_02_the_released_component_resolves_by_version_and_latest(it: It) -> None:
-    for ref in ("1.0.0", "~latest"):
-        result = _lint_content(it, {"include": [it.component_include(ref=ref)]})
-        assert result["valid"] is True, (ref, result["errors"])
-    unknown = _lint_content(it, {"include": [it.component_include(ref="9.9.9")]})
-    assert unknown["valid"] is False and "content not found" in " ".join(unknown["errors"])
-    wrong = _lint_content(it, {"include": [it.component_include({"nonsense": "1"})]})
-    assert wrong["valid"] is False and "unknown input arguments: nonsense" in " ".join(wrong["errors"])
-
-
 def _finished(it: It, pipeline: dict[str, Any]) -> dict[str, Any]:
     path = f"/projects/{pipeline['project_id']}/pipelines/{pipeline['id']}"
 
@@ -120,7 +101,7 @@ def test_i_cmp_03_04_the_job_on_kubernetes_and_its_exit_codes(it: It, llm: It) -
         log = it.job_log(mr, job)
         assert (job["status"], pipeline["status"]) == ("failed", "failed"), log[-3000:]
         assert "Skipping Git checkout" in log  # GIT_STRATEGY: none
-        assert '$ if [ -n "$AI_REVIEW_SERVICE_URL" ]' in log  # the script ran: no entrypoint in the way
+        assert "$ ai-review ci" in log  # the script ran: no entrypoint in the way
         said = [line for line in log.splitlines() if " ai-review: " in line or line.startswith("ai-review: ")]
         assert said, log[-3000:]
         said_by_job.append(said[-1])
@@ -148,7 +129,8 @@ def test_i_cmp_03_04_the_job_on_kubernetes_and_its_exit_codes(it: It, llm: It) -
 def test_i_cmp_06_12_the_secret_detection_report_reaches_the_review(it: It, llm: It, tier: str) -> None:
     key = _plain_key()
     pipeline_file = {
-        "include": [SECRET_DETECTION, it.component_include()],
+        "include": [SECRET_DETECTION],
+        **it.review_jobs(),
         "workflow": MR_ONLY,
         "variables": {"AST_ENABLE_MR_PIPELINES": "true"},  # the template's job in MR pipelines
     }
@@ -159,7 +141,11 @@ def test_i_cmp_06_12_the_secret_detection_report_reaches_the_review(it: It, llm:
     jobs = it.jobs(mr, pipeline)
     assert jobs["secret_detection"]["status"] == "success", it.job_log(mr, jobs["secret_detection"])[-3000:]
     log = it.job_log(mr, jobs["ai-review"])
-    assert jobs["ai-review"]["status"] == "failed" and key not in log, log[-3000:]
+    shas = {
+        "mr": it._ok(it.dev.get(f"/projects/{mr.project_id}/merge_requests/{mr.iid}"))["sha"],
+        "pipelines": [(p["id"], p["sha"], p["status"]) for p in it.pipelines(mr)],
+    }
+    assert jobs["ai-review"]["status"] == "failed" and key not in log, (shas, log[-3000:])
     sent = json.dumps(it.llm_requests())
     assert key not in sent and "[REDACTED: " in sent  # the value never reaches the model
     assert any("Secret in the code" in t["notes"][0]["body"] for t in it.threads(mr))
@@ -186,7 +172,12 @@ SAST = {
 def test_i_cmp_07_an_analyser_report_of_an_earlier_job_reaches_the_review(it: It, llm: It) -> None:
     pipeline_file = {
         "stages": ["build", "test"],
-        "include": [it.component_include()],
+        **it.review_jobs(
+            needs=[
+                {"job": "secret_detection", "artifacts": False, "optional": True},
+                {"job": "sast", "artifacts": False},
+            ]
+        ),
         "workflow": MR_ONLY,
         "sast": {
             "stage": "build",
@@ -194,14 +185,6 @@ def test_i_cmp_07_an_analyser_report_of_an_earlier_job_reaches_the_review(it: It
             "variables": {"GIT_STRATEGY": "none"},
             "script": [f"printf '%s' '{json.dumps(SAST)}' > gl-sast-report.json"],
             "artifacts": {"reports": {"sast": "gl-sast-report.json"}},
-        },
-        # the review reads the pipeline's report artifacts from GitLab; to wait for the SAST job, the project
-        # adds it to the job's needs (README, step 7)
-        "ai-review": {
-            "needs": [
-                {"job": "secret_detection", "artifacts": False, "optional": True},
-                {"job": "sast", "artifacts": False},
-            ]
         },
     }
     project = it.project("tier1", pipeline_file)
@@ -219,7 +202,7 @@ def test_i_cmp_07_an_analyser_report_of_an_earlier_job_reaches_the_review(it: It
 def test_i_cmp_08_stage_tags_and_timeout(it: It, llm: It) -> None:
     pipeline_file = {
         "stages": ["test", "review"],
-        "include": [it.component_include({"stage": "review", "timeout": "3m"})],
+        **it.review_jobs(stage="review", timeout="3m"),
         "workflow": MR_ONLY,
     }
     project = it.project("tier1", pipeline_file)
@@ -234,9 +217,7 @@ def test_i_cmp_08_stage_tags_and_timeout(it: It, llm: It) -> None:
     assert "stopped 2 minutes before the CI job's time limit" in log, log[-3000:]
     assert job["allow_failure"] is True and job["duration"] < 150, job["duration"]
 
-    untagged = it.project(
-        "tier1", {"include": [it.component_include({"runner_tags": ["no-such-runner"]})], "workflow": MR_ONLY}
-    )
+    untagged = it.project("tier1", {**it.review_jobs(tags=["no-such-runner"]), "workflow": MR_ONLY})
     waiting = it.mr("tier1", project=untagged)
     time.sleep(60)  # the cluster's runner (tag ai-review) never picks the job up
     pipelines = it.pipelines(waiting)
@@ -254,7 +235,7 @@ def test_i_cmp_09_no_job_outside_merge_request_pipelines(it: It) -> None:
         "variables": {"GIT_STRATEGY": "none"},
         "script": ["echo built"],
     }
-    project = it.project("tier1", {"include": [it.component_include()], "build": build})
+    project = it.project("tier1", {**it.review_jobs(), "build": build})
     branch = it._ok(
         it.ops.post(
             f"/projects/{project}/repository/branches", params={"branch": "feature", "ref": "planted"}
@@ -284,7 +265,7 @@ def test_i_cmp_09_no_job_outside_merge_request_pipelines(it: It) -> None:
 
 @pytest.mark.parametrize("missing", ["GITLAB_API_TOKEN", "AI_REVIEW_MODEL_BASE_URL"])
 def test_i_cmp_10_a_missing_variable_is_named_and_no_secret_is_shown(it: It, missing: str) -> None:
-    project = it.project("tier1", {"include": [it.component_include()], "workflow": MR_ONLY},
+    project = it.project("tier1", {**it.review_jobs(), "workflow": MR_ONLY},
                          sample="sample-small", variables={missing: ""})  # fmt: skip
     mr = it.mr("tier1", project=project, branch="change")
     pipeline = it.wait_pipeline(mr)
@@ -299,7 +280,7 @@ def test_i_cmp_10_a_missing_variable_is_named_and_no_secret_is_shown(it: It, mis
 def test_i_cmp_11_the_same_project_switched_to_the_service(it: It, llm: It) -> None:
     project = it.project(
         "tier1",
-        {"include": [it.component_include()], "workflow": MR_ONLY},
+        {**it.review_jobs(), "workflow": MR_ONLY},
         variables={"AI_REVIEW_SERVICE_URL": it.settings.service},
     )
     it.scenario(SCENARIO)

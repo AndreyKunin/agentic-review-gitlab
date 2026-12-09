@@ -1,7 +1,7 @@
 # Changelog
 
-Versions follow [semantic versioning](https://semver.org/). The image and the CI component use the semantic
-version (`1.0.0-rc.1`); the Python package writes the same version as Python does (`1.0.0rc1`), and
+Versions follow [semantic versioning](https://semver.org/). The reviewer image uses the semantic version as
+its image tag (`1.0.0-rc.1`); the Python package writes the same version as Python does (`1.0.0rc1`), and
 `ai-review --version` prints it that way.
 
 ## Unreleased
@@ -14,22 +14,27 @@ version (`1.0.0-rc.1`); the Python package writes the same version as Python doe
   `AI_REVIEW_MODEL_PROJECT`, `AI_REVIEW_MODEL_CONTEXT_WINDOW`) depends on the adapter, and
   `AI_REVIEW_MAX_INPUT_TOKENS`, `AI_REVIEW_MAX_OUTPUT_TOKENS`, `AI_REVIEW_MAX_CONCURRENCY` and
   `AI_REVIEW_MAX_WORKSPACE_MB` change the limits. A Tier 1 job no longer reads a settings file. Every project
-  that includes the component is reviewed unless it sets `enabled: false`. The review's time limit is the job's.
-- **The CI component has no script and fewer inputs.** Its jobs run `ai-review ci` (Tier 1 or Tier 2, by
-  `AI_REVIEW_SERVICE_URL`). The inputs `secret_detection_report` and `analyser_artifacts` are gone: the review
-  reads the pipeline's Secret Detection, SAST, dependency scanning and Code Quality reports from GitLab in both
-  tiers. `ai-review run` lost `--secret-report`, `--report` and `--reports-json`, and gained `--pipeline`.
+  that has the AI review jobs is reviewed unless it sets `enabled: false`. The review's time limit is the job's.
+- **No CI component and no Git tag.** The reviewer is delivered as a Docker image only. Projects paste the two
+  AI review jobs into their `.gitlab-ci.yml`; `ai-review ci-template --image <image>:<tag>` prints them. Each job
+  runs one command, `ai-review ci` (Tier 1 or Tier 2, by `AI_REVIEW_SERVICE_URL`). The review reads the
+  pipeline's Secret Detection, SAST, dependency scanning and Code Quality reports from GitLab in both tiers.
+  `ai-review run` lost `--secret-report`, `--report` and `--reports-json`, and gained `--pipeline`.
 - **Tier 2's settings file** (`defaults.yaml`) is required; the Helm chart requires `seedDefaults`.
   `ai-review config init` writes it for a chosen adapter, naming the same variables as Tier 1, and
   `make defaults-file` runs it. Its `--location` option is now `--region`.
 - The Compose bundle's secrets file is `service.env` (template `service.env.example`), and its host port can be
   changed with `AI_REVIEW_HOST_PORT` (default 8080).
 - Build and deploy through `make` targets, with parameters in `.env.local` (template `.env.example`).
+  `make image` ends with `built <name>:<image tag>`, `make image-push` with `pushed <registry>/<name>:<image tag>`.
 - The README is rewritten as a hand-written user guide. `ai-review docs readme` is removed; `make openapi` writes
   `openapi.json`.
 
 ### Fixed
 
+- The double-check of findings did not know the project's `instructions`, so it could reject a finding
+  that breaks a team rule but is not a bug (a missing test, for example) as a matter of taste. It now judges
+  such findings by the rule they name.
 - Tier 2: a model provider changed through the configuration API was not used by the review processes, which
   kept connecting with the provider of the settings file the service started from.
 

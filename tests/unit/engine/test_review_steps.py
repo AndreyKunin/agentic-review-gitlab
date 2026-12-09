@@ -56,7 +56,7 @@ def data(**changes: Any) -> FindingData:
         explanation_md=values["explanation_md"],
         evidence=values["evidence"],
         suggestion=None,
-        rule_id=None,
+        rule_id=values.get("rule_id"),
     )
     return FindingData.of(finding, values.get("source", "review"))
 
@@ -157,6 +157,31 @@ async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
     assert "## New findings to check\n### C1\n" in text and "### C5\n" in text and "Readme" not in text
     assert "Code (head):\n    1 def find_user(conn, user_id):" in text  # the code around it is given
     assert "Code (base):" in text  # the old side's code is from the start of the range
+
+
+async def test_the_verifier_judges_rule_findings_by_the_team_s_rules(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """A finding under a team rule (rule_id) is checked against that rule: without the rules the verifier
+    rejects a rule breach that is not a bug, such as a missing test, as a matter of taste."""
+    prepared = await _prepared(repo)
+    finding = data(rule_id="TEST-1", severity="medium", title="Fix without a regression test")
+    rules = "TEST-1 A bug fix without a test that fails without the fix."
+    adapter = ScriptedAdapter(verdicts(("C1", "confirmed", "medium", "Breaks TEST-1.")))
+    context = make_context(adapter, config=sample_config(instructions=rules))
+    await _verify(_with_scope(context, prepared), prepared, [finding])
+    (request,) = adapter.requests
+    assert rules in request.system
+    assert "Rule: TEST-1" in request.messages[0].text
+
+
+async def test_without_team_rules_the_verifier_gets_none(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    adapter = ScriptedAdapter(verdicts(("C1", "confirmed", "critical", "Real.")))
+    context = make_context(adapter, config=sample_config(instructions=None))
+    await _verify(_with_scope(context, prepared), prepared, [data()])
+    (request,) = adapter.requests
+    assert "The team's rules" not in request.system
 
 
 async def test_many_findings_are_checked_in_groups(make_context: MakeContext, repo: Path) -> None:

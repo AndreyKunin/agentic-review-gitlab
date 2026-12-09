@@ -1,10 +1,8 @@
-"""This project reviews its own merge requests (test plan §6): .gitlab-ci.yml includes the project's own CI
-component at this version, only while SELF_REVIEW_IMAGE is set, and ai-review-rules.yaml is a valid project
-file whose component map fits the repository."""
+"""This project reviews its own merge requests (test plan §6): .gitlab-ci.yml has the shipped AI review jobs,
+switched on by SELF_REVIEW_IMAGE, and ai-review-rules.yaml is a valid project file whose component map fits
+the repository."""
 
-import re
 import subprocess
-import tomllib
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
@@ -12,37 +10,43 @@ import yaml
 
 from ai_review.adapters.config.loader import read_yaml_file
 from ai_review.adapters.config.schema import validate_project
+from ai_review.cli import ci_template_text
 
 REPO = Path(__file__).resolve().parents[2]
 
 
-def _semver() -> str:
-    """This version as the image and the tag write it: 1.0.0rc1 → 1.0.0-rc.1."""
-    version = tomllib.loads((REPO / "pyproject.toml").read_bytes().decode())["project"]["version"]
-    return re.sub(r"(\d)(a|b|rc)(\d+)$", lambda m: f"{m[1]}-{m[2]}.{m[3]}", str(version))
+def _ci() -> dict[str, Any]:
+    return cast(dict[str, Any], yaml.safe_load((REPO / ".gitlab-ci.yml").read_bytes()))
 
 
-def _self_include() -> dict[str, Any]:
-    ci = cast(dict[str, Any], yaml.safe_load((REPO / ".gitlab-ci.yml").read_bytes()))
-    (found,) = [i for i in ci["include"] if isinstance(i, dict) and "component" in i]
-    return cast(dict[str, Any], found)
+def _shipped() -> dict[str, Any]:
+    return cast(dict[str, Any], yaml.safe_load(ci_template_text()))
 
 
-def test_the_pipeline_includes_this_project_s_own_component_at_this_version() -> None:
-    """Pinned to the release tag, so the job definition matches the image of the same version (the user's
-    decision, 2026-12-09, over @$CI_COMMIT_SHA, which would follow every commit while the image stays put)."""
-    assert _self_include()["component"] == f"$CI_SERVER_FQDN/$CI_PROJECT_PATH/ai-review@{_semver()}"
+def test_the_pipeline_has_the_shipped_jobs_with_the_image_from_the_variable() -> None:
+    """The jobs `ai-review ci-template` prints; only the image and the switch differ. No component, no
+    release tag (the user's decision, 2026-12-09: the reviewer reaches projects as an image only)."""
+    ci, shipped = _ci(), _shipped()
+    for name in (".ai-review", "ai-review", "ai-review: review now"):
+        own, theirs = dict(ci[name]), dict(shipped[name])
+        own.pop("rules", None), theirs.pop("rules", None)
+        if name == ".ai-review":
+            assert own.pop("image") == {"name": "$SELF_REVIEW_IMAGE", "entrypoint": [""]}
+            theirs.pop("image")
+        assert own == theirs, name
+    assert not any(isinstance(i, dict) and "component" in i for i in ci["include"])
 
 
 def test_the_review_is_off_unless_the_image_variable_is_set() -> None:
-    include = _self_include()
-    assert include["rules"] == [{"if": "$SELF_REVIEW_IMAGE"}]
-    assert include["inputs"] == {"image": "$SELF_REVIEW_IMAGE"}
+    ci, shipped = _ci(), _shipped()
+    for name in (".ai-review", "ai-review: review now"):
+        (own,), (theirs,) = ci[name]["rules"], shipped[name]["rules"]
+        assert own["if"] == "$SELF_REVIEW_IMAGE && " + theirs["if"]
+        assert {k: v for k, v in own.items() if k != "if"} == {k: v for k, v in theirs.items() if k != "if"}
 
 
-def test_the_component_s_name_is_a_template_of_this_repository() -> None:
-    name = _self_include()["component"].rsplit("/", 1)[1].split("@")[0]
-    assert (REPO / "templates" / f"{name}.yml").is_file()
+def test_secret_detection_runs_in_merge_request_pipelines() -> None:
+    assert _ci()["variables"]["AST_ENABLE_MR_PIPELINES"] == "true"
 
 
 def _project_file() -> Any:

@@ -3,7 +3,10 @@
 The AI review service (Tier 2) on one machine, without Kubernetes. The full guide is the repository's
 [README, *On one machine with Docker Compose*](../../README.md#on-one-machine-with-docker-compose).
 
-The files of this folder:
+A word in angle brackets is a value you replace: `<reviewer image>:<image tag>` is the reviewer image (the AI
+review service) as you pushed it to your registry, for example `registry.example.com/platform/ai-review:1.0.0`.
+
+The files of this folder, `deploy/compose` of the reviewer's repository:
 
 | File | What it is |
 |---|---|
@@ -18,14 +21,14 @@ Before the first start, add two files to your copy of this folder:
 2. `defaults.yaml`: the service's settings, which choose the model. Write it with the image:
 
    ```sh
-   docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" registry.example.com/platform/ai-review:1.0.0 \
+   docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
      ai-review config init --adapter <adapter> --model <model id> --output /out/defaults.yaml
    ```
 
 Then start it with the scanned image, pinned by digest:
 
 ```sh
-export AI_REVIEW_IMAGE=registry.example.com/platform/ai-review@sha256:<digest>
+export AI_REVIEW_IMAGE=<reviewer image>@sha256:<digest>
 docker compose up -d
 docker compose ps          # "healthy" after the first start
 ```

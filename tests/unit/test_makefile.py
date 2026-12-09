@@ -45,7 +45,10 @@ FULL = {
 }
 
 EXPECTED = {
-    "image": ["docker build --pull --no-cache --target runtime -t ai-review:9.9.9 ."],
+    "image": [
+        "docker build --pull --no-cache --target runtime -t ai-review:9.9.9 .",
+        "echo built ai-review:9.9.9",
+    ],
     "image-scan": [
         "docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.0.1 image --quiet "
         "--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ai-review:9.9.9"
@@ -158,6 +161,7 @@ def test_image_push_tags_into_the_registry_and_pushes(tmp_path: Path) -> None:
     assert lines == [
         "docker tag ai-review:9.9.9 reg.test/p/ai-review:9.9.9",
         "docker push reg.test/p/ai-review:9.9.9",
+        "echo pushed reg.test/p/ai-review:9.9.9",
     ]
 
 
@@ -278,14 +282,14 @@ def test_a_missing_parameter_stops_the_target_naming_it(tmp_path: Path, target: 
 
 @needs_make
 def test_the_command_line_wins_over_the_file(tmp_path: Path) -> None:
-    (line,) = _lines(_make("image", "IMAGE_TAG=dev", env_file=_env_file(tmp_path, FULL)))
-    assert line.endswith("-t ai-review:dev .")
+    lines = _lines(_make("image", "IMAGE_TAG=dev", env_file=_env_file(tmp_path, FULL)))
+    assert lines[0].endswith("-t ai-review:dev .") and lines[1] == "echo built ai-review:dev"
 
 
 @needs_make
 def test_the_file_wins_over_the_environment(tmp_path: Path) -> None:
-    (line,) = _lines(_make("image", env_file=_env_file(tmp_path, FULL), environ={"IMAGE_TAG": "from-env"}))
-    assert line.endswith("-t ai-review:9.9.9 .")
+    lines = _lines(_make("image", env_file=_env_file(tmp_path, FULL), environ={"IMAGE_TAG": "from-env"}))
+    assert lines[0].endswith("-t ai-review:9.9.9 .") and lines[1] == "echo built ai-review:9.9.9"
 
 
 @needs_make
@@ -299,8 +303,9 @@ def test_without_a_file_the_environment_gives_the_parameters_as_in_ci() -> None:
 @needs_make
 def test_on_windows_the_docker_targets_run_in_the_wsl_distro(tmp_path: Path) -> None:
     values = {**FULL, "WSL_DISTRO": "Some-Distro"}
-    (line,) = _lines(_make("image", env_file=_env_file(tmp_path, values), os_name="Windows_NT"))
+    line, said = _lines(_make("image", env_file=_env_file(tmp_path, values), os_name="Windows_NT"))
     assert line.endswith("wsl.exe -d Some-Distro -- " + EXPECTED["image"][0]), line
+    assert said == "echo built ai-review:9.9.9"  # the message runs on the host: echo is in cmd and sh
 
 
 @needs_make
