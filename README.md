@@ -185,9 +185,30 @@ The rest of this README writes the image as `<reviewer image>:<image tag>`.
 
 ### 4. Register a runner
 
-Register a runner with the runner tag **`ai-review`**. The AI review jobs run only on runners with that runner
-tag (you may change it in the jobs' `tags`). The runner's `limit` is how many reviews run at the
-same time. Example for the Docker executor in the runner's `config.toml`:
+Register a new runner only for the AI review jobs, with the runner tag **`ai-review`**. The AI review jobs run
+only on runners with that runner tag (you may change it in the jobs' `tags`).
+
+**Use a separate runner, not one that runs your other jobs.** The settings below allow only the reviewer image
+and take every privilege from the job's container. Your other jobs break on such a runner: their images are
+refused ("not present on list of allowed images"), and commands that need root rights, such as `apt-get
+install`, fail ("Operation not permitted"). So:
+
+- When you create the runner in GitLab (**Settings → CI/CD → Runners → New project runner**, or the same page
+  of a group), set the runner tag `ai-review` and leave **Run untagged jobs** switched off. Then the runner takes
+  only jobs with that tag, and your other jobs stay on your other runners.
+- Do not add the runner tag `ai-review` or the settings below to a runner that already runs other jobs.
+- One `gitlab-runner` installation can serve several runners: register the new one with
+  `gitlab-runner register`, and it gets its own `[[runners]]` section in the same `config.toml`.
+- If `gitlab-runner` runs as a system service (the usual Linux installation), register with
+  **`sudo gitlab-runner register`**. Then the runner goes into the service's file,
+  `/etc/gitlab-runner/config.toml`. Without `sudo`, `register` writes to `~/.gitlab-runner/config.toml` in your
+  home folder instead. The service never reads that file, so the runner stays offline in GitLab. If that
+  happened, copy the `[[runners]]` section into `/etc/gitlab-runner/config.toml` (with `sudo`), restart the
+  service (`sudo systemctl restart gitlab-runner`) and delete `~/.gitlab-runner/config.toml`, which holds the
+  runner's token.
+
+The runner's `limit` is how many reviews run at the same time. Example section for the Docker executor in
+`config.toml`; keep the `url`, `token` and other lines that `gitlab-runner register` wrote:
 
 ```toml
 [[runners]]

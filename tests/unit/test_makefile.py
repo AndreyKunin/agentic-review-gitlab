@@ -387,6 +387,18 @@ def test_the_project_s_own_ci_jobs_run_make_targets_only() -> None:
         assert all(line.startswith("make ") for line in ci[name]["script"]), name
 
 
+def test_every_ci_command_is_its_own_line_so_a_failure_stops_the_job() -> None:
+    """GitLab stops a job at the first script line that fails, but not inside ``a && b`` or ``a || b``: a
+    failed ``apt-get update && apt-get install make`` went on, and the job failed later: "make: command not
+    found"."""
+    for name, job in _ci().items():  # the jobs, default and variables: only jobs and default have scripts
+        if not isinstance(job, dict):
+            continue
+        for key in ("before_script", "script", "after_script"):
+            for line in job.get(key) or []:
+                assert "&&" not in line and "||" not in line, (name, key, line)
+
+
 def test_the_compose_port_can_be_moved_and_defaults_to_8080() -> None:
     compose = yaml.safe_load((REPO / "deploy" / "compose" / "compose.yaml").read_bytes())
     assert compose["services"]["ai-review"]["ports"] == ["127.0.0.1:${AI_REVIEW_HOST_PORT:-8080}:8080"]
