@@ -35,6 +35,13 @@ def test_both_jobs_run_in_merge_request_pipelines_one_at_a_time() -> None:
         assert (job["stage"], job["timeout"], job["tags"]) == ("test", "35m", ["ai-review"])
 
 
+def test_the_jobs_take_nothing_from_the_project_s_default_section() -> None:
+    """A project's ``default:`` (before_script, cache, services, ...) is for its own jobs: inherited, its
+    ``apt-get update`` ran in the reviewer image and failed the review job (UAT, 2026-12-09)."""
+    for name in ("ai-review", "ai-review: review now"):
+        assert _job(name)["inherit"] == {"default": False}, name
+
+
 def test_the_jobs_run_one_command_and_no_shell_script() -> None:
     assert _job("ai-review")["script"] == ["ai-review ci"]
     assert _job("ai-review: review now")["script"] == ["ai-review ci --on-demand"]

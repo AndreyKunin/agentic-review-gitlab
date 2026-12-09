@@ -32,6 +32,9 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 
 ### Fixed
 
+- The AI review jobs took the `default:` section of the project's `.gitlab-ci.yml` (its `before_script`,
+  cache and so on), so a project's set-up commands ran in the reviewer image and failed the job. The jobs now
+  set `inherit: default: false`.
 - The double-check of findings did not know the project's `instructions`, so it could reject a finding
   that breaks a team rule but is not a bug (a missing test, for example) as a matter of taste. It now judges
   such findings by the rule they name.

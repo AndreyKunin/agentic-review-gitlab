@@ -46,6 +46,8 @@ include:
   image:
     name: $SELF_REVIEW_IMAGE
     entrypoint: [""]
+  inherit:
+    default: false # the project's default: section (before_script, cache, ...) is not for these jobs
   stage: test
   timeout: 35m
   tags: [ai-review]

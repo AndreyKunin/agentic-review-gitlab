@@ -5,6 +5,8 @@
   image:
     name: <reviewer image>:<image tag>
     entrypoint: [""]
+  inherit:
+    default: false # the project's default: section (before_script, cache, ...) is not for these jobs
   stage: test
   timeout: 35m # the review stops 3 minutes earlier and posts what it has
   tags: [ai-review]
