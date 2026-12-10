@@ -267,11 +267,14 @@ async def test_killing_git_does_not_block_the_event_loop(
             await asyncio.sleep(0.05)
 
     beat = asyncio.ensure_future(ticker())
+    await asyncio.sleep(0)  # the first tick, before the run
     try:
         result = await GitRunner(tmp_path, command=_python(LAUNCHER), timeout_s=10).run("log", max_bytes=5000)
     finally:
         beat.cancel()
-    assert result.truncated
+    # the last gap ends now: a run quicker than a tick (Linux) still gives one; a blocked loop shows in it
+    ticks.append(time.monotonic())
+    assert result.truncated and len(ticks) >= 2
     gaps = [later - earlier for earlier, later in itertools.pairwise(ticks)]
     assert max(gaps) < 0.5, f"the event loop stood still for {max(gaps):.2f} s"
 
