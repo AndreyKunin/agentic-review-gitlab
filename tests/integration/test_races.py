@@ -14,7 +14,7 @@ import pytest
 
 from tests.integration.harness import FINISHED, It, Mr
 from tests.integration.provision import defaults_file
-from tests.unit.engine.test_engine_with_emu import SCENARIO
+from tests.unit.engine.test_engine_with_emu import SCENARIO, rule, tool
 
 MAX_REVIEWS = 2  # provision.defaults_file()'s concurrency.max_reviews: the small profile
 RUNNER_LIMIT = 2  # runner-values.yaml: limit
@@ -125,21 +125,22 @@ def test_i_race_03_a_thread_resolved_while_a_review_runs_stays_resolved(it: It, 
     )
     it.comment(mr, "/ai-review full")
     it.until(lambda: any(r["kind"] == "on_demand_full" for r in it.running_reviews()), 300, "no review ran")
-    it._ok(  # a person accepts the blocker while the review runs
-        it.dev.put(
-            f"/projects/{mr.project_id}/merge_requests/{mr.iid}/discussions/{sql['id']}",
-            params={"resolved": True},
-        )
-    )
+    thread = f"/projects/{mr.project_id}/merge_requests/{mr.iid}/discussions/{sql['id']}"
+    # a person disputes the blocker while the review runs: a reason, then resolved
+    it._ok(it.dev.post(f"{thread}/notes", json={"body": "The id is validated as an integer by the router."}))
+    it._ok(it.dev.put(thread, params={"resolved": True}))
     it.until(lambda: not it.running_reviews(), 600, "the review never finished")
     sql = next(t for t in it.threads(mr) if SQL in t["notes"][0]["body"])
-    assert sql["notes"][0]["resolved"], sql  # left resolved
+    assert sql["notes"][0]["resolved"], sql  # left resolved, and nothing said: that review did not judge it
+    assert sql["notes"][-1]["body"] == "The id is validated as an integer by the router."
     assert len(it.threads(mr)) == 2
+    judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": "valid", "reason": "Validated."}])
+    it.scenario({"rules": [rule("replies", judged)]})
     calls = len(it.llm_requests())
     pipeline = it.new_pipeline(mr)
     job = it.jobs(mr, it.wait_pipeline(mr, pipeline["sha"]))["ai-review"]
-    assert job["status"] == "success", it.job_log(mr, job)[-3000:]  # the gate counts the accepted blocker
-    assert len(it.llm_requests()) == calls
+    assert job["status"] == "success", it.job_log(mr, job)[-3000:]  # the next review accepted the reason
+    assert len(it.llm_requests()) == calls + 1  # the one judgment (since 2026-12-09)
 
 
 def test_i_race_04_an_on_demand_review_and_a_gate_check_run_one_after_the_other(it: It, llm: It) -> None:

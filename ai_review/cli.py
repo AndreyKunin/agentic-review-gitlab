@@ -459,8 +459,9 @@ def main(
         "submit",
         "admin",
         "secrets",
-    ):  # people read these lines in a job log or terminal
-        logs.configure(collect_environment(environ), stream=err, json_lines=False, default_level="WARNING")
+    ):  # people read these lines in a job log or terminal; a Tier 1 review shows its steps (INFO)
+        level = "INFO" if args.command == "run" else "WARNING"
+        logs.configure(collect_environment(environ), stream=err, json_lines=False, default_level=level)
         logs.protect_environment(collect_environment(environ))
     if args.command == "run":
         return _run(args, collect_environment(environ), out, err, http)

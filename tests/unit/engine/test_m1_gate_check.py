@@ -22,12 +22,14 @@ from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.adapters.workspace.git_workspace import GitWorkspaceFactory
 from ai_review.application.review_orchestrator import GateCheckResult, run_gate_check
+from ai_review.application.threads import ASKED_MARKER, OBJECTION_MARKER
 from ai_review.domain.failures import ReviewStep
 from ai_review.domain.findings import FindingState
 from ai_review.domain.review_state import GateDecision, GateOutcome, GateState, StateBlockFound
 from ai_review.domain.secrets import SecretValue
 from ai_review.domain.verdict import Verdict
 from ai_review.ports.config import GateConfig, ReviewConfig
+from tests.emulators.gitlab_emu.model import Note
 from tests.emulators.llm_emu.app import Emulator, create_emulator
 from tests.emulators.llm_emu.engine import Scenario
 from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES
@@ -35,7 +37,7 @@ from tests.support import git_commits
 from tests.support.fakes import FakeClock
 from tests.support.gitlab_world import TOKENS, World, client_for
 from tests.unit.config.helpers import complete_defaults
-from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO
+from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO, rule, tool
 from tests.unit.llm.test_adapters_with_emu import _adapter
 
 
@@ -384,22 +386,82 @@ async def test_an_on_demand_review_respects_the_project_switches(
     assert llm.state.log == []  # the code never reached the model
 
 
-async def test_f_gate_05_a_person_accepting_the_blocker_clears_the_gate_without_the_model(
+async def _resolve_blocker(
+    world: World, http: httpx.AsyncClient, first: GateCheckResult, reason: str = ""
+) -> str:
+    """A person (dev) resolves the critical finding's thread, replying ``reason`` first when given; returns
+    its discussion id."""
+    assert first.published is not None
+    criticals = {i for i, f in first.published.state.findings.items() if f.severity.value == "critical"}
+    critical = next(
+        t for t in await client_for(http).list_bot_threads(world.ref) if t.finding_id in criticals
+    )
+    dev = next(u for u in world.emu.state.users.values() if u.username == "dev")
+    discussion = world.emu.state.discussion(world.mr, critical.discussion_id)
+    if reason:
+        world.emu.state.reply(discussion, Note(id=world.emu.state.ids.next("note"), body=reason, author=dev))
+    discussion.set_resolved(True, dev)
+    return critical.discussion_id
+
+
+def _judging(llm: Emulator, verdict: str, reason: str) -> None:
+    """From now on the model judges one resolved thread (R1)."""
+    answer = tool("submit_judgments", judgments=[{"id": "R1", "verdict": verdict, "reason": reason}])
+    llm.state.load_scenario(Scenario.model_validate({"rules": [rule("replies", answer)]}))
+
+
+async def test_f_gate_05_a_blocker_resolved_without_a_reason_is_reopened_and_still_blocks(
+    world: World, http: httpx.AsyncClient, llm: Emulator, llm_http: httpx.AsyncClient, served: str, tmp_path:
+    Path
+) -> None:  # fmt: skip
+    """User decision 2026-12-09: resolving is no longer accepting; the reviewer asks why (no model call)."""
+    first = await gate_check(world, http, llm_http, served, tmp_path)
+    assert first.outcome is GateOutcome.BLOCK
+    discussion = await _resolve_blocker(world, http, first)
+    calls = len(llm.state.log)
+    rerun = await gate_check(world, http, llm_http, served, tmp_path)  # same commit
+    assert (rerun.outcome, rerun.decision) == (GateOutcome.BLOCK, GateDecision.RE_REVIEW)
+    assert len(llm.state.log) == calls  # decided by code
+    thread = world.emu.state.discussion(world.mr, discussion)
+    assert not thread.notes[0].resolved and ASKED_MARKER in thread.notes[-1].body  # reopened, with a question
+    again = await gate_check(world, http, llm_http, served, tmp_path)  # nothing changed since: reused
+    assert again.decision is GateDecision.REUSED and again.outcome is GateOutcome.BLOCK
+
+
+async def test_f_gate_05_a_reason_that_holds_clears_the_gate(
     world: World, http: httpx.AsyncClient, llm: Emulator, llm_http: httpx.AsyncClient, served: str, tmp_path:
     Path
 ) -> None:  # fmt: skip
     first = await gate_check(world, http, llm_http, served, tmp_path)
-    assert first.outcome is GateOutcome.BLOCK
-    gitlab = client_for(http)
-    assert first.published is not None
-    criticals = {i for i, f in first.published.state.findings.items() if f.severity.value == "critical"}
-    critical = next(t for t in await gitlab.list_bot_threads(world.ref) if t.finding_id in criticals)
-    dev = next(u for u in world.emu.state.users.values() if u.username == "dev")
-    world.emu.state.discussion(world.mr, critical.discussion_id).set_resolved(True, dev)
-    calls = len(llm.state.log)
+    discussion = await _resolve_blocker(world, http, first, "Only an admin script calls this, never a user.")
+    _judging(llm, "valid", "An admin-only script is an accepted risk.")
     rerun = await gate_check(world, http, llm_http, served, tmp_path)  # same commit
     assert (rerun.outcome, rerun.decision) == (GateOutcome.PASS, GateDecision.RE_REVIEW)
-    assert len(llm.state.log) == calls  # no model call
+    judged = [e for e in llm.state.log if "Review step: replies" in str(e["body"])]
+    assert len(judged) == 1 and "Only an admin script calls this" in str(judged[0]["body"])
     assert rerun.published is not None and rerun.published.state.gate is GateState.CLEAR
+    thread = world.emu.state.discussion(world.mr, discussion)
+    assert (
+        thread.notes[0].resolved
+        and thread.notes[-1].body == "👍 Accepted: An admin-only script is an accepted risk."
+    )
     untouched = await gate_check(world, http, llm_http, served, tmp_path)  # F-GATE-12 still holds
     assert untouched.decision is GateDecision.REUSED and untouched.outcome is GateOutcome.PASS
+
+
+async def test_f_gate_05_a_reason_that_does_not_hold_blocks_once_then_the_person_decides(
+    world: World, http: httpx.AsyncClient, llm: Emulator, llm_http: httpx.AsyncClient, served: str, tmp_path:
+    Path
+) -> None:  # fmt: skip
+    first = await gate_check(world, http, llm_http, served, tmp_path)
+    discussion = await _resolve_blocker(world, http, first, "Not important.")
+    _judging(llm, "invalid", "The query still concatenates user input.")
+    disputed = await gate_check(world, http, llm_http, served, tmp_path)
+    assert disputed.outcome is GateOutcome.BLOCK
+    thread = world.emu.state.discussion(world.mr, discussion)
+    assert not thread.notes[0].resolved and OBJECTION_MARKER in thread.notes[-1].body
+    await _resolve_blocker(world, http, first)  # again, without a word: the person has the last word
+    calls = len(llm.state.log)
+    final = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (final.outcome, final.decision) == (GateOutcome.PASS, GateDecision.RE_REVIEW)
+    assert len(llm.state.log) == calls  # not judged again

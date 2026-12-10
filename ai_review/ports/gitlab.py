@@ -112,6 +112,15 @@ class NoteRef:
 
 
 @dataclass(frozen=True)
+class ThreadNote:
+    """A reply in one of the reviewer's threads (not the first note, not a system note)."""
+
+    author: str  # username
+    body: str
+    by_bot: bool
+
+
+@dataclass(frozen=True)
 class BotThread:
     """A thread the reviewer started, recognised by the author being the bot and the finding marker."""
 
@@ -123,6 +132,7 @@ class BotThread:
     has_position: bool
     resolved_by_bot: bool = False  # the reviewer resolved it itself (fixed or obsolete)
     body: str = ""  # the first note: the finding as posted, with its hidden details
+    replies: tuple[ThreadNote, ...] = ()  # the notes after the first, oldest first
 
 
 @dataclass(frozen=True)

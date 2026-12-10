@@ -139,7 +139,7 @@ def test_open_findings_leave_out_what_people_accepted_and_what_was_fixed() -> No
 
 REPORT_ITEM = {
     "name": "AWS access token",
-    "raw_source_code_extract": "AKIAIOSFODNN7EXAMPLE",
+    "raw_source_code_extract": "AKIAQX4RZ7TW2YB3NM5K",
     "location": {"file": "app/config.py", "start_line": 3, "commit": {"sha": "abcdef1234567890"}},
 }
 
@@ -156,7 +156,7 @@ def test_secrets_are_read_from_the_report() -> None:
         3,
         "abcdef1234567890",
     )
-    assert secret.value.reveal() == "AKIAIOSFODNN7EXAMPLE"
+    assert secret.value.reveal() == "AKIAQX4RZ7TW2YB3NM5K"
 
 
 @pytest.mark.parametrize(
@@ -203,8 +203,59 @@ async def test_prepare_keeps_secret_values_in_the_redactor_only(repo: Path) -> N
     prepared = await _prepare(repo, secret_report=_report(REPORT_ITEM, REPORT_ITEM))
     assert prepared.review.secret_detection_ran and len(prepared.review.secrets) == 2
     assert len(prepared.secret_findings) == 1  # the same secret twice is one finding
-    assert prepared.redact("key AKIAIOSFODNN7EXAMPLE") == "key [REDACTED: AWS access token]"
+    assert prepared.redact("key AKIAQX4RZ7TW2YB3NM5K") == "key [REDACTED: AWS access token]"
     assert "AKIA" not in prepared.review.model_dump_json()
+
+
+def _item(value: str, file: str, line: int, commit: str) -> dict[str, Any]:
+    return {
+        "name": "AWS access token",
+        "raw_source_code_extract": value,
+        "location": {"file": file, "start_line": line, "commit": {"sha": commit}},
+    }
+
+
+async def test_a_placeholder_secret_is_listed_not_raised(repo: Path) -> None:
+    """User decision 2026-12-09: test data such as AWS's example key is no critical finding."""
+    git_commits.branch_from(repo, "keys", "refs/heads/planted")
+    sha = git_commits.commit(
+        repo,
+        "keys",
+        {
+            "app/keys.py": (
+                'EXAMPLE_KEY = "AKIAIOSFODNN7EXAMPLE"\n'
+                'REAL_KEY = "AKIAQX4RZ7TW2YB3NM5K"\n'
+                'TOKEN = "AKIAQX4RZ7TW2YB3NM5K"  # a fake token, see the docs\n'
+            )
+        },
+    )
+    report = _report(
+        _item("AKIAIOSFODNN7EXAMPLE", "app/keys.py", 1, sha),
+        _item("AKIAQX4RZ7TW2YB3NM5K", "app/keys.py", 2, sha),
+        _item("AKIAQX4RZ7TW2YB3NM5K", "app/keys.py", 3, sha),  # the same value, but its line says it is fake
+    )
+    prepared = await _prepare(repo, "keys", secret_report=report)
+    reasons = [(s.line, s.placeholder) for s in prepared.review.secrets]
+    assert reasons == [(1, "the value contains 'EXAMPLE'"), (2, None), (3, "its line says 'fake'")]
+    assert [(f.line, f.severity) for f in prepared.secret_findings] == [(2, "critical")]  # only the real one
+    raised = {f.id for f in prepared.secret_findings}
+    assert set(prepared.placeholders) == {
+        secret_finding(s).id for s in found_secrets(report) if s.line in (1, 3)
+    } and not raised & set(prepared.placeholders)
+    assert prepared.redact("AKIAIOSFODNN7EXAMPLE") != "AKIAIOSFODNN7EXAMPLE"  # placeholders are redacted too
+    assert "AKIA" not in prepared.review.model_dump_json()
+
+
+async def test_a_secret_line_falls_back_to_the_head_and_to_nothing(repo: Path) -> None:
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    report = _report(
+        _item("AKIAQX4RZ7TW2YB3NM5K", "services/pipeline/db.py", 1, "0" * 40),  # a commit the repo lacks
+        _item("AKIAQX4RZ7TW2YB3NM5K", "no/such/file.py", 1, head),
+        _item("AKIAQX4RZ7TW2YB3NM5K", "services/pipeline/db.py", 10_000, head),  # past the end
+    )
+    prepared = await _prepare(repo, secret_report=report)
+    assert [s.placeholder for s in prepared.review.secrets] == [None, None, None]
+    assert len(prepared.secret_findings) == 3
 
 
 # ── repository map ───────────────────────────────────────────────────────────

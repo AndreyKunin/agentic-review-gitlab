@@ -52,6 +52,7 @@ from ai_review.ports.gitlab import (
     ReportTooLarge,
     ReviewItem,
     SummaryNote,
+    ThreadNote,
     TreeEntry,
 )
 
@@ -353,6 +354,15 @@ class GitLabClient:
                     has_position=bool(first.get("position")),
                     resolved_by_bot=resolved and resolved_by == bot.username,
                     body=str(first.get("body") or ""),
+                    replies=tuple(
+                        ThreadNote(
+                            author=str((note.get("author") or {}).get("username") or ""),
+                            body=str(note.get("body") or ""),
+                            by_bot=(note.get("author") or {}).get("username") == bot.username,
+                        )
+                        for note in notes[1:]
+                        if not note.get("system")
+                    ),
                 )
             )
         return threads

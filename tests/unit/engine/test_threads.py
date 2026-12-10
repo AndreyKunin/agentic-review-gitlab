@@ -6,12 +6,20 @@ from typing import Any
 from hypothesis import given
 from hypothesis import strategies as st
 
-from ai_review.application.steps.model import FindingData, Recheck
-from ai_review.application.threads import ThreadPlan, ThreadRules, plan_threads, selection_key
+from ai_review.application.steps.model import FindingData, Recheck, ReplyJudgment
+from ai_review.application.threads import (
+    OBJECTION_MARKER,
+    ThreadPlan,
+    ThreadRules,
+    needs_judgment,
+    objected,
+    plan_threads,
+    selection_key,
+)
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import GateState, ReviewState, TrackedFinding
-from ai_review.ports.gitlab import BotThread
+from ai_review.ports.gitlab import BotThread, ThreadNote
 
 HEAD = "abcdef1234567890abcdef1234567890abcdef12"
 RULES = ThreadRules(
@@ -89,6 +97,7 @@ def plan(
     confirmed: list[FindingData] | None = None,
     rechecked: list[Recheck] | None = None,
     rules: ThreadRules = RULES,
+    judgments: list[ReplyJudgment] | None = None,
 ) -> ThreadPlan:
     return plan_threads(
         state=state,
@@ -97,6 +106,7 @@ def plan(
         rechecked=rechecked or [],
         rules=rules,
         head_sha=HEAD,
+        judgments=judgments or [],
     )
 
 
@@ -142,14 +152,97 @@ def test_obsolete_replies_and_resolves() -> None:
     assert result.findings[FindingId(B.id)].state is FindingState.OBSOLETE
 
 
-def test_a_person_resolving_the_thread_accepts_it() -> None:
+def judgment(f: FindingData, outcome: str, reason: str = "") -> ReplyJudgment:
+    return ReplyJudgment.model_validate({"id": f.id, "outcome": outcome, "reason": reason})
+
+
+def with_replies(t: BotThread, *notes: ThreadNote) -> BotThread:
+    return BotThread(**{**t.__dict__, "replies": notes})
+
+
+def test_a_person_resolving_with_a_reason_that_holds_accepts_it() -> None:
+    result = plan(
+        state_of((A, FindingState.OPEN, True)),
+        [thread(A, resolved=True)],
+        rechecked=[recheck(A, "still_present")],
+        judgments=[judgment(A, "accepted", "Test data.")],
+    )
+    assert result.findings[FindingId(A.id)].state is FindingState.ACCEPTED
+    assert result.changes[A.id] == "accepted"
+    (reply,) = result.replies
+    assert (reply.kind, reply.reason, reply.discussion_id) == ("accepted", "Test data.", f"{1:040x}")
+
+
+def test_a_reason_that_does_not_hold_reopens_the_thread() -> None:
+    result = plan(
+        state_of((A, FindingState.OPEN, True)),
+        [thread(A, resolved=True)],
+        rechecked=[recheck(A, "still_present", 33)],
+        judgments=[judgment(A, "disputed", "Still reachable.")],
+    )
+    kept = result.findings[FindingId(A.id)]
+    assert (kept.state, kept.line, result.changes[A.id]) == (FindingState.OPEN, 33, "reopened")
+    (reply,) = result.replies
+    assert (reply.kind, reply.reason) == ("disputed", "Still reachable.")
+
+
+def test_resolving_without_a_reason_reopens_the_thread_with_a_question() -> None:
+    result = plan(
+        state_of((A, FindingState.OPEN, True)),
+        [thread(A, resolved=True)],
+        judgments=[judgment(A, "no_reason")],
+    )
+    assert result.findings[FindingId(A.id)].state is FindingState.OPEN
+    assert [(r.kind, r.reason) for r in result.replies] == [("ask_reason", "")]
+
+
+def test_resolving_again_after_the_reviewers_objection_is_final() -> None:
+    objection = ThreadNote(author="ai-review-bot", body=f"↩️ Reopened ... {OBJECTION_MARKER}", by_bot=True)
+    resolved_again = with_replies(thread(A, resolved=True), objection)
+    assert objected(resolved_again)
+    result = plan(
+        state_of((A, FindingState.OPEN, True)),
+        [resolved_again],
+        judgments=[judgment(A, "disputed", "ignored")],  # a judgment made anyway does not count
+    )
+    assert result.findings[FindingId(A.id)].state is FindingState.ACCEPTED and result.replies == ()
+
+
+def test_an_objection_marker_written_by_a_person_is_not_the_reviewers() -> None:
+    forged = ThreadNote(author="dev", body=OBJECTION_MARKER, by_bot=False)
+    assert not objected(with_replies(thread(A, resolved=True), forged))
+
+
+def test_a_thread_resolved_but_not_judged_yet_stays_open_and_silent() -> None:
     result = plan(
         state_of((A, FindingState.OPEN, True)),
         [thread(A, resolved=True)],
         rechecked=[recheck(A, "still_present")],
     )
-    assert result.findings[FindingId(A.id)].state is FindingState.ACCEPTED and result.replies == ()
-    assert result.changes[A.id] == "accepted"
+    assert result.findings[FindingId(A.id)].state is FindingState.OPEN
+    assert (result.changes[A.id], result.replies) == ("still_open", ())
+
+
+def test_needs_judgment() -> None:
+    open_a = tracked_of(A)
+    assert needs_judgment(open_a, thread(A, resolved=True))
+    assert not needs_judgment(open_a, thread(A))  # not resolved
+    assert not needs_judgment(open_a, thread(A, resolved=True, by_bot=True))  # the reviewer resolved it
+    assert not needs_judgment(open_a, None)  # deleted: accepted, nothing to judge
+    assert not needs_judgment(tracked_of(A, FindingState.ACCEPTED), thread(A, resolved=True))
+    assert not needs_judgment(tracked_of(A, has_thread=False), thread(A, resolved=True))
+
+
+def test_a_placeholder_secret_is_resolved_with_its_reason() -> None:
+    placeholder = Recheck(
+        id=A.id, status="placeholder", line=None, reason="the value looks like a placeholder: p"
+    )
+    result = plan(state_of((A, FindingState.OPEN, True)), [thread(A)], rechecked=[placeholder])
+    assert (
+        result.findings[FindingId(A.id)].state is FindingState.OBSOLETE and result.changes[A.id] == "obsolete"
+    )
+    (reply,) = result.replies
+    assert (reply.kind, reply.reason) == ("placeholder", "the value looks like a placeholder: p")
 
 
 def test_a_person_deleting_the_thread_accepts_it() -> None:

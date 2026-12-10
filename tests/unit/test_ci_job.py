@@ -3,6 +3,7 @@ installation's settings are CI/CD variables; the analyser reports come from the 
 
 import io
 import json
+import re
 import socket
 from pathlib import Path
 from typing import Any
@@ -49,14 +50,23 @@ def environ(world: World, served: str, tmp_path: Path, **extra: str) -> dict[str
     } | extra
 
 
-async def run(env: dict[str, str], http: httpx.AsyncClient | None, *args: str) -> tuple[int, str, str]:
+async def run_logged(env: dict[str, str], *args: str) -> tuple[int, str, list[str], list[str]]:
+    """Exit code, standard output, the review's step lines (``ai-review: …`` on standard error) and the other
+    lines of standard error."""
     import asyncio
 
     out, err = io.StringIO(), io.StringIO()
     code = await asyncio.to_thread(main, ["run", *args], environ=env, out=out, err=err, http=None)
     # the unit tests run outside the hardened container: Tier 1 only warns about it (test_sandbox.py)
-    errors = [line for line in err.getvalue().splitlines(keepends=True) if not line.startswith("sandbox: ")]
-    return code, out.getvalue(), "".join(errors)
+    lines = [line for line in err.getvalue().splitlines(keepends=True) if not line.startswith("sandbox: ")]
+    steps = [line.rstrip("\n") for line in lines if line.startswith("ai-review: ")]
+    return code, out.getvalue(), steps, [line for line in lines if not line.startswith("ai-review: ")]
+
+
+async def run(env: dict[str, str], http: httpx.AsyncClient | None, *args: str) -> tuple[int, str, str]:
+    """Exit code, standard output and standard error without the review's step lines."""
+    code, out, _, errors = await run_logged(env, *args)
+    return code, out, "".join(errors)
 
 
 # The CLI runs its own event loop (asyncio.run), so it gets a fresh client inside: route llm-emu with a
@@ -93,6 +103,53 @@ async def test_the_gate_job_blocks_then_reuses(
     )
     assert len(llm.state.log) == calls
     assert not list((tmp_path / "work").iterdir())  # the workspace is gone
+
+
+async def test_the_job_log_shows_each_step_and_model_call_with_its_tokens(
+    world: World, served: str, tmp_path: Path
+) -> None:
+    code, out, steps, errors = await run_logged(environ(world, served, tmp_path))
+    assert (code, errors) == (1, []), out
+    head = world.emu.state.shas(world.mr)[2]
+    model = MODEL_VARIABLES["AI_REVIEW_MODEL"]
+    tokens = r"; [\d.]+k? input, \d+(\.\dk)? output tokens"
+    call = r" — [\d.]+k? input, \d+(\.\dk)? output; "  # one model call: its tokens, then what it asked for
+    expected = [
+        re.escape(f"ai-review: reviewing !{world.mr.iid} at {head[:8]} with {model} (time limit 30m)"),
+        re.escape("ai-review: prepare — 4 changed files, +8 -4 lines"),
+        re.escape("ai-review: filter — 4 files for the model"),
+        "ai-review: triage call 1" + call + "submits",
+        re.escape("ai-review: triage — 4 files to read closely, 0 trivial") + tokens,
+        "ai-review: review call 1" + call + "asks for read_file",
+        "ai-review: review call 2" + call + "submits",
+        re.escape("ai-review: review — 4 possible findings (2 model calls, 0 investigations)") + tokens,
+        "ai-review: verify call 1" + call + "submits",
+        re.escape("ai-review: verify — 2 confirmed, 2 rejected") + tokens,
+        re.escape("ai-review: publish — 2 new threads, summary updated"),
+        r"ai-review: done in \d+m\d\ds — [\d.]+k? input, \d+(\.\dk)? output tokens in all",
+    ]
+    assert len(steps) == len(expected), steps
+    for line, pattern in zip(steps, expected, strict=True):
+        assert re.fullmatch(pattern, line), (line, pattern)
+    assert all(TOKENS["bot"] not in line for line in steps)
+    assert out.startswith("ai-review: full_review — ")  # the verdict stays the last word, on standard output
+
+
+async def test_log_level_warning_keeps_the_job_log_to_the_verdict(
+    world: World, served: str, tmp_path: Path
+) -> None:
+    code, out, steps, errors = await run_logged(environ(world, served, tmp_path, LOG_LEVEL="WARNING"))
+    assert (code, steps, errors) == (1, [], [])
+    assert out.startswith("ai-review: full_review — ")
+
+
+async def test_a_reused_verdict_reviews_nothing_and_logs_no_steps(
+    world: World, served: str, tmp_path: Path
+) -> None:
+    env = environ(world, served, tmp_path)
+    await run_logged(env)
+    code, out, steps, _ = await run_logged(env)
+    assert (code, steps) == (1, []) and out.startswith("ai-review: reused — ")
 
 
 async def test_a_fork_pipeline_passes_before_reading_anything(tmp_path: Path) -> None:

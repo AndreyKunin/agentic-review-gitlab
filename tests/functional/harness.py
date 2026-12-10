@@ -325,6 +325,20 @@ class Harness:
             },
         ).raise_for_status()
 
+    def reply(self, mr: Mr, discussion_id: str, body: str) -> None:
+        """A person (dev) replies in a thread, without a webhook delivery."""
+        self.gitlab.post(
+            "/_emu/comments",
+            json={
+                "project": mr.project,
+                "iid": mr.iid,
+                "discussion_id": discussion_id,
+                "username": "dev",
+                "body": body,
+                "webhook": False,
+            },
+        ).raise_for_status()
+
     # ── llm-emu ──────────────────────────────────────────────────────────────
 
     def scenario(self, scenario: dict[str, Any]) -> None:

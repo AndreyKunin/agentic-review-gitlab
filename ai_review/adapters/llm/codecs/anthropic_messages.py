@@ -80,13 +80,16 @@ def encode_request(request: CompletionRequest, *, vertex: bool = False) -> dict[
         body["system"] = (
             [{"type": "text", "text": request.system, "cache_control": _CACHE}] if cache else request.system
         )
-    messages = []
+    messages: list[dict[str, Any]] = []
     for message in request.messages:
         blocks = _blocks(message)
         if blocks:  # an assistant turn that was only an empty refusal has nothing to send
             messages.append(
                 {"role": "assistant" if message.role == "assistant" else "user", "content": blocks}
             )
+    if cache and messages and messages[0]["role"] == "user":
+        # the first message is the stable bulk of a step (the review's diff): cached with the prefix
+        messages[0]["content"][-1]["cache_control"] = _CACHE
     body["messages"] = messages
     if request.tools:
         tools = [

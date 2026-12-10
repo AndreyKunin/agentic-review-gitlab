@@ -30,7 +30,7 @@ def _review_prompts(env: Harness) -> list[str]:
     return prompts
 
 
-STEP = re.compile(r"Review step: (triage|review|investigate|verify)\b")
+STEP = re.compile(r"Review step: (triage|review|investigate|verify|replies)\b")
 
 
 def _steps(env: Harness) -> list[str]:
@@ -41,13 +41,36 @@ def _steps(env: Harness) -> list[str]:
 # ── people's actions (F-T1-04 = F-GATE-05, F-THR-04, -07, -10, -13) ───────────
 
 
-def test_f_t1_04_a_person_accepting_the_blocker_clears_the_gate_without_the_model(env: Harness) -> None:
+def _judging(env: Harness, verdict: str, reason: str) -> None:
+    """From now on the model judges one resolved thread (R1)."""
+    answer = tool("submit_judgments", judgments=[{"id": "R1", "verdict": verdict, "reason": reason}])
+    env.scenario({"rules": [rule("replies", answer)]})
+
+
+def test_f_t1_04_a_blocker_resolved_without_a_reason_is_reopened_without_the_model(env: Harness) -> None:
     mr = blocked_mr(env)
-    env.person(mr, _thread(env, mr, "SQL built by concatenation")["id"], "resolve")
+    blocker = _thread(env, mr, "SQL built by concatenation")["id"]
+    env.person(mr, blocker, "resolve")
     calls = len(env.llm_requests())
     job = env.run(mr)  # rerun, no new commits
-    assert job.code == 0 and len(env.llm_requests()) == calls
+    assert job.code == 1 and len(env.llm_requests()) == calls  # still blocked; asked by code
+    thread = _thread(env, mr, "SQL built by concatenation")
+    assert not thread["notes"][0]["resolved"] and "please reply why" in thread["notes"][-1]["body"]
+
+
+def test_f_t1_04_a_reason_that_holds_clears_the_gate(env: Harness) -> None:
+    mr = blocked_mr(env)
+    blocker = _thread(env, mr, "SQL built by concatenation")["id"]
+    env.reply(mr, blocker, "The id is an integer checked by the router; no string reaches the query.")
+    env.person(mr, blocker, "resolve")
+    _judging(env, "valid", "The router only lets integers through.")
+    calls = len(env.llm_requests())
+    job = env.run(mr)  # rerun, no new commits
+    assert job.code == 0, job.out + job.err
+    assert _steps(env)[calls:] == ["replies"]  # one call: the judgment
     assert env.state_block(mr)["gate"] == "clear"  # type: ignore[index]
+    thread = _thread(env, mr, "SQL built by concatenation")
+    assert thread["notes"][-1]["body"] == "👍 Accepted: The router only lets integers through."
 
 
 def test_f_thr_10_a_person_deleting_the_blocking_thread_accepts_it(env: Harness) -> None:
@@ -59,15 +82,23 @@ def test_f_thr_10_a_person_deleting_the_blocking_thread_accepts_it(env: Harness)
     assert [f["title"] for f in accepted] == ["SQL built by concatenation"]
 
 
-def test_f_thr_04_a_resolved_thread_is_never_posted_again(env: Harness) -> None:
+def test_f_thr_04_an_accepted_thread_is_never_posted_again(env: Harness) -> None:
     mr = blocked_mr(env)
     high = _thread(env, mr, "User id from the query string")
+    env.reply(mr, high["id"], "Internal endpoint behind the admin VPN.")
     env.person(mr, high["id"], "resolve")
     env.push(mr, {"services/pipeline/notes.txt": "x\n"})
-    env.scenario(SCENARIO)
+    judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": "valid", "reason": "Admin-only."}])
+    env.scenario({"rules": [*SCENARIO["rules"], rule("replies", judged)]})
     assert env.run(mr).code == 1  # the critical one is still open
     again = _thread(env, mr, "User id from the query string")
-    assert again["notes"][0]["resolved"] and len(again["notes"]) == len(high["notes"])  # nothing added
+    assert again["notes"][0]["resolved"]
+    added = [n["body"] for n in again["notes"][len(high["notes"]) :]]
+    assert added == ["Internal endpoint behind the admin VPN.", "👍 Accepted: Admin-only."]
+    env.scenario(SCENARIO)
+    env.push(mr, {"services/pipeline/notes.txt": "y\n"})
+    assert env.run(mr).code == 1
+    assert len(_thread(env, mr, "User id from the query string")["notes"]) == len(again["notes"])  # no more
     assert len(env.threads(mr)) == 2
 
 
@@ -186,14 +217,14 @@ def test_f_thr_11_a_secret_outside_the_diff_gets_a_thread_on_the_mr(env: Harness
     env.scenario(FIX_SCENARIO)
     mr = env.mr()
     added = git_commits.commit(
-        mr.repo, "planted", {"services/pipeline/old.py": "TOKEN = 'ghp_EXAMPLEEXAMPLEEXAMPLE1234'\n"}
+        mr.repo, "planted", {"services/pipeline/old.py": "TOKEN = 'ghp_Q7xR2mK9vT4wL8pZ3nB6'\n"}
     )
     git_commits.commit(
         mr.repo, "planted", {"services/pipeline/old.py": None}
     )  # removed again: not in the diff
     env.update(mr)
     report = {"scan": {"type": "secret_detection"}, "vulnerabilities": [
-        {"name": "GitHub token", "raw_source_code_extract": "ghp_EXAMPLEEXAMPLEEXAMPLE1234",
+        {"name": "GitHub token", "raw_source_code_extract": "ghp_Q7xR2mK9vT4wL8pZ3nB6",
          "severity": "Critical",
          "location": {"file": "services/pipeline/old.py", "start_line": 1,
                       "commit": {"sha": added}}}]}  # fmt: skip

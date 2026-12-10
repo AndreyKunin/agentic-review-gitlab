@@ -96,8 +96,15 @@ def test_duplicates_keep_the_highest_severity_and_first_source() -> None:
 
 
 async def _verify(context: Any, prepared: PreparedReview, candidates: list[FindingData], **options: Any):  # type: ignore[no-untyped-def]
-    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set()} | options
-    return await verify(context, prepared, candidates, values["secret_findings"], values["tracked_ids"])
+    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set(), "placeholders": None} | options
+    return await verify(
+        context,
+        prepared,
+        candidates,
+        values["secret_findings"],
+        values["tracked_ids"],
+        values["placeholders"],
+    )
 
 
 def verdicts(*items: tuple[str, str, str, str], rechecks: list[dict[str, Any]] | None = None) -> Any:
@@ -299,6 +306,31 @@ async def test_rechecking_open_findings(make_context: MakeContext, repo: Path) -
     assert request.model == "v" and "## Earlier findings to recheck\n### O1\n" in request.messages[0].text
 
 
+async def test_an_open_secret_that_now_looks_like_a_placeholder_is_resolved_by_code(
+    make_context: MakeContext, repo: Path
+) -> None:
+    prepared = await _prepared(repo)
+    secret = _open(
+        "services/pipeline/db.py", "AWS access token in services/pipeline/db.py line 2, commit abc"
+    )
+    other = _open("services/pipeline/db.py", "still another secret").model_copy(update={"id": "F-0000000d"})
+    prepared = prepared.model_copy(update={"open_findings": (secret, other)})
+    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    outcome = await _verify(
+        _with_scope(make_context(adapter), prepared), prepared, [],
+        placeholders={secret.id: "the value contains 'EXAMPLE'"},
+    )  # fmt: skip
+    assert {r.id: (r.status, r.reason) for r in outcome.rechecked} == {
+        secret.id: ("placeholder", "the value looks like a placeholder: the value contains 'EXAMPLE'"),
+        other.id: ("still_present", "r"),
+    }
+    (request,) = adapter.requests  # only the other finding went to the model
+    assert (
+        "still another secret" in request.messages[0].text
+        and "AWS access token" not in request.messages[0].text
+    )
+
+
 async def test_a_failed_recheck_keeps_the_finding_open(make_context: MakeContext, repo: Path) -> None:
     prepared = await _prepared(repo)
     finding = _open("services/pipeline/db.py", "not there any more")
@@ -411,3 +443,31 @@ async def test_a_fixed_finding_that_comes_back_is_confirmed_again(repo: Path) ->
     )
     outcome = await _run(repo, adapter, state=state, config=dataclasses.replace(sample_config(), full=True))
     assert [f.id for f in outcome.verify.confirmed] == [known.id]
+
+
+async def test_a_re_review_sends_the_new_commits_and_the_open_findings_code(repo: Path) -> None:
+    """User decision 2026-12-09: after new commits, the review reads them and the open findings' changes, not
+    the whole MR again."""
+    from ai_review.domain.fingerprints import fingerprint
+
+    last = git_commits.sha_of(repo, "refs/heads/planted")
+    git_commits.commit(repo, "planted", {"services/pipeline/later.py": "x = 1\n"})
+    evidence = 'conn.execute("SELECT'
+    finding = TrackedFinding(
+        severity=Severity.CRITICAL, state=FindingState.OPEN, file="services/pipeline/db.py", line=2,
+        title="SQL", key="security", evidence=evidence, has_thread=False, state_changed_sha=None,
+    )  # fmt: skip
+    state = ReviewState(
+        gate=GateState.BLOCKED, gate_sha=last, last_reviewed_sha=last,
+        findings={fingerprint(finding.file, finding.key, evidence): finding},
+    )  # fmt: skip
+    adapter = ScriptedAdapter(routes=_routes())
+    outcome = await _run(repo, adapter, state=state)
+    assert outcome.prepared.kind == "re_review"
+    assert [f.path for f in outcome.prepared.changed_files] == ["services/pipeline/later.py"]
+    (review,) = adapter.step_requests("review")
+    sent = review.messages[0].text
+    assert sent.startswith("## Re-review\nThis is a re-review.")
+    assert "### open finding " in sent and "[critical] SQL — services/pipeline/db.py:2" in sent
+    assert "services/pipeline/later.py" in sent.split("## Every change since the last review")[1]
+    assert "routes/exports.py" not in sent  # the MR's earlier, already reviewed change is not sent

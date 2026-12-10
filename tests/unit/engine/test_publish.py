@@ -22,6 +22,9 @@ from ai_review.application.steps.model import (
     FindingData,
     PreparedReview,
     Recheck,
+    RepliesResult,
+    ReplyJudgment,
+    SecretLocation,
     SummaryResult,
     UsageData,
     VerifyResult,
@@ -35,7 +38,7 @@ from ai_review.application.steps.publish import (
     safe_text,
     thread_body,
 )
-from ai_review.application.threads import ThreadRules
+from ai_review.application.threads import ASKED_MARKER, OBJECTION_MARKER, ThreadRules
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import GateState, ReviewState, find_finding_markers
@@ -206,8 +209,11 @@ async def review(mr: Mr, present: set[int], **options: Any) -> Any:
     ]
     reported = {i for i, f in tracked.items() if f.state in (FindingState.OPEN, FindingState.ACCEPTED)}
     confirmed = [POOL[n] for n in sorted(present) if FindingId(POOL[n].id) not in reported]
+    result = _result(mr.snapshot, confirmed, rechecked)
+    judged = RepliesResult(judgments=tuple(options.get("judgments", ())))  # what the replies step decided
     return await publish(
-        gitlab=mr.gitlab, store=mr.store, mr=mr.snapshot, result=_result(mr.snapshot, confirmed, rechecked),
+        gitlab=mr.gitlab, store=mr.store, mr=mr.snapshot,
+        result=result.model_copy(update={"replies": judged}),
         rules=options.get("rules", RULES), gate=GateState.BLOCKED, gate_sha=mr.snapshot.head_sha,
         extras=options.get("extras", SummaryExtras()),
     )  # fmt: skip
@@ -306,9 +312,10 @@ async def test_the_life_of_an_mr(mr: Mr) -> None:
     replies = [n.body for n in bot_threads(mr)[POOL[0].id][0].notes[1:]]
     assert replies == [f"✅ Fixed in `{mr.snapshot.head_sha[:7]}`."]
 
-    person(mr, POOL[1], "resolve")  # accepted
-    person(mr, POOL[2], "delete")  # accepted too
-    await review(mr, {0, 1, 2})  # 0 reappears; 1 and 2 still in the code but accepted
+    person(mr, POOL[1], "resolve")  # with a reason the reviewer accepts
+    person(mr, POOL[2], "delete")  # accepted: nothing to judge or reopen
+    accepted = ReplyJudgment(id=POOL[1].id, outcome="accepted", reason="Only internal callers.")
+    await review(mr, {0, 1, 2}, judgments=[accepted])  # 0 reappears; 1 and 2 still in the code but accepted
     state = await check_invariants(mr)
     assert _states(state)["SQL built by concatenation"] == "open"
     assert (
@@ -317,6 +324,8 @@ async def test_the_life_of_an_mr(mr: Mr) -> None:
     )
     notes = [n.body for n in bot_threads(mr)[POOL[0].id][0].notes[1:]]
     assert notes[-1].startswith("⚠️ Reappeared in")
+    (thread_1,) = bot_threads(mr)[POOL[1].id]
+    assert thread_1.notes[-1].body == "👍 Accepted: Only internal callers." and thread_1.notes[0].resolved
     assert POOL[2].id not in bot_threads(mr)  # never posted again
 
     before = sum(len(d.notes) for d in _discussions(mr))
@@ -512,3 +521,108 @@ async def test_the_summary_names_what_was_not_reviewed(mr: Mr) -> None:
     await publish(gitlab=mr.gitlab, store=mr.store, mr=mr.snapshot, result=plain, rules=RULES)
     body = (await mr.gitlab.find_summary_note(mr.snapshot.ref)).body  # type: ignore[union-attr]
     assert "**Not reviewed:**" not in body  # nothing filtered: no line
+
+
+# ── a person resolves a thread: the reviewer judges why (user decision 2026-12-09) ──
+
+
+async def test_a_reason_that_does_not_hold_reopens_the_thread_once(mr: Mr) -> None:
+    await review(mr, {0, 1, 2})
+    person(mr, POOL[1], "resolve")
+    disputed = ReplyJudgment(id=POOL[1].id, outcome="disputed", reason="The id still comes from the query.")
+    outcome = await review(mr, {0, 1, 2}, judgments=[disputed])
+    state = await check_invariants(mr)  # open again, and its thread too
+    assert _states(state)["User id from the query string"] == "open"
+    assert outcome.plan.changes[POOL[1].id] == "reopened"
+    (thread_1,) = bot_threads(mr)[POOL[1].id]
+    assert not thread_1.notes[0].resolved
+    reply = thread_1.notes[-1].body
+    assert reply.startswith("↩️ Reopened: the reason given does not hold. The id still comes from the query.")
+    assert OBJECTION_MARKER in reply and "resolve the thread again" in reply
+    note = await mr.gitlab.find_summary_note(mr.snapshot.ref)
+    assert note is not None and f"↩️ reopened in `{mr.snapshot.head_sha[:7]}`" in note.body
+    person(mr, POOL[1], "resolve")  # again: the person has the last word, nothing is judged
+    await review(mr, {0, 1, 2})
+    state = await check_invariants(mr)
+    assert _states(state)["User id from the query string"] == "accepted"
+    assert bot_threads(mr)[POOL[1].id][0].notes[-1].body == reply  # nothing more was said
+
+
+async def test_a_thread_resolved_without_a_reason_is_reopened_with_a_question_each_time(mr: Mr) -> None:
+    await review(mr, {0, 1, 2})
+    for _ in range(2):
+        person(mr, POOL[1], "resolve")
+        await review(mr, {0, 1, 2}, judgments=[ReplyJudgment(id=POOL[1].id, outcome="no_reason")])
+        state = await check_invariants(mr)
+        assert _states(state)["User id from the query string"] == "open"
+    notes = bot_threads(mr)[POOL[1].id][0].notes
+    asked = [n.body for n in notes[1:]]
+    assert len(asked) == 2 and all(
+        ASKED_MARKER in a and a.startswith("↩️ Reopened: please reply why") for a in asked
+    )
+    assert not notes[0].resolved
+
+
+async def test_a_thread_resolved_while_the_review_ran_waits_for_the_next_review(mr: Mr) -> None:
+    await review(mr, {0, 1, 2})
+    person(mr, POOL[1], "resolve")
+    before = sum(len(d.notes) for d in _discussions(mr))
+    outcome = await review(mr, {0, 1, 2})  # no judgment: the replies step did not see it resolved
+    state = await saved_state(mr)
+    assert _states(state)["User id from the query string"] == "open"  # not accepted unjudged
+    assert outcome.plan.changes[POOL[1].id] == "still_open"
+    assert sum(len(d.notes) for d in _discussions(mr)) == before  # nothing posted: it stays resolved
+    assert bot_threads(mr)[POOL[1].id][0].notes[0].resolved
+
+
+async def test_a_judged_reason_does_not_count_when_the_code_was_fixed_meanwhile(mr: Mr) -> None:
+    await review(mr, {0, 1, 2})
+    person(mr, POOL[1], "resolve")
+    await review(mr, {0, 2}, judgments=[ReplyJudgment(id=POOL[1].id, outcome="disputed", reason="r")])
+    state = await saved_state(mr)
+    assert _states(state)["User id from the query string"] == "fixed"
+    assert [n.body for n in bot_threads(mr)[POOL[1].id][0].notes[1:]] == []  # already resolved: no reply
+
+
+def test_reply_bodies_make_the_reviewers_reason_safe() -> None:
+    head = "abcdef1234567890"
+    said = reply_body("accepted", head, "Fine.\n/close @dev <!-- x")
+    assert said == "👍 Accepted: Fine. /close @\u200bdev &lt;!-- x"
+    assert reply_body(
+        "placeholder", head, "the value looks like a placeholder: the value contains 'EXAMPLE'"
+    ) == (
+        "✅ Not raised any more: the value looks like a placeholder: the value contains 'EXAMPLE'. "
+        "The summary note still lists it."
+    )
+
+
+async def test_the_summary_lists_placeholder_secrets_and_how_to_dispute_a_finding(mr: Mr) -> None:
+    result = _result(mr.snapshot, [POOL[0]], [])
+    secrets = (
+        SecretLocation(rule="AWS access token", file="app/keys.py", line=1, commit=None, placeholder="p1"),
+        SecretLocation(rule="GitLab token", file="app/keys.py", line=2, commit=None),
+    )
+    result = result.model_copy(update={"prepared": result.prepared.model_copy(update={"secrets": secrets})})
+    await publish(
+        gitlab=mr.gitlab, store=mr.store, mr=mr.snapshot, result=result, rules=RULES,
+        gate=GateState.BLOCKED, gate_sha=mr.snapshot.head_sha,
+    )  # fmt: skip
+    note = await mr.gitlab.find_summary_note(mr.snapshot.ref)
+    assert note is not None
+    assert (
+        "**Secret detection matches that look like placeholders, not raised:** AWS access token in "
+        "`app/keys.py:1` (p1)" in note.body
+    )
+    assert "GitLab token" not in note.body  # a real one is a finding, not on this line
+    assert "Reply why in its thread, then resolve it: the reviewer checks the" in note.body
+
+
+async def test_the_files_a_partial_review_left_unread_are_saved_for_the_next(mr: Mr) -> None:
+    result = _result(mr.snapshot, [POOL[0]], []).model_copy(update={"unread": ("services/pipeline/db.py",)})
+    await publish(
+        gitlab=mr.gitlab, store=mr.store, mr=mr.snapshot, result=result, rules=RULES,
+        gate=GateState.BLOCKED, gate_sha=mr.snapshot.head_sha,
+    )  # fmt: skip
+    assert (await saved_state(mr)).unread == ("services/pipeline/db.py",)
+    await review(mr, {0})  # a review that read everything clears the list
+    assert (await saved_state(mr)).unread == ()

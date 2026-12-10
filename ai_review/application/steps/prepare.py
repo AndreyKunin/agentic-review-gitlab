@@ -8,7 +8,7 @@ scope step.
 
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -20,6 +20,7 @@ from ai_review.application.steps.model import (
     SecretLocation,
 )
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
+from ai_review.domain.placeholders import placeholder_reason
 from ai_review.domain.review_state import ReviewState
 from ai_review.domain.scope import is_clean_repository_path
 from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
@@ -38,6 +39,8 @@ MANIFESTS = frozenset(
     }
 )  # fmt: skip
 SECRET_FORMAT = "gitlab-secret-detection"
+BINARY_KEY = "binary"  # the category (and state-block key) of a binary file's finding
+SECRET_LINE_BYTES = 2_000_000  # the file a secret was found in, read for its line
 
 
 @dataclass(frozen=True)
@@ -45,6 +48,11 @@ class Prepared:
     review: PreparedReview
     redact: Redactor  # in memory only: holds the secret values
     secret_findings: tuple[FindingData, ...]
+    # binary files the reviewed range adds or changes: critical, blocking (user decision 2026-12-09)
+    binary_findings: tuple[FindingData, ...] = ()
+    # the finding id a placeholder would have had → why it looks like one: an open finding of an earlier
+    # review with that id is no longer raised (verify)
+    placeholders: dict[str, str] = field(default_factory=dict)
 
 
 def is_ignored(path: str, patterns: Sequence[str]) -> bool:
@@ -137,6 +145,67 @@ def secret_finding(secret: FoundSecret) -> FindingData:
     return FindingData.of(finding, "secret detection")
 
 
+async def secret_line(workspace: Workspace, secret: FoundSecret) -> str:
+    """The line a secret was found on, at the commit it was found in (else the head); "" when unknown."""
+    if secret.line is None:
+        return ""
+    for ref in dict.fromkeys(r for r in (secret.commit, workspace.head_sha) if r):
+        try:
+            entry = await workspace.entry(ref, secret.file)
+            if entry is None or entry.kind != "file":
+                continue
+            content, _ = await workspace.read_blob(entry.object_id, SECRET_LINE_BYTES)
+        except Exception:  # a commit the workspace does not have: try the head
+            continue
+        lines = content.decode("utf-8", errors="replace").splitlines()
+        return lines[secret.line - 1] if secret.line <= len(lines) else ""
+    return ""
+
+
+async def range_diff(
+    workspace: Workspace, review: PreparedReview, paths: Sequence[str], context_lines: int, max_bytes: int
+) -> str:
+    """The reviewed diff of ``paths``: ``base_sha..head``, and ``merge_base..head`` for files carried from a
+    partial review."""
+    carried = [p for p in paths if p in review.carried]
+    rest = [p for p in paths if p not in review.carried]
+    parts = []
+    if rest:
+        parts.append(
+            (await workspace.diff(review.base_sha, review.head_sha, rest, context_lines, max_bytes)).text
+        )
+    if carried:
+        merged = await workspace.diff(review.merge_base, review.head_sha, carried, context_lines, max_bytes)
+        parts.append(merged.text)
+    return "".join(part if part.endswith("\n") or not part else part + "\n" for part in parts)
+
+
+def binary_finding(path: str) -> FindingData:
+    """A binary file added or changed by the MR (user decision 2026-12-09): critical, so it blocks; people
+    who want the file reply why and resolve the thread (design §3.6, *Disputing a finding*)."""
+    finding = Finding.create(
+        severity=Severity.CRITICAL,
+        category=BINARY_KEY,
+        component=None,
+        file=path,
+        line=None,
+        side=Side.NEW,
+        title=f"Binary file in the merge request: {PurePosixPath(path).name}",
+        explanation_md=(
+            f"The merge request adds or changes the binary file {path}. Binary files cannot be reviewed, "
+            "make the repository grow with every version, and may hide executables or data that do not "
+            "belong in the code."
+        ),
+        evidence=f"binary file {path}",
+        suggestion=(
+            "Remove it from the merge request and keep it in a package or artifact registry, or in Git LFS. "
+            "If it must be here, reply why in this thread and resolve it."
+        ),
+        rule_id=None,
+    )
+    return FindingData.of(finding, "binary files")
+
+
 def repository_map(paths: Sequence[str], truncated: bool) -> str:
     """Directories to depth 3 with their file counts, and where the build manifests are."""
     counts: Counter[str] = Counter()
@@ -168,16 +237,29 @@ async def prepare(
 ) -> Prepared:
     head = workspace.head_sha
     last = state.last_reviewed_sha if state is not None else None
+    unread = set(state.unread) if state is not None else set()
     if full or last is None or not await workspace.is_ancestor(last):
         kind, base = "full", workspace.merge_base
-    elif last == head:
+    elif last == head and not unread:
         kind, base = "recheck_only", head
-    else:
+    else:  # new commits, or files a partial review left unread on this very commit
         kind, base = "re_review", last
     changed = [] if kind == "recheck_only" else await workspace.changed_files(base, head)
+    from_target: list[str] = []
+    carried: list[str] = []
+    if kind == "re_review":
+        # since the last review, but part of the MR's own diff: a target branch merged into the MR brings
+        # changes of files the MR does not change (they are not reviewed), and its merge base moves with it
+        own = {f.path: f for f in await workspace.changed_files(workspace.merge_base, head)}
+        from_target = sorted(f.path for f in changed if f.path not in own)
+        # files the last review could not read come with their whole MR diff (gone from the MR: dropped)
+        carried = sorted(unread & set(own))
+        changed = [f for f in changed if f.path in own and f.path not in carried]
+        changed += [own[path] for path in carried]
     kept = [f for f in changed if not is_ignored(f.path, ignore)]
     paths, truncated = await workspace.list_paths(head, PATHS_BYTES)
     secrets = found_secrets(secret_report)
+    placeholders = [placeholder_reason(s.value.reveal(), await secret_line(workspace, s)) for s in secrets]
     review = PreparedReview(
         kind=kind,
         head_sha=head,
@@ -196,15 +278,28 @@ async def prepare(
             for f in kept
         ),
         ignored_files=tuple(f.path for f in changed if is_ignored(f.path, ignore)),
+        from_target=tuple(from_target),
+        carried=tuple(carried),
         open_findings=tuple(open_findings(state, threads)),
         secrets=tuple(
-            SecretLocation(rule=s.rule, file=s.file, line=s.line, commit=s.commit) for s in secrets
+            SecretLocation(rule=s.rule, file=s.file, line=s.line, commit=s.commit, placeholder=reason)
+            for s, reason in zip(secrets, placeholders, strict=True)
         ),
         secret_detection_ran=secret_report is not None,
         repository_map=repository_map(paths, truncated),
     )
+    binaries = sorted({f.path for f in changed if f.binary and f.change != "deleted"})
     return Prepared(
+        binary_findings=tuple(binary_finding(path) for path in binaries),
         review=review,
         redact=Redactor(secrets),
-        secret_findings=tuple(dict.fromkeys(secret_finding(s) for s in secrets)),
+        # a placeholder is named in the summary note, never raised (domain/placeholders.py)
+        secret_findings=tuple(
+            dict.fromkeys(
+                secret_finding(s) for s, reason in zip(secrets, placeholders, strict=True) if not reason
+            )
+        ),
+        placeholders={
+            secret_finding(s).id: reason for s, reason in zip(secrets, placeholders, strict=True) if reason
+        },
     )

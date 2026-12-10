@@ -106,11 +106,19 @@ class JsonLines(logging.Formatter):
         return json.dumps(line, ensure_ascii=False)
 
 
+PROGRESS = "ai_review.progress"  # a review's step lines (ai_review/application/progress.py)
+HTTP_LOGGERS = ("httpx", "httpcore")  # one line per request at INFO: shown only at DEBUG
+
+
 class PlainLines(logging.Formatter):
+    """For people: a review's progress as ``ai-review: <line>``; other lines with time, level, logger."""
+
     def __init__(self) -> None:
         super().__init__("%(asctime)s %(levelname)s %(name)s %(message)s")
 
     def format(self, record: logging.LogRecord) -> str:
+        if record.name == PROGRESS:
+            return redact(f"ai-review: {record.getMessage()}")
         return redact(super().format(record))
 
 
@@ -126,9 +134,9 @@ def configure(
     step: Callable[[], str | None] | None = None,
     default_level: str = "INFO",
 ) -> None:
-    """The process's log handler: ``LOG_LEVEL`` (else ``default_level``; the CI job's commands use WARNING so
-    their job log shows what matters), JSON or plain lines, redacted. ``step`` tells the current task's review
-    step (the review process passes the engine's own record of it)."""
+    """The process's log handler: ``LOG_LEVEL`` (else ``default_level``), JSON or plain lines, redacted. The
+    HTTP client's line per request shows only at DEBUG. ``step`` tells the current task's review step (the
+    review process passes the engine's own record of it)."""
     global _step_source
     _step_source = step or _no_step
     handler = _Handler(stream or sys.stderr)
@@ -137,5 +145,8 @@ def configure(
     for old in [h for h in root.handlers if isinstance(h, _Handler)]:
         root.removeHandler(old)
     root.addHandler(handler)
-    root.setLevel((environ.get("LOG_LEVEL") or default_level).upper())
+    level = (environ.get("LOG_LEVEL") or default_level).upper()
+    root.setLevel(level)
+    for name in HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.NOTSET if level == "DEBUG" else logging.WARNING)
     logging.captureWarnings(True)

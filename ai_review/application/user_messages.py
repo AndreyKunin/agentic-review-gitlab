@@ -220,7 +220,7 @@ def partial_message(
     not_reviewed = ""
     if files:
         listed = ", ".join(files[:shown]) + (f" and {len(files) - shown} more" if len(files) > shown else "")
-        not_reviewed = f" Not read closely: {listed}."
+        not_reviewed = f" Not read closely: {listed}. The next review reads them."
     unverified = (
         f" {partial.unverified} finding{'s' * (partial.unverified != 1)} could not be verified and are not "
         "shown."

@@ -72,6 +72,17 @@ def commit(
     return new
 
 
+def merge(repo: Path, branch: str, other: str, files: dict[str, str | None]) -> str:
+    """A merge commit of ``other`` into ``branch`` whose tree is ``branch``'s with ``files`` applied (the
+    caller names what the merge brings); returns its SHA."""
+    tip, merged = sha_of(repo, f"refs/heads/{branch}"), sha_of(repo, f"refs/heads/{other}")
+    single = commit(repo, branch, files, message="merge tree")
+    tree = _git(repo, "rev-parse", f"{single}^{{tree}}")
+    new = _git(repo, "commit-tree", tree, "-p", tip, "-p", merged, "-m", f"Merge {other} into {branch}")
+    _git(repo, "update-ref", f"refs/heads/{branch}", new)
+    return new
+
+
 def commits(repo: Path, branch: str, count: int, *, prefix: str = "c") -> str:
     """``count`` commits on ``branch``, each adding one file; returns the last SHA."""
     last = ""

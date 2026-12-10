@@ -30,8 +30,40 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 - The README is rewritten as a hand-written user guide. `ai-review docs readme` is removed; `make openapi` writes
   `openapi.json`.
 
+- **The job log shows what the review is doing.** `ai-review run` writes a line per step (prepare, filter,
+  triage, review, verify, publish), with counts and the tokens each model step spent, and a last line with the
+  time and all tokens. `LOG_LEVEL` now defaults to `INFO` in the job; `WARNING` shows only the verdict. The
+  HTTP client's line per request shows only at `DEBUG`, in both tiers. Each model call has its own line too:
+  its step, its tokens (with the part served from the prompt cache) and the tools the model asked for, by name.
+- **Resolving a thread is no longer accepting its finding.** The next review judges why: a person's reply that
+  holds accepts the finding ("👍 Accepted: …"); one that does not reopens the thread once with the reviewer's
+  reason, and resolving it again then accepts the finding; a thread resolved without a reply is reopened with a
+  request for the reason. One model call per review (`model.verifier_model`), only when there are replies to
+  judge. Deleting a thread still accepts its finding.
+- **Secrets that look like placeholders are not raised.** A Secret Detection match whose value contains
+  `EXAMPLE`, `FAKE`, `DUMMY`, `TEST` and the like, has a run of sequential or repeated characters, or whose
+  line says it is fake, gets no thread and never blocks; the summary note lists it with the reason. An open
+  finding of such a value is resolved ("✅ Not raised any more: …").
+- **Re-reviews read only what is new.** After new commits the review gets the changes since the last
+  review and, for each open finding, the MR's change around it (or the code at the head), and is told so;
+  the model fetches anything else with its tools. Files changed only by a target branch merged into the MR
+  are left out.
+- **Files a partial review could not read are read next time.** The summary note's state block remembers
+  them (`unread`, written only when there are some); the next review reads their whole MR diff, also on the
+  same commit. The partial-review message says "The next review reads them."
+- **Binary files block.** A binary file the reviewed range adds or changes is a critical finding (category
+  `binary`, a thread on the MR), found and rechecked by code; accept a wanted one by replying why and
+  resolving its thread.
+- **Cheaper reviews of large MRs.** Tokens served from the provider's prompt cache count a tenth against
+  `budget.per_review` / `AI_REVIEW_MAX_INPUT_TOKENS`. The calls after "submit now" keep the same tools, so
+  the cache still serves them (only the last allowed call offers the submit tool alone). The review and
+  investigation prompts ask the model to put the tool calls it needs into one reply.
+
 ### Fixed
 
+- The Anthropic adapter (and Claude on Vertex AI) did not mark a step's first message for prompt caching, only
+  the system prompt and the tools: every turn of the review paid for its first message (up to half the context
+  window) in full. A 131-file MR spent the whole 300k-token limit this way and was cut short.
 - The AI review jobs took the `default:` section of the project's `.gitlab-ci.yml` (its `before_script`,
   cache and so on), so a project's set-up commands ran in the reviewer image and failed the job. The jobs now
   set `inherit: default: false`.

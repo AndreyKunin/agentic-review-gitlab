@@ -95,18 +95,21 @@ def test_partial_review_message() -> None:
     text = partial_message(partial, max_input_tokens=300_000, max_output_tokens=30_000, timeout_min=30).text
     assert text == (
         "◐ Partial review: the 300 k-token limit was reached. "
-        "Not read closely: libs/schemas/a.json, services/pipeline/export.py."
+        "Not read closely: libs/schemas/a.json, services/pipeline/export.py. The next review reads them."
     )
     too_large = partial.model_copy(update={"limit": "size"})
     assert partial_message(too_large, max_input_tokens=1, max_output_tokens=1, timeout_min=1).text == (
         "◐ Partial review: the merge request is too large to read whole. "
-        "Not read closely: libs/schemas/a.json, services/pipeline/export.py."
+        "Not read closely: libs/schemas/a.json, services/pipeline/export.py. The next review reads them."
     )
     many = partial.model_copy(
         update={"not_reviewed": tuple(f"f{n}.py" for n in range(15)), "unverified": 2, "limit": "time"}
     )
     text = partial_message(many, max_input_tokens=1, max_output_tokens=1, timeout_min=30, shown=3).text
-    assert "30-minute time limit" in text and "f0.py, f1.py, f2.py and 12 more." in text
+    assert (
+        "30-minute time limit" in text
+        and "f0.py, f1.py, f2.py and 12 more. The next review reads them." in text
+    )
     assert text.endswith("2 findings could not be verified and are not shown.")
     output = partial.model_copy(update={"limit": "output_tokens", "not_reviewed": ()})
     assert (

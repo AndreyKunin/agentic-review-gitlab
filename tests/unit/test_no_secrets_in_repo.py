@@ -40,6 +40,19 @@ def test_the_repository_holds_no_credential() -> None:
     assert found == [], "\n".join(str(f) for f in found)
 
 
+def test_the_shipped_code_holds_no_credential_shape_not_even_a_listed_fake() -> None:
+    """Everything under ai_review/ goes into the reviewer image, whose scan (Trivy, ``make image-scan``) knows
+    no list of fakes: a docstring quoting ``glpat-ABCD…`` as an example failed it (2026-12-09)."""
+    shipped = [p for p in repository_files() if p.relative_to(REPO).parts[0] == "ai_review"]
+    found = [
+        f
+        for p in shipped
+        if p.suffix == ".py"
+        for f in scan_text(str(p.relative_to(REPO)), p.read_text(encoding="utf-8"), fakes=())
+    ]
+    assert found == [], "\n".join(str(f) for f in found)
+
+
 @pytest.mark.parametrize(("kind", "value"), REAL_LOOKING.items(), ids=list(REAL_LOOKING))
 def test_each_kind_of_credential_is_found_and_never_shown(kind: str, value: str) -> None:
     (finding,) = scan_text("config/x.env", f"# a line\nKEY={value}\n")

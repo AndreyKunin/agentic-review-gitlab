@@ -54,4 +54,5 @@ def review_states(draw: st.DrawFn) -> ReviewState:
         gate_sha=gate_sha,
         last_reviewed_sha=draw(st.none() | shas),
         findings=findings,
+        unread=tuple(draw(st.lists(clean_paths, max_size=4, unique=True))),
     )

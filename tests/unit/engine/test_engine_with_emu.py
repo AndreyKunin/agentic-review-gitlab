@@ -237,7 +237,7 @@ async def test_a_resumed_review_reuses_saved_steps(
 async def test_a_secret_never_reaches_the_model(
     emulator: Emulator, http: httpx.AsyncClient, repo: Path
 ) -> None:
-    value = "AKIAZZZZEXAMPLESECRET1"
+    value = "AKIAQX4RZ7TW2YB3NM5K"  # random-looking: a placeholder (EXAMPLE) is not raised
     git_commits.branch_from(repo, "with-secret", "refs/heads/planted")
     commit = git_commits.commit(
         repo, "with-secret", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"}

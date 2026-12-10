@@ -204,7 +204,7 @@ def test_f_bud_01_a_low_review_limit_gives_a_partial_review(env: Harness) -> Non
 def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> None:
     from tests.support import git_commits
 
-    value = "AKIAZZZZEXAMPLESECRET1"
+    value = "AKIAQX4RZ7TW2YB3NM5K"  # random-looking: a placeholder such as ...EXAMPLE... is not raised
     env.scenario(SCENARIO)
     mr = env.mr()
     commit = git_commits.commit(mr.repo, "planted", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"})
@@ -227,6 +227,34 @@ def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> Non
     )
     assert value not in json.dumps(env.inspect(mr)) and value not in job.out
     assert any("Secret in the code: AWS access token" in t["notes"][0]["body"] for t in env.threads(mr))
+
+
+def test_f_sec_07b_a_placeholder_secret_is_listed_not_raised(env: Harness) -> None:
+    from tests.support import git_commits
+
+    value = "AKIAIOSFODNN7EXAMPLE"  # AWS's documented example key
+    env.scenario(FIX_SCENARIO)
+    mr = env.mr()
+    commit = git_commits.commit(mr.repo, "planted", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"})
+    env.update(mr)
+    pipeline = env.pipeline(mr, commit, {"secret_detection": {"secret_detection":
+        {
+            "scan": {"type": "secret_detection"},
+            "vulnerabilities": [
+                {"name": "AWS access token", "raw_source_code_extract": value, "severity": "Critical",
+                 "location": {"file": "services/pipeline/config.py", "start_line": 1,
+                              "commit": {"sha": commit}}}
+            ],
+        }
+    }})  # fmt: skip
+    job = env.run(mr, env={"CI_PROJECT_ID": str(mr.project_id), "CI_PIPELINE_ID": str(pipeline)})
+    assert job.code == 0, job.out + job.err  # nothing blocks
+    assert not any("Secret in the code" in t["notes"][0]["body"] for t in env.threads(mr))
+    summary = env.summary(mr) or ""
+    assert (
+        "look like placeholders, not raised:** AWS access token in `services/pipeline/config.py:1`" in summary
+    )
+    assert "the value contains 'EXAMPLE'" in summary and value not in summary
 
 
 def test_f_sec_08_no_secret_report_warns(env: Harness) -> None:

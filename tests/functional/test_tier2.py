@@ -12,7 +12,7 @@ from typing import Any
 from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES, PLANTED
 from tests.functional.harness import SERVICE_NAME, Harness
 from tests.functional.test_tier1 import FIX_SCENARIO
-from tests.unit.engine.test_engine_with_emu import SCENARIO
+from tests.unit.engine.test_engine_with_emu import SCENARIO, rule, tool
 
 BLOCKED = "❌ 1 blocking issue — pipeline failed (gate.mode: blocking, gate.fail_on: critical)"
 
@@ -64,14 +64,31 @@ def test_f_gate_04_a_fix_unblocks_and_f_gate_03_later_pipelines_need_no_review(s
     assert later.code == 0 and "not_needed" in later.out and len(service.llm_requests()) == calls
 
 
-def test_f_gate_05_a_person_accepting_the_blocker_clears_the_gate_without_the_model(service: Harness) -> None:
+def test_f_gate_05_a_blocker_resolved_without_a_reason_is_reopened_without_the_model(
+    service: Harness,
+) -> None:
     mr = blocked(service)
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
     service.person(mr, sql["id"], "resolve")
     calls = len(service.llm_requests())
     rerun = service.submit(mr, env={"CI_JOB_ID": "4"})
+    assert rerun.code == 1, rerun.out + service.service_logs()[-2000:]
+    assert len(service.llm_requests()) == calls  # asked by code
+    sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
+    assert not sql["notes"][0]["resolved"] and "please reply why" in sql["notes"][-1]["body"]
+
+
+def test_f_gate_05_a_reason_that_holds_clears_the_gate(service: Harness) -> None:
+    mr = blocked(service)
+    sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
+    service.reply(mr, sql["id"], "The id is an integer checked by the router.")
+    service.person(mr, sql["id"], "resolve")
+    judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": "valid", "reason": "Checked."}])
+    service.scenario({"rules": [rule("replies", judged)]})
+    calls = len(service.llm_requests())
+    rerun = service.submit(mr, env={"CI_JOB_ID": "4"})
     assert rerun.code == 0, rerun.out + service.service_logs()[-2000:]
-    assert len(service.llm_requests()) == calls
+    assert len(service.llm_requests()) == calls + 1  # the one judgment
 
 
 def test_f_gate_10_a_draft_fails_without_a_review(service: Harness) -> None:
@@ -399,7 +416,7 @@ def test_sigterm_drains_the_service(service: Harness) -> None:
 def _secret_mr(service: Harness) -> tuple[Any, str, dict[str, Any]]:
     from tests.support import git_commits
 
-    value = "AKIAZZZZEXAMPLESECRET1"
+    value = "AKIAQX4RZ7TW2YB3NM5K"  # random-looking: a placeholder such as ...EXAMPLE... is not raised
     service.scenario(SCENARIO)
     mr = service.mr()
     commit = git_commits.commit(mr.repo, "planted", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"})

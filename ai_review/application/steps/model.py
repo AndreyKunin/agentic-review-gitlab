@@ -97,6 +97,7 @@ class SecretLocation(_Data):
     file: str
     line: int | None
     commit: str | None
+    placeholder: str | None = None  # why it looks like a placeholder (domain/placeholders.py): not raised
 
 
 # ── step 1: filter and compress (redesign, plan R1) ─────────────────────────
@@ -149,6 +150,11 @@ class PreparedReview(_Data):
     target_sha: str
     changed_files: tuple[ChangedFileData, ...]  # in the review range, without ignored paths
     ignored_files: tuple[str, ...]
+    # a re-review: files changed since the last review only because the target branch was merged in — not
+    # part of the MR's own diff, so not reviewed
+    from_target: tuple[str, ...] = ()
+    # files the last review left unread (partial): in changed_files with their whole MR diff, merge_base..head
+    carried: tuple[str, ...] = ()
     open_findings: tuple[OpenFinding, ...]
     secrets: tuple[SecretLocation, ...]
     secret_detection_ran: bool
@@ -157,6 +163,11 @@ class PreparedReview(_Data):
     @property
     def changed_paths(self) -> frozenset[str]:
         return frozenset(f.path for f in self.changed_files)
+
+    def base_of(self, path: str) -> str:
+        """Where a file's reviewed diff starts: the merge base for a file carried from a partial review,
+        else the review range's start."""
+        return self.merge_base if path in self.carried else self.base_sha
 
 
 # ── step 1: scope ────────────────────────────────────────────────────────────
@@ -314,7 +325,7 @@ class TriageResult(_Data):
 
 # ── step 3: gather context (redesign, plan R3) ───────────────────────────────
 
-ContextKind = Literal["function", "definition", "callers", "outline", "lines"]
+ContextKind = Literal["function", "definition", "callers", "outline", "lines", "finding"]
 
 
 class ContextItem(_Data):
@@ -329,6 +340,8 @@ class GatheredContext(_Data):
 
     items: tuple[ContextItem, ...]
     notes: tuple[str, ...] = ()  # requests that found nothing, were refused or were cut
+    # a re-review: each open finding with the MR's change around it (or the code at the head)
+    findings: tuple[ContextItem, ...] = ()
 
 
 class TokenEstimate(_Data):
@@ -540,7 +553,8 @@ class Rejection(_Data):
 
 class Recheck(_Data):
     id: str
-    status: Literal["still_present", "fixed", "obsolete"]
+    # placeholder: a secret-detection finding whose value looks like a placeholder (decided by code)
+    status: Literal["still_present", "fixed", "obsolete", "placeholder"]
     line: int | None
     reason: str
 
@@ -582,6 +596,38 @@ class ExpansionData(_Data):
     allowed: bool
 
 
+# ── people's reasons for resolving a thread (steps/replies.py) ─────────────
+
+
+class ItemJudgment(_Data):
+    id: Text = Field(max_length=20, description="The thread's label, e.g. R1.")
+    verdict: Literal["valid", "invalid"] = Field(
+        description="valid: the reason shows the finding needs no fix (not a real problem, already handled, "
+        "or an accepted trade-off the team's rules allow); invalid: the problem stands."
+    )
+    reason: Text = Field(
+        max_length=800, description="Why, in one or two sentences, for the people in the thread."
+    )
+
+
+class JudgmentsSubmission(_Data):
+    judgments: list[ItemJudgment] = Field(max_length=100, description="One per thread (R1, R2, ...).")
+
+
+class ReplyJudgment(_Data):
+    """What the reviewer decided about a thread a person resolved."""
+
+    id: str  # the finding
+    outcome: Literal["accepted", "disputed", "no_reason"]  # no_reason: resolved without a reply
+    reason: str = ""
+
+
+class RepliesResult(_Data):
+    judgments: tuple[ReplyJudgment, ...] = ()
+    usage: UsageData = UsageData()
+    calls: int = 0
+
+
 class EngineResult(_Data):
     prepared: PreparedReview
     scope: ScopeResult | None  # None: recheck only
@@ -594,3 +640,5 @@ class EngineResult(_Data):
     review: ReviewResult | None = None
     investigations: tuple[InvestigationData, ...] = ()  # child agents (plan R5)
     filtered: tuple[FilteredFile, ...] = ()  # step 1's noise and the project's ignored files (summary note)
+    replies: RepliesResult = RepliesResult()  # people's reasons for resolving threads, judged
+    unread: tuple[str, ...] = ()  # files this review could not read closely: the next review reads them

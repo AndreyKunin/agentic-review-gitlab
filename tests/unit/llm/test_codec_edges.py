@@ -58,6 +58,21 @@ def test_anthropic_prefix_cache_marks_system_and_last_tool() -> None:
     assert body["tools"][1]["cache_control"] == {"type": "ephemeral"}
 
 
+def test_anthropic_prefix_cache_marks_the_first_message_too() -> None:
+    """The first message is the large, stable part of a step (the review sends ~70k tokens on every turn):
+    it must end with a cache mark, or each turn pays for it in full (found on MR !5, 2026-12-09)."""
+    first = Message(role="user", parts=(TextPart("the diff"), TextPart("submit now")))
+    reply = Message(role="assistant", parts=(TextPart("ok"),))
+    later = Message(role="user", parts=(TextPart("more"),))
+    body = anthropic_messages.encode_request(_request(first, reply, later, cache_hint=CacheHint.PREFIX))
+    blocks = body["messages"][0]["content"]
+    assert "cache_control" not in blocks[0]
+    assert blocks[1]["cache_control"] == {"type": "ephemeral"}  # the end of the first message
+    assert "cache_control" not in json.dumps(body["messages"][1:])
+    plain = anthropic_messages.encode_request(_request(first, reply, later))
+    assert "cache_control" not in json.dumps(plain)  # no hint, no mark
+
+
 def test_anthropic_skips_empty_text_and_empty_turns() -> None:
     refused = Message(role="assistant", parts=(TextPart(""),))
     body = anthropic_messages.encode_request(_request(USER, refused, USER))

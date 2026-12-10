@@ -4,7 +4,9 @@
 rejected when its fingerprint is already tracked in the MR (a thread, a row, or accepted by a person) or when
 its line is not in the diff of the review range. An open finding whose file is gone is obsolete; one whose
 evidence (whitespace ignored) is still in the file is still present. Secret-detection findings are facts from
-the scanner and are confirmed as they are.
+the scanner and are confirmed as they are; an open one whose value now looks like a placeholder
+(``domain/placeholders.py``) is no longer raised (``placeholder``). Binary-file findings (``prepare``) are
+facts too: an open one is still present while its file is binary at the head.
 
 **In groups.** Everything else is checked by ``model.verifier_model`` in as few conversations as fit:
 everything in one when it holds at most ``review.verify.max_items_per_call`` items and
@@ -17,7 +19,7 @@ partial).
 """
 
 import asyncio
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from ai_review.application import prompts
@@ -34,6 +36,7 @@ from ai_review.application.steps.model import (
     VerdictsSubmission,
     VerifyResult,
 )
+from ai_review.application.steps.prepare import BINARY_KEY, range_diff
 from ai_review.domain.code import render, snippet
 from ai_review.domain.diff import FileDiff, estimate_tokens, split_diff
 from ai_review.domain.findings import Severity
@@ -44,6 +47,7 @@ VERIFY_TURNS = 3  # a group may read a little more before it answers
 DIFF_BYTES = 16_000_000
 BLOB_BYTES = 2_000_000
 CODE_LINES, CODE_MARGIN = 80, 15  # the code shown with each item
+BINARY_PROBE_BYTES = 8_000
 
 
 def merge_duplicates(candidates: Sequence[FindingData]) -> list[FindingData]:
@@ -137,14 +141,13 @@ async def verify(
     candidates: Sequence[FindingData],
     secret_findings: Sequence[FindingData],
     tracked_ids: Collection[str],
+    placeholders: Mapping[str, str] | None = None,
 ) -> VerifyResult:
     review_range = ReviewRange(base=prepared.base_sha, head=prepared.head_sha)
     files: dict[str, FileDiff] = {}
     if prepared.changed_files:
-        diff = await context.workspace.diff(
-            prepared.base_sha, prepared.head_sha, [f.path for f in prepared.changed_files], 3, DIFF_BYTES
-        )
-        files = split_diff(diff.text)
+        paths = [f.path for f in prepared.changed_files]
+        files = split_diff(await range_diff(context.workspace, prepared, paths, 3, DIFF_BYTES))
     heads: dict[tuple[str, str], list[str] | None] = {}
 
     async def lines_at(ref: str, path: str) -> list[str] | None:
@@ -156,6 +159,14 @@ async def verify(
                 content, _ = await context.workspace.read_blob(entry.object_id, BLOB_BYTES)
                 heads[(ref, path)] = content.decode("utf-8", errors="replace").splitlines()
         return heads[(ref, path)]
+
+    async def binary_at(ref: str, path: str) -> bool:
+        """Git's test: a NUL byte in the first 8 000 bytes."""
+        entry = await context.workspace.entry(ref, path)
+        if entry is None or entry.kind != "file":
+            return False
+        content, _ = await context.workspace.read_blob(entry.object_id, BINARY_PROBE_BYTES)
+        return b"\0" in content[:BINARY_PROBE_BYTES]
 
     async def code(ref: str, path: str, line: int | None) -> str:
         lines = await lines_at(ref, path)
@@ -174,12 +185,23 @@ async def verify(
         elif candidate.file not in files or not files[candidate.file].allows(candidate.line, candidate.side):
             rejected.append(Rejection(id=candidate.id, reason="outside the review range"))
         else:
-            ref = prepared.head_sha if candidate.side == "new" else prepared.base_sha
+            ref = prepared.head_sha if candidate.side == "new" else prepared.base_of(candidate.file)
             text = _describe(candidate) + await code(ref, candidate.file, candidate.line)
             items.append(Item(f"C{len(items) + 1}", candidate.file, text, candidate=candidate))
     rechecked: list[Recheck] = []
     opens = 0
     for finding in prepared.open_findings:
+        if placeholders and finding.id in placeholders:
+            reason = f"the value looks like a placeholder: {placeholders[finding.id]}"
+            rechecked.append(Recheck(id=finding.id, status="placeholder", line=finding.line, reason=reason))
+            continue
+        if finding.key == BINARY_KEY and await binary_at(prepared.head_sha, finding.file):
+            rechecked.append(
+                Recheck(
+                    id=finding.id, status="still_present", line=None, reason="the binary file is still here"
+                )
+            )
+            continue
         lines = await lines_at(prepared.head_sha, finding.file)
         if lines is None:
             rechecked.append(

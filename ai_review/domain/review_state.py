@@ -115,10 +115,19 @@ class ReviewState:
     gate_sha: str | None  # commit of the deciding gate check; None while the gate is NONE
     last_reviewed_sha: str | None
     findings: Mapping[FindingId, TrackedFinding]
+    # files a partial review could not read closely (too large to read whole, or stopped before the review):
+    # the next review reads their whole MR diff (user decision 2026-12-09)
+    unread: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if (self.gate is GateState.NONE) != (self.gate_sha is None):
             raise ValueError("gate_sha is set exactly when the gate is blocked or clear")
+        if len(self.unread) > MAX_UNREAD:
+            raise ValueError(f"unread lists more than {MAX_UNREAD} files")
+        if any(not is_clean_repository_path(p) for p in self.unread) or len(set(self.unread)) != len(
+            self.unread
+        ):
+            raise ValueError("unread holds a path that is not a clean repository path, or one twice")
         _require_sha(self.gate_sha, "gate_sha")
         _require_sha(self.last_reviewed_sha, "last_reviewed_sha")
         for finding_id, finding in self.findings.items():
@@ -141,6 +150,8 @@ _BLOCK_SUFFIX = " -->"
 _BLOCK = re.compile(re.escape(_BLOCK_PREFIX) + r"(.*?)" + re.escape(_BLOCK_SUFFIX), re.DOTALL)
 
 _TOP_KEYS = frozenset({"v", "gate", "gate_sha", "last_reviewed_sha", "findings"})
+_OPTIONAL_TOP_KEYS = frozenset({"unread"})  # written only when there is some: older readers know no more
+MAX_UNREAD = 2000  # files a state block lists as unread
 _FINDING_KEYS = frozenset(
     {"severity", "state", "file", "line", "title", "key", "evidence", "thread", "state_changed_sha"}
 )
@@ -166,7 +177,7 @@ type StateBlockResult = StateBlockFound | StateBlockMissing | StateBlockUnreadab
 
 def encode_state_block(state: ReviewState) -> str:
     """The hidden comment for the summary note: one line, deterministic, safe inside ``<!-- -->``."""
-    payload = {
+    payload: dict[str, Any] = {
         "v": STATE_BLOCK_VERSION,
         "gate": state.gate.value,
         "gate_sha": state.gate_sha,
@@ -186,6 +197,8 @@ def encode_state_block(state: ReviewState) -> str:
             for finding_id, f in sorted(state.findings.items())
         },
     }
+    if state.unread:
+        payload["unread"] = list(state.unread)
     text = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
     # No '>' may appear inside the comment, or text such as '-->' in a title would end it early.
     # '<' and '>' only occur inside JSON strings here, where \u escapes are equivalent.
@@ -220,8 +233,11 @@ def _parse_state(payload: Any) -> ReviewState:
     version = payload.get("v")
     if type(version) is not int or version != STATE_BLOCK_VERSION:
         raise _Invalid(f"the state block version is missing or not {STATE_BLOCK_VERSION}")
-    if set(payload) != _TOP_KEYS:
+    if not _TOP_KEYS <= set(payload) <= _TOP_KEYS | _OPTIONAL_TOP_KEYS:
         raise _Invalid("the state block has missing or unknown keys")
+    unread = payload.get("unread", [])
+    if not isinstance(unread, list) or not all(isinstance(p, str) for p in unread):
+        raise _Invalid("unread: not a list of paths")
     findings_payload = payload["findings"]
     if not isinstance(findings_payload, dict):
         raise _Invalid("findings: not a JSON object")
@@ -235,6 +251,7 @@ def _parse_state(payload: Any) -> ReviewState:
             gate_sha=_optional_str(payload["gate_sha"], "gate_sha"),
             last_reviewed_sha=_optional_str(payload["last_reviewed_sha"], "last_reviewed_sha"),
             findings=findings,
+            unread=tuple(unread),
         )
     except ValueError as error:
         raise _Invalid(f"inconsistent state: {_field_of(error)}") from None
@@ -309,7 +326,7 @@ def encode_finding_details(finding: TrackedFinding) -> str:
     It lets a lost or unreadable state block be rebuilt from the threads (design §4.5). Escaped like the
     state block, so no text in it can end the comment early.
     """
-    payload = {
+    payload: dict[str, Any] = {
         "v": STATE_BLOCK_VERSION,
         "severity": finding.severity.value,
         "file": finding.file,

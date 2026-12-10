@@ -2,7 +2,10 @@
 
 **The first message**, in a fixed order so its start is the same on every turn (providers' prompt caches serve
 it): what the MR does (triage's summary), the changes to read closely — focus hunks, riskiest first, with
-their numbered lines — then the code they depend on (step 3), then the change map of the whole MR. The
+their numbered lines — then, in a re-review, the open findings with the MR's change around them, then the
+code the changes depend on (step 3), then the change map of the reviewed range. A re-review says so first:
+it shows only the changes since the last review (user decision 2026-12-09); the model fetches anything else
+with its tools. The
 rules are in the system prompt. Everything is redacted.
 
 **Too large to read whole (D2).** The focus hunks and the context may take at most
@@ -56,8 +59,23 @@ def diff_budget(context: EngineContext) -> int:
     return configured if configured is not None else context.capabilities.context_window_tokens // 2
 
 
+def re_review_note(prepared: PreparedReview) -> str:
+    """What a re-review's first message says first."""
+    return (
+        f"This is a re-review. The changes below are only those since the last review (commit "
+        f"{prepared.base_sha[:8]}): the merge request's earlier changes were reviewed then, and its open "
+        "findings are tracked and rechecked separately — do not report them again. Each open finding is "
+        "shown with the merge request's change around it, so you can tell whether the new commits touch "
+        "it. Fetch any other code you need with the tools (git_diff, read_file, find_usages, ...)."
+    )
+
+
 def first_message(
-    triage: TriageResult, change: CompressedChange, gathered: GatheredContext, budget: int
+    triage: TriageResult,
+    change: CompressedChange,
+    gathered: GatheredContext,
+    budget: int,
+    prepared: PreparedReview | None = None,
 ) -> tuple[str, tuple[str, ...]]:
     """The review's first message and the focus files it could not hold (D2)."""
     files = {f.path: f for f in change.files}
@@ -79,6 +97,14 @@ def first_message(
             continue
         focus_blocks.append(block)
         used += size
+    finding_blocks: list[str] = []
+    for item in gathered.findings:  # before other context: the review must see what is still open
+        block = f"### {item.title}\n{item.text}"
+        size = estimate_tokens(block)
+        if used + size > budget:
+            continue
+        finding_blocks.append(block)
+        used += size
     context_blocks: list[str] = []
     for item in gathered.items:
         block = f"### {item.title} — {item.file}\n{item.text}"
@@ -87,8 +113,16 @@ def first_message(
             continue
         context_blocks.append(block)
         used += size
-    sections = [f"## What the merge request does\n{triage.summary}"]
+    sections = []
+    if prepared is not None and prepared.kind == "re_review":
+        sections.append(f"## Re-review\n{re_review_note(prepared)}")
+    sections.append(f"## What the merge request does\n{triage.summary}")
     sections.append("## Changes to read closely, riskiest first\n" + ("\n\n".join(focus_blocks) or "(none)"))
+    if finding_blocks:
+        sections.append(
+            "## Open findings of earlier reviews, with the merge request's change around them\n"
+            + "\n\n".join(finding_blocks)
+        )
     if context_blocks:
         sections.append("## Code these changes depend on\n" + "\n\n".join(context_blocks))
     if gathered.notes:
@@ -99,7 +133,9 @@ def first_message(
             + "\n".join(f"- {p}" for p in not_read)
             + "\nTheir hunks are fetched with git_diff only if a change above depends on them."
         )
-    sections.append(f"## Every change of the merge request\n{change_map(change)}")
+    re_review = prepared is not None and prepared.kind == "re_review"
+    since = " since the last review" if re_review else " of the merge request"
+    sections.append(f"## Every change{since}\n{change_map(change)}")
     return "\n\n".join(sections), tuple(not_read)
 
 
@@ -135,7 +171,7 @@ def review_request(
     gathered: GatheredContext,
     investigations: Investigations | None = None,
 ) -> ReviewRequest:
-    message, not_read = first_message(triage, change, gathered, diff_budget(context))
+    message, not_read = first_message(triage, change, gathered, diff_budget(context), prepared)
     review_range = ReviewRange(base=prepared.base_sha, head=prepared.head_sha)
     extra: list[Tool] = (
         [investigations]

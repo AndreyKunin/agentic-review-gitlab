@@ -4,7 +4,8 @@
    rebuilt from the threads).
 2. Plan every finding's new state and the thread actions (``application/threads.py``).
 3. Post them as one batch review: new threads, replies that resolve fixed or obsolete threads, replies that
-   reopen reappeared ones (the GitLab client deletes the bot's leftover drafts first).
+   reopen reappeared ones or ones resolved without a reason that holds, replies that accept a person's reason
+   (the GitLab client deletes the bot's leftover drafts first).
 4. Edit the one summary note: the current table of findings and the hidden state block.
 
 Repeating the step changes nothing that is already there. Text that comes from the model or the MR is escaped
@@ -20,7 +21,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from ai_review.application.steps.model import ChangedFileData, EngineResult, FindingData
-from ai_review.application.threads import Change, ThreadPlan, ThreadRules, plan_threads
+from ai_review.application.threads import (
+    ASKED_MARKER,
+    OBJECTION_MARKER,
+    Change,
+    ThreadPlan,
+    ThreadReply,
+    ThreadRules,
+    plan_threads,
+)
 from ai_review.domain.findings import FindingState, Severity
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import (
@@ -103,13 +112,36 @@ def thread_body(finding: FindingData, *, placed: bool) -> str:
     return "\n\n".join(parts)
 
 
-def reply_body(kind: str, head_sha: str) -> str:
+AGAIN = "If you still disagree, resolve the thread again: the finding is then accepted."
+ASK_REASON = (
+    "↩️ Reopened: please reply why this finding needs no fix, then resolve the thread. The reviewer checks "
+    "the "
+    "reason at the next review."
+)
+
+
+def reply_body(kind: str, head_sha: str, reason: str = "") -> str:
     short = head_sha[:7]
+    said = safe_text(" ".join(reason.split()))
     return {
         "fixed": f"✅ Fixed in `{short}`.",
         "obsolete": f"No longer applies: the code was changed or removed in `{short}`.",
         "reappeared": f"⚠️ Reappeared in `{short}`.",
+        "placeholder": f"✅ Not raised any more: {said}. The summary note still lists it.",
+        "accepted": f"👍 Accepted: {said}",
+        "disputed": f"↩️ Reopened: the reason given does not hold. {said}\n\n{AGAIN}\n\n{OBJECTION_MARKER}",
+        "ask_reason": f"{ASK_REASON}\n\n{ASKED_MARKER}",
     }[kind]
+
+
+def reply_item(reply: ThreadReply, head_sha: str) -> Reply:
+    """The reply's note and what it does to its thread."""
+    body = reply_body(reply.kind, head_sha, reply.reason)
+    if reply.kind in ("reappeared", "disputed", "ask_reason"):
+        return Reply(reply.discussion_id, body, reopen=True)
+    if reply.kind == "accepted":
+        return Reply(reply.discussion_id, body)  # a person resolved it: it stays so
+    return Reply(reply.discussion_id, body, resolve=True)
 
 
 def position(finding: FindingData, files: Sequence[ChangedFileData]) -> LinePosition | None:
@@ -127,12 +159,7 @@ def review_items(plan: ThreadPlan, result: EngineResult) -> list[ReviewItem]:
     for finding in plan.new_threads:
         where = position(finding, result.prepared.changed_files)
         items.append(NewThread(FindingId(finding.id), thread_body(finding, placed=where is not None), where))
-    for reply in plan.replies:
-        body = reply_body(reply.kind, head)
-        if reply.kind == "reappeared":
-            items.append(Reply(reply.discussion_id, body, reopen=True))
-        else:
-            items.append(Reply(reply.discussion_id, body, resolve=True))
+    items.extend(reply_item(reply, head) for reply in plan.replies)
     return items
 
 
@@ -149,6 +176,8 @@ def state_text(finding: TrackedFinding, change: Change, head_sha: str) -> str:
             return f"⚠️ reappeared in `{head_sha[:7]}`"
         if change == "still_open":
             return f"still open in `{head_sha[:7]}`"
+        if change == "reopened":
+            return f"↩️ reopened in `{head_sha[:7]}`"
         return "open" + ("" if finding.has_thread else " (summary only)")
     return _STATE_TEXT[finding.state].format(sha=(finding.state_changed_sha or head_sha)[:7])
 
@@ -216,12 +245,21 @@ def summary_note(result: EngineResult, plan: ThreadPlan, extras: SummaryExtras =
             for i in result.investigations
         )
         parts.append(f"**Investigations:** {asked}")
+    placeholders = [s for s in prepared.secrets if s.placeholder]
+    if placeholders:
+        named = " · ".join(
+            f"{cell(s.rule)} in {_where(s.file, s.line)} ({cell(s.placeholder or '')})" for s in placeholders
+        )
+        parts.append(f"**Secret detection matches that look like placeholders, not raised:** {named}")
     if not prepared.secret_detection_ran:
         parts.append(NO_SECRET_SCAN)
     if extras.verdict:
         parts.append(f"**Verdict:** {extras.verdict}")
     parts.extend(extras.notes)
-    parts.append("<sub>Resolve a thread to accept its finding.</sub>")
+    parts.append(
+        "<sub>A finding needs no fix? Reply why in its thread, then resolve it: the reviewer checks the "
+        "reason.</sub>"
+    )
     return "\n\n".join(parts)
 
 
@@ -263,6 +301,7 @@ async def publish(
         rechecked=result.verify.rechecked,
         rules=rules,
         head_sha=result.prepared.head_sha,
+        judgments=result.replies.judgments,
     )
     prepared = result.prepared
     diff_refs = mr.diff_refs or DiffRefs(
@@ -273,7 +312,11 @@ async def publish(
     if decide is not None:
         gate, gate_sha, verdict = decide(plan, loaded)
     state = ReviewState(
-        gate=gate, gate_sha=gate_sha, last_reviewed_sha=prepared.head_sha, findings=plan.findings
+        gate=gate,
+        gate_sha=gate_sha,
+        last_reviewed_sha=prepared.head_sha,
+        findings=plan.findings,
+        unread=result.unread,  # read by the next review (user decision 2026-12-09)
     )
     notes = extras.notes
     if loaded.origin == "rebuilt":

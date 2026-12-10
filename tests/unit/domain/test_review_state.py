@@ -371,3 +371,52 @@ def test_decoded_ids_are_finding_ids() -> None:
     result = decode_state_block(encode_state_block(_state()))
     assert isinstance(result, StateBlockFound)
     assert set(result.state.findings) == {FindingId(ID), FindingId(FIXED_ID)}
+
+
+# ── files a partial review left unread (user decision 2026-12-09) ────────────
+
+
+def _with_unread(*paths: str) -> ReviewState:
+    s = _state()
+    return ReviewState(
+        gate=s.gate, gate_sha=s.gate_sha, last_reviewed_sha=s.last_reviewed_sha, findings=s.findings,
+        unread=paths,
+    )  # fmt: skip
+
+
+def test_unread_files_round_trip_and_are_written_only_when_there_are_some() -> None:
+    state = _with_unread("services/a.py", "docs/b.md")
+    encoded = encode_state_block(state)
+    assert '"unread":["services/a.py","docs/b.md"]' in encoded
+    assert decode_state_block(encoded) == StateBlockFound(state=state)
+    assert '"unread"' not in encode_state_block(_state())  # a reader of the older block format still reads it
+
+
+def test_a_block_without_unread_reads_as_none() -> None:
+    payload = json.loads(encode_state_block(_state())[len("<!-- ai-review:state ") : -len(" -->")])
+    assert "unread" not in payload
+    found = decode_state_block(f"<!-- ai-review:state {json.dumps(payload)} -->")
+    assert isinstance(found, StateBlockFound) and found.state.unread == ()
+
+
+@pytest.mark.parametrize(
+    ("unread", "reason"),
+    [
+        ("a.py", "unread: not a list of paths"),
+        ([1], "unread: not a list of paths"),
+        (["../etc/passwd"], "inconsistent state"),
+        (["a.py", "a.py"], "inconsistent state"),
+    ],
+)
+def test_a_bad_unread_list_makes_the_block_unreadable(unread: Any, reason: str) -> None:
+    payload = json.loads(encode_state_block(_state())[len("<!-- ai-review:state ") : -len(" -->")])
+    payload["unread"] = unread
+    found = decode_state_block(f"<!-- ai-review:state {json.dumps(payload)} -->")
+    assert isinstance(found, StateBlockUnreadable) and found.reason.startswith(reason)
+
+
+def test_unread_is_capped() -> None:
+    from ai_review.domain.review_state import MAX_UNREAD
+
+    with pytest.raises(ValueError, match="more than"):
+        _with_unread(*(f"f{n}.py" for n in range(MAX_UNREAD + 1)))

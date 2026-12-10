@@ -12,7 +12,8 @@ the flowchart's answers):
 6. this commit was already gate-checked with a final outcome → that outcome, ``reused`` — unless it was
    blocked and a person has since resolved or deleted a blocking thread, or no open blocking finding is left
    in the state block (``review_orchestrator.blocker_accepted``): then a re-review, which on the same commit
-   only rechecks and needs no model call (F-GATE-05, I-RACE-03);
+   only rechecks and judges why threads were resolved: a model call only when people replied (F-GATE-05,
+   I-RACE-03);
 7. gate state *none* → full review; *blocked* (or ``every_push`` with new commits) → re-review; *clear* →
    pass, ``not_needed``.
 
@@ -77,7 +78,7 @@ def plan_gate_check(
         return GatePlan(GateDecision.DRAFT, outcome, None, "gate.draft")
     gate = state.gate if state is not None else GateState.NONE
     if state is not None and gate is GateState.BLOCKED and state.gate_sha == head_sha and blocker_accepted:
-        # a person resolved or deleted a blocking thread since: recheck without new commits (no model call)
+        # a person resolved or deleted a blocking thread since: recheck without new commits, judge the reasons
         return GatePlan(GateDecision.RE_REVIEW, None, "re_review")
     if state is not None and gate is not GateState.NONE and state.gate_sha == head_sha:
         outcome = GateOutcome.BLOCK if gate is GateState.BLOCKED and config.blocking else GateOutcome.PASS

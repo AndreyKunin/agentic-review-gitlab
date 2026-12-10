@@ -45,7 +45,10 @@ PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 FAKE_VALUES: dict[str, str] = {
     "AKIAIOSFODNN7EXAMPLE": "AWS's documented example key id; redaction and schema tests",
     "AKIAZZZZEXAMPLESECRET1": "planted secret of the samples (tests/fixtures, F-SEC-*)",
-    "AKIAQX4RZ7TW2YB3NM5K": "planted key of the recorder's Secret Detection pipeline (record_gitlab.py)",
+    "AKIAQX4RZ7TW2YB3NM5K": (
+        "a planted key that does not look like a placeholder: the recorder's Secret Detection pipeline "
+        "(record_gitlab.py), prepare and engine tests of a raised secret"
+    ),
     "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789": "secret-looking value rejected by the schema",
     "sk-ant-api03-SECRETSECRETSECRETSECRET": "loader test: a value that must never be echoed",
     "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX": "secret-looking value rejected by the schema",

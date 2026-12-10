@@ -100,3 +100,9 @@ def test_prompts_name_their_step_and_default_focus() -> None:
     assert "Rule A" in with_rules and "a breach of a team rule is a real finding" in with_rules
     assert prompts.SEVERITY_RUBRIC in systems["review"] and prompts.SEVERITY_RUBRIC in systems["verify"]
     assert all(prompts.NOT_FOR_LINTERS in systems[s] for s in ("triage", "review", "investigate"))
+    # the steps with tools are asked to batch their calls: each reply sends the whole conversation again
+    assert all(prompts.BATCH_TOOL_CALLS in systems[s] for s in ("review", "investigate"))
+    assert "several tool calls in one reply (up to 8)" in prompts.BATCH_TOOL_CALLS
+    # credential-shaped test data is no finding: the review does not report it, the verifier rejects it
+    assert prompts.PLACEHOLDER_SECRETS in systems["review"] and "Do not report it." in systems["review"]
+    assert "plainly test data" in systems["verify"] and "Reject such a finding." in systems["verify"]

@@ -3,7 +3,7 @@
 AI Code Review gives every merge request (MR) a first review by an AI model. The review appears in the MR the
 way a colleague's would: a comment thread on each problem found, and one summary comment. It looks only at what
 the MR changes. It runs as a job in the MR's pipeline, and a serious problem fails that pipeline until someone
-fixes it, or accepts it by resolving its thread.
+fixes it, or explains in its thread why it needs no fix and resolves the thread.
 
 Each team decides in a small file in its own repository whether the reviewer runs, how strict it is, and which
 team rules it applies. The reviewer works with Anthropic, OpenAI, Google Gemini, AWS Bedrock, Azure OpenAI,
@@ -40,7 +40,7 @@ The words used in this document:
 | **Thread** | The comment thread the reviewer opens on the changed line of a finding. |
 | **Summary note** | One comment per MR that lists every finding and the review's outcome. The reviewer updates it on every review. |
 | **Gate** | The reviewer's verdict on the pipeline. **Blocked**: an important finding is still open, so the review job fails the pipeline. **Clear**: nothing is in the way. |
-| **Blocking finding** | A finding at or above the severity the project chose (default `critical`) whose thread is still unresolved. |
+| **Blocking finding** | A finding at or above the severity the project chose (default `critical`) that is still open: not fixed, and not accepted ([Disputing a finding](#disputing-a-finding)). |
 | **Adapter** | The part of the reviewer that talks to one kind of model provider. An installation uses exactly one adapter. |
 | **The reviewer image** | The Docker image that contains the reviewer. The reviewer is delivered only as this image: nothing of the reviewer goes into your GitLab projects or their version control. Every review job and the service run it. |
 | **Your project** | A project whose merge requests are reviewed. Its `.gitlab-ci.yml` gets the two AI review jobs. |
@@ -305,6 +305,54 @@ The jobs:
 - **`ai-review: review now`** is a manual job. Start it for an extra review at any time. It never fails the
   pipeline.
 
+#### What the job log shows
+
+While it reviews, the job writes a line per step and a line per model call: what it read, what it found, which
+tools the model asked for and how many tokens each call and each step spent. The last line is the verdict. For
+example:
+
+```
+ai-review: reviewing !4 at 78788f34 with <model> (time limit 32m)
+ai-review: prepare — 12 changed files, +340 -20 lines
+ai-review: filter — 11 files for the model; left out: 1 lockfile
+ai-review: triage call 1 — 4.2k input, 310 output; submits
+ai-review: triage — 5 files to read closely, 6 trivial; 4.2k input, 310 output tokens
+ai-review: review call 1 — 14.8k input, 120 output; asks for read_file x2, find_usages
+ai-review: review call 2 — 16.1k input (14.6k cached), 95 output; asks for investigate
+ai-review: investigate 1 call 1 — 3.2k input, 80 output; asks for grep
+ai-review: investigate 1 call 2 — 4.0k input (3.1k cached), 140 output; submits
+ai-review: review call 3 — 17.0k input (16.0k cached), 1.9k output; submits
+ai-review: review — 6 possible findings (3 model calls, 1 investigation); 55.1k input (33.7k cached), 2.3k output tokens
+ai-review: verify call 1 — 3.1k input, 420 output; submits
+ai-review: verify — 4 confirmed, 2 rejected; 3.1k input, 420 output tokens
+ai-review: replies call 1 — 2.2k input, 90 output; submits
+ai-review: replies — 2 resolved threads: 1 accepted, 1 resolved without a reason; 2.2k input, 90 output tokens
+ai-review: publish — 3 new threads, 1 accepted, 1 reopened (reason asked), summary updated
+ai-review: done in 3m12s — 64.6k input (33.7k cached), 3.1k output tokens in all
+ai-review: full_review — ❌ 1 blocking issue — pipeline failed
+```
+
+- **prepare**: the files the MR changes, or the changes since the last review (and how many files only the
+  merged target branch changed: those are left out).
+- **filter**: the files the model sees; lock files, generated and minified files and the like are left out.
+- **triage**: the files the model reads closely, and those it skips as trivial (documentation, formatting).
+- **review**: the possible findings, the model calls, and the questions handed to helper investigations.
+- **verify**: the possible findings confirmed or rejected by the double-check, and what became of earlier
+  findings (still present, fixed, obsolete, placeholder).
+- **replies**: the threads people resolved since the last review, and whether their reasons hold ([Disputing a
+  finding](#disputing-a-finding)). Shown only when there are some.
+- **publish**: the comment threads opened, and the earlier threads answered: fixed, obsolete, reappeared,
+  placeholder, accepted, or reopened.
+- **done**: the time and all tokens of the review. One token is about four characters of text.
+- **call**: one request to the model: its tokens, and what the model asked for — tools by name, `submits`
+  when it gave the step's answer. `cached`: the part of the input the provider served from its prompt cache.
+  Every call of a step sends the step's first message again; a cached repeat costs a tenth (Anthropic) and
+  counts a tenth against `AI_REVIEW_MAX_INPUT_TOKENS`.
+
+The lines never contain code, the text of a finding, a tool's arguments or a secret. When the job reuses an earlier verdict (the
+same commit was already checked), it reviews nothing and writes only the verdict. To see only the verdict, set
+`LOG_LEVEL` to `WARNING`; [Tier 1 settings](#tier-1-settings-cicd-variables) lists the levels.
+
 The review waits for the `secret_detection` job and reads its report from the pipeline. It also reads the
 reports of SAST, dependency scanning and Code Quality jobs (`artifacts:reports`) that finished before the review
 started. To make the review wait for one of them, add that job to `needs` in `.ai-review`:
@@ -382,7 +430,7 @@ cloud's usual variables:
 
 | Variable | Value | Default |
 |---|---|---|
-| `AI_REVIEW_MAX_INPUT_TOKENS` | Input tokens one review may use. A review that reaches it posts what it found so far, marked partial | `300000` |
+| `AI_REVIEW_MAX_INPUT_TOKENS` | Input tokens one review may use; tokens served from the provider's prompt cache count a tenth. A review that reaches it posts what it found so far, marked partial | `300000` |
 | `AI_REVIEW_MAX_OUTPUT_TOKENS` | Output tokens one review may use | `30000` |
 | `AI_REVIEW_MAX_CONCURRENCY` | Model calls one review may make at the same time. Lower it if the provider limits your rate | `4` |
 | `AI_REVIEW_MAX_WORKSPACE_MB` | Disk space for the review's copy of the repository, in MB | `1024` |
@@ -394,7 +442,7 @@ The time limit of a review is the job's: `timeout` in the AI review jobs.
 | Variable | Value | Default |
 |---|---|---|
 | `AI_REVIEW_PROJECT_FILE` | The name of the project settings file, relative to the repository root | `ai-review-rules.yaml` |
-| `LOG_LEVEL` | How much the job log shows: `DEBUG`, `INFO`, `WARNING` or `ERROR` | `WARNING` |
+| `LOG_LEVEL` | How much the job log shows. `INFO`: a line per review step and per model call, with the tokens spent and the tools the model asked for ([example](#what-the-job-log-shows)). `WARNING` or `ERROR`: only the verdict and problems. `DEBUG`: also every HTTP request to GitLab and the model | `INFO` |
 | `AI_REVIEW_SERVICE_URL` | Tier 2 only: the service's URL. When it is set the jobs ask the service instead of reviewing themselves, and ignore every model variable | — |
 
 The AI review jobs set `GITLAB_URL` to your GitLab's address and `GIT_STRATEGY` to `none` themselves; do not
@@ -434,7 +482,7 @@ secrets](#where-the-service-reads-its-secrets)):
 | `AI_REVIEW_PROJECT_FILE` | no | The name of the project settings file | `ai-review-rules.yaml` |
 | `AI_REVIEW_DATA_DIR` | no | The folder of the persistent volume | `/data` |
 | `AI_REVIEW_WORK_DIR` | no | The scratch folder for the reviews' copies of repositories | `/work` |
-| `LOG_LEVEL` | no | `DEBUG`, `INFO`, `WARNING` or `ERROR`. The log is one JSON object per line | `INFO` |
+| `LOG_LEVEL` | no | `DEBUG`, `INFO`, `WARNING` or `ERROR`. The log is one JSON object per line. `INFO` includes a line per review step and per model call, with the tokens spent; `DEBUG` adds every HTTP request to GitLab and the model | `INFO` |
 | `PORT` | no | The port the service listens on inside the container | `8080` |
 
 **Its folders** inside the container:
@@ -694,7 +742,7 @@ for your firewall or egress proxy (see [Network](#network)).
 
 | Setting | Meaning | Template |
 |---|---|---|
-| `budget.per_review.max_input_tokens` | Input tokens one review may use. A review that reaches it posts what it found, marked partial | `300000` |
+| `budget.per_review.max_input_tokens` | Input tokens one review may use; tokens served from the provider's prompt cache count a tenth. A review that reaches it posts what it found, marked partial | `300000` |
 | `budget.per_review.max_output_tokens` | Output tokens one review may use | `30000` |
 | `budget.per_review.timeout_min` | Minutes one review may take | `30` |
 | `budget.per_question.max_input_tokens` | Input tokens one answer to `/ai-review ask` may use | `200000` |
@@ -850,7 +898,7 @@ File patterns use `*` for any characters within a folder name and `**` for any n
 | The code must not leave the company | `external_processing: forbidden` |
 | Add a team rule | A line in `instructions` |
 | Skip one MR | The MR label `ai-review::skip` |
-| Accept a finding (wrong, or a risk you accept) | Resolve its thread, then rerun the pipeline |
+| Accept a finding (wrong, or a risk you accept) | Reply why in its thread, resolve the thread, then rerun the pipeline ([Disputing a finding](#disputing-a-finding)) |
 | A review now, without waiting for a pipeline | The manual job "ai-review: review now", or the comment `/ai-review` (Tier 2). Neither blocks |
 
 For operators:
@@ -870,18 +918,49 @@ For operators:
 **When it reviews.** The first pipeline of an MR that is ready gets a full review. If a blocking finding is
 open, the gate is **blocked** and the `ai-review` job fails the pipeline. Every later pipeline reviews again:
 it checks the open findings and reviews the new commits, until no blocking finding is left and the gate is
-**clear**. While the gate is clear, new commits are not reviewed automatically (with `triggers.pipeline:
-until_clear`); ask for a review when you want one. Retrying the job, or rerunning a pipeline without new
-commits, gives the same outcome again without a new review.
+**clear**. Such a re-review reads only what changed since the last review — not the whole MR again — plus,
+for each open finding, the MR's change around it; the model fetches any other code it needs. Files that
+changed only because the target branch was merged into the MR are left out. After a rebase or force-push the
+last reviewed commit is gone, so the MR gets a full review. When a review is partial because the MR is too
+large to read whole, the files it could not read closely are remembered in the summary note, and the next
+review reads them with their whole change — also a rerun or "review now" without new commits.
 
-**What blocks.** A finding at or above `gate.fail_on` (default `critical`) whose thread is unresolved. A thread
-stops blocking when the reviewer sees the problem is gone and resolves it ("✅ Fixed in …"), or when a person
-resolves or deletes it. Resolving a thread accepts the finding, as with a human reviewer. Whether open threads
-also prevent the merge is the project's own GitLab setting **All threads must be resolved**.
+**What blocks.** A finding at or above `gate.fail_on` (default `critical`) that is open. A finding stops
+blocking when the reviewer sees the problem is gone and resolves its thread ("✅ Fixed in …"), when the
+reviewer accepts the reason a person gave for resolving its thread, or when a person deletes the thread.
+Whether open threads also prevent the merge is the project's own GitLab setting **All threads must be
+resolved**.
 
 **Threads are updated, never repeated.** A finding keeps its thread from one review to the next. The reviewer
-resolves threads of fixed findings, closes threads whose code was deleted ("No longer applies"), and never
-reopens a thread a person resolved.
+resolves threads of fixed findings and closes threads whose code was deleted ("No longer applies"). It reopens
+a thread a person resolved only as [Disputing a finding](#disputing-a-finding) describes.
+
+#### Disputing a finding
+
+If a finding is wrong, or a risk your team accepts, reply in its thread why it needs no fix, then resolve the
+thread and rerun the pipeline. The next review reads your reply, the finding and the code around it, together
+with your team rules:
+
+- **The reason holds:** the finding is accepted and never raised again in this MR. The reviewer replies
+  "👍 Accepted: …" and the thread stays resolved.
+- **The reason does not hold:** the reviewer reopens the thread once and replies why ("↩️ Reopened: the reason
+  given does not hold. …"). The finding stays open. If you still disagree, resolve the thread again: the
+  finding is then accepted, and the reviewer does not argue a second time.
+- **No reply:** the reviewer reopens the thread and asks for the reason. This happens each time the thread is
+  resolved without a reply.
+
+A reason that holds says why the problem is not real (the value is test data, the path cannot be reached), where
+it is handled instead, or that it is a trade-off your team rules allow. "Later" or "not important" does not hold
+for a critical or high finding. Judging the replies is one small model call per review, made only when a
+person resolved a thread with a reply. Deleting a thread accepts its finding at once: there is nothing left to
+reopen.
+
+**Secrets that are test data.** GitLab Secret Detection reports any value that has the shape of a key. The
+reviewer raises no finding for a value that looks like a placeholder: it contains a word such as `EXAMPLE`,
+`FAKE`, `DUMMY` or `TEST`, it has a run of six sequential or repeated characters (`ABCDEF`, `123456`,
+`XXXXXX`) or a pattern repeated three times (`SECRETSECRETSECRET`), or its line says so outside the value
+(`# a fake token`, `placeholder`, `not a real key`). The summary note lists each such value with the reason, so
+people can still see it. A real key named like that is still in the Git history: rotate it.
 
 **Draft MRs** are not reviewed unless the project sets `triggers.review_drafts: true`. The job fails on a draft
 with a message; mark the MR ready, then rerun the pipeline.
@@ -917,8 +996,8 @@ the job, asks again.
 
 | Message starts with | What happened | What to do |
 |---|---|---|
-| ❌ … blocking issue … pipeline failed | Blocking findings are open | Fix them and push, or resolve the threads you accept and rerun the pipeline |
-| 💬 Findings posted; none blocks | Findings were posted, none blocks | Read the threads and resolve them |
+| ❌ … blocking issue … pipeline failed | Blocking findings are open | Fix them and push, or reply why in the threads you dispute, resolve them and rerun the pipeline |
+| 💬 Findings posted; none blocks | Findings were posted, none blocks | Read the threads; fix them, or reply why and resolve them |
 | ✅ No findings at or above … | Nothing important found | Nothing |
 | 💬 Advisory review | A review that never blocks: `gate.mode: advisory`, a fork MR, or a review on request | Read the threads |
 | ◐ Partial review: the … limit was reached | The review used its token or time limit; what it found so far is posted, and the message lists what it did not read | Tier 2: `/ai-review retry`. Tier 1: run the manual job. Or raise the limit |
@@ -943,7 +1022,7 @@ the job, asks again.
 | AI review is not enabled / not allowed for this project | `enabled: false`, or `external_processing: forbidden` (Tier 2 also: not enabled by default) | Change `ai-review-rules.yaml` on the target branch if you want reviews |
 | AI review does not run in pipelines of this project | `triggers.pipeline: off` | Run the manual job, or comment `/ai-review` (Tier 2) |
 | AI review already passed for this MR | The gate is clear; new commits are reviewed on request | Run the manual job, or comment `/ai-review` (Tier 2) |
-| This commit was already checked | A rerun without new commits; the earlier outcome counts | Push a fix, or resolve the threads you accept and rerun |
+| This commit was already checked | A rerun without new commits; the earlier outcome counts | Push a fix, or reply why in the threads you dispute, resolve them and rerun |
 | This pipeline is not for the MR's latest commit | A newer commit's pipeline decides | Nothing |
 | MRs from forks are reviewed on request / are not reviewed | A fork MR (see [Using it in a merge request](#using-it-in-a-merge-request)) | A member comments `/ai-review` (Tier 2) |
 | Only members … with the Developer role … can use the commands | A comment command from someone without the Developer role | A project member comments instead |
