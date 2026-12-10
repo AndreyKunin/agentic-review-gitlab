@@ -10,8 +10,8 @@ Runs on an operator's machine with the operator's own GitLab token (``GITLAB_TOK
 - ``ai-review admin configuration revisions`` / ``revision N`` — the history.
 - ``ai-review admin webhooks sync [--group G] [--dry-run]`` — the comment webhook in every enabled project
   (GitLab Free has no group webhooks for comments): enabled means the project file says ``enabled: true``, or
-  it says nothing and ``projects.enabled_by_default`` of the service's configuration is true; a project with
-  ``external_processing: forbidden`` never gets one. Existing webhooks with the URL are left alone.
+  it says nothing and ``projects.enabled_by_default`` of the service's configuration is true; a project
+  with ``external_processing: forbidden`` never gets one. Existing webhooks with the URL are left alone.
 
 - ``ai-review admin report --from DAY --to DAY [--project ID]`` — the success metrics of a period as JSON
   (design §5.3), both days included.
