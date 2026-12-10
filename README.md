@@ -64,7 +64,7 @@ When a pipeline runs for an MR, the review job:
    before code is sent to the model, and reported as a critical finding.
 3. Sends the change to the model. The model reads the surrounding code where it needs to, and every finding is
    checked a second time before it is posted.
-4. Posts threads and the summary note, and passes or fails the job.
+4. Posts a thread per finding and, while any issue is open, a summary note; then passes or fails the job.
 
 Later pipelines of the same MR review again only while the gate is blocked, so a team pays for a review when it
 matters. Anyone can ask for an extra review at any time (see [Using it in a merge request](#using-it-in-a-merge-request)).
@@ -319,7 +319,7 @@ tools the model asked for and how many tokens each call and each step spent. The
 example:
 
 ```
-ai-review: reviewing !4 at 78788f34 with <model> (time limit 32m)
+ai-review: reviewing !4 at 78788f34 with <model> (time limit 30m)
 ai-review: prepare — 12 changed files, +340 -20 lines
 ai-review: filter — 11 files for the model; left out: 1 lockfile
 ai-review: triage call 1 — 4.2k input, 310 output; submits
@@ -340,7 +340,8 @@ ai-review: full_review — ❌ 1 blocking issue — pipeline failed
 ```
 
 - **prepare**: the files the MR changes, or the changes since the last review (and how many files only the
-  merged target branch changed: those are left out).
+  merged target branch changed: those are left out), and how many secret detection matches look like
+  placeholders and are not raised.
 - **filter**: the files the model sees; lock files, generated and minified files and the like are left out.
 - **triage**: the files the model reads closely, and those it skips as trivial (documentation, formatting).
 - **review**: the possible findings, the model calls, and the questions handed to helper investigations.
@@ -349,7 +350,7 @@ ai-review: full_review — ❌ 1 blocking issue — pipeline failed
 - **replies**: the threads people resolved since the last review, and whether their reasons hold ([Disputing a
   finding](#disputing-a-finding)). Shown only when there are some.
 - **publish**: the comment threads opened, and the earlier threads answered: fixed, obsolete, reappeared,
-  placeholder, accepted, or reopened.
+  placeholder, accepted, or reopened; then "summary updated", or "nothing open, so no summary note".
 - **done**: the time and all tokens of the review. One token is about four characters of text.
 - **call**: one request to the model: its tokens, and what the model asked for — tools by name, `submits`
   when it gave the step's answer. `cached`: the part of the input the provider served from its prompt cache.
@@ -641,7 +642,7 @@ More detail: `deploy/aws/README.md`.
    - [ ] `ai-review secrets check`, run in the service's container, prints `ok` for every secret.
    - [ ] `ai-review admin configuration get` prints the settings file.
    - [ ] An MR in an enabled project gets the **AI review** comment from its pipeline.
-   - [ ] The comment `/ai-review` on that MR updates the summary note.
+   - [ ] The comment `/ai-review` on that MR reviews it again (the summary note changes, or the job log says so).
 
 ### Administer the service
 
@@ -668,7 +669,7 @@ docker run --rm --env-file admin.env -v "$PWD:/w" -w /w --user "$(id -u):$(id -g
 | | Helm | Docker Compose | Tier 1 |
 |---|---|---|---|
 | Upgrade | `helm upgrade` with the new image digest. The old pod stops first; a running review finishes its current step and resumes after the start | Export the new `AI_REVIEW_IMAGE`, then `docker compose up -d` | A new image tag in `image: name:` of the AI review jobs in your projects |
-| Back up | Snapshots of the volume | Snapshots of the `ai-review-data` volume | Nothing to back up: each MR's state is in its summary note |
+| Back up | Snapshots of the volume | Snapshots of the `ai-review-data` volume | Nothing to back up: each MR's state is in its summary note, or in a draft note of the bot while nothing is open |
 | Uninstall | `helm uninstall ai-review -n ai-review`. The volume is kept; delete its PersistentVolumeClaim to delete the data | `docker compose down`; `docker compose down -v` also deletes the data | Remove the AI review jobs from your projects |
 
 After uninstalling the service, delete the group variable `AI_REVIEW_SERVICE_URL` and the projects' webhooks to
@@ -914,7 +915,7 @@ For operators:
 |---|---|---|
 | Use another model of the same provider | Change `AI_REVIEW_MODEL` | `model.model`, then `ai-review admin configuration set` |
 | Use another provider | Change `AI_REVIEW_MODEL_ADAPTER`, `AI_REVIEW_MODEL` and the provider's variables | Add the new key to the secrets and restart; then change `model` and `network.allowed_hosts` and `configuration set` |
-| Allow larger reviews | `AI_REVIEW_MAX_INPUT_TOKENS`; `timeout` in the AI review jobs | `budget.per_review` |
+| Allow larger reviews | `AI_REVIEW_MAX_INPUT_TOKENS`. A review takes at most 30 minutes; a `timeout` of the AI review jobs below 33 minutes shortens it | `budget.per_review` |
 | Limit the spending per day | The provider's spend limit | `budget.daily` |
 | More reviews at the same time | The runner's `limit` | `concurrency.max_reviews`, with more memory for the container |
 | The provider limits your rate | Lower `AI_REVIEW_MAX_CONCURRENCY`, or the runner's `limit` | Lower `model.max_concurrency_per_review` or `concurrency.max_reviews` |
@@ -929,7 +930,7 @@ it checks the open findings and reviews the new commits, until no blocking findi
 for each open finding, the MR's change around it; the model fetches any other code it needs. Files that
 changed only because the target branch was merged into the MR are left out. After a rebase or force-push the
 last reviewed commit is gone, so the MR gets a full review. When a review is partial because the MR is too
-large to read whole, the files it could not read closely are remembered in the summary note, and the next
+large to read whole, the files it could not read closely are remembered in the review's state, and the next
 review reads them with their whole change — also a rerun or "review now" without new commits.
 
 **What blocks.** A finding at or above `gate.fail_on` (default `critical`) that is open. A finding stops
@@ -941,6 +942,14 @@ resolved**.
 **Threads are updated, never repeated.** A finding keeps its thread from one review to the next. The reviewer
 resolves threads of fixed findings and closes threads whose code was deleted ("No longer applies"). It reopens
 a thread a person resolved only as [Disputing a finding](#disputing-a-finding) describes.
+
+**The summary note** is there only while an issue is open, of any severity. It holds a table of the open
+issues (severity, where, issue) and, under it, each issue explained in two or three sentences. A fixed or
+accepted issue leaves the table; when none is left, the note is deleted. It also stays to warn when a
+review was partial or ran without Secret Detection. What the MR changes is the MR's description, so the
+note does not repeat it. While nothing is open, the reviewer keeps its state (the last reviewed commit,
+the gate and every finding it has seen) in a draft note of the bot user: GitLab shows a draft only to its
+author, so nobody else sees it, and the next pipeline still reviews only what is new.
 
 #### Disputing a finding
 
@@ -966,8 +975,8 @@ reopen.
 reviewer raises no finding for a value that looks like a placeholder: it contains a word such as `EXAMPLE`,
 `FAKE`, `DUMMY` or `TEST`, it has a run of six sequential or repeated characters (`ABCDEF`, `123456`,
 `XXXXXX`) or a pattern repeated three times (`SECRETSECRETSECRET`), or its line says so outside the value
-(`# a fake token`, `placeholder`, `not a real key`). The summary note lists each such value with the reason, so
-people can still see it. A real key named like that is still in the Git history: rotate it.
+(`# a fake token`, `placeholder`, `not a real key`). The job log counts them ("placeholder secrets not raised:
+2"); the MR does not list them. A real key named like that is still in the Git history: rotate it.
 
 **Draft MRs** are not reviewed unless the project sets `triggers.review_drafts: true`. The job fails on a draft
 with a message; mark the MR ready, then rerun the pipeline.
@@ -1023,7 +1032,7 @@ the job, asks again.
 | ⚠️ … the repository is larger than its workspace limit | The repository does not fit the review's disk space | Operators raise `AI_REVIEW_MAX_WORKSPACE_MB` (Tier 1) or `review_process.max_workspace_mb` (Tier 2) |
 | ⚠️ AI review stopped 2 minutes before the CI job's time limit | Tier 1: the job stopped itself so a timeout cannot fail the pipeline | Rerun, or raise `timeout` in the AI review jobs |
 | AI review service is unreachable | Tier 2: the CI job could not reach the service | Retry when the service is back; operators check `/readyz` |
-| AI review is still running | Tier 2: the job's time ran out, the review goes on in the service | When the summary note shows the result, Retry the job to apply it |
+| AI review is still running | Tier 2: the job's time ran out, the review goes on in the service | When the review has finished (its threads and summary note appear, or none when nothing is open), Retry the job to apply it |
 | This MR is a draft | Drafts are not reviewed | Mark it ready, rerun the pipeline |
 | AI review skipped: this MR has the label ai-review::skip | The label skips the review; the gate does not change | Remove the label to review again |
 | AI review is not enabled / not allowed for this project | `enabled: false`, or `external_processing: forbidden` (Tier 2 also: not enabled by default) | Change `ai-review-rules.yaml` on the target branch if you want reviews |

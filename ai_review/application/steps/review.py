@@ -16,7 +16,7 @@ reviewed as separate slices.
 
 **The conversation**: the read-only tools over the review scope (``git_diff`` serves the compressed hunks of
 step 1), at most ``review.max_turns`` rounds, used tool results shortened after two replies; it ends with
-``submit_review`` — the candidate findings and the "what changed" text of the summary note.
+``submit_review`` — the candidate findings, each with a brief of 2-3 sentences for the summary note.
 """
 
 import json
@@ -218,7 +218,6 @@ async def review(
     children = investigations_of(investigations)
     return ReviewResult(
         candidates=tuple(found.values()),
-        what_changed=result.output.what_changed.strip(),
         first_message_tokens=estimate_tokens(context.redact(message)),
         not_read=not_read,
         usage=sum((c.usage for c in children), UsageData.of(result.usage)),

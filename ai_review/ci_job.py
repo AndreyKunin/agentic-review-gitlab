@@ -11,10 +11,10 @@ The analyser reports are read from the pipeline's job artifacts in GitLab, as th
 (application/analyser_reports.py); the jobs' ``needs: secret_detection`` (``ai_review/ci_jobs.yml``) makes
 the job wait for that report.
 
-The job's time limit is the review's: the review ends ``SELF_STOP_S + PUBLISH_MARGIN_S`` (3 min) before it and
-publishes what it has (partial); the job stops itself ``SELF_STOP_S`` (2 min) before it, so GitLab's own
-timeout — which would fail the pipeline — is never reached, and anything still running ends with exit 2
-(design §4.7). Without a time limit (outside CI) the review has ``budget.per_review.timeout_min``.
+The review has ``budget.per_review.timeout_min``, cut short by the job's time limit when that is nearer: the
+review then ends ``SELF_STOP_S + PUBLISH_MARGIN_S`` (3 min) before the job's limit and publishes what it has
+(partial). The job stops itself ``SELF_STOP_S`` (2 min) before its limit, so GitLab's own timeout — which
+would fail the pipeline — is never reached, and anything still running ends with exit 2 (design §4.7).
 
 Exit codes (design §5.5): 0 pass, 1 block (gate job only), 2 system error.
 """
@@ -167,9 +167,9 @@ async def run_job(
     job_timeout = args.job_timeout or (
         int(environ["CI_JOB_TIMEOUT"]) if environ.get("CI_JOB_TIMEOUT", "").isdigit() else None
     )
-    if job_timeout is not None:  # the job's time limit is the review's
+    if job_timeout is not None:  # a short job shortens the review; a long one never lengthens it
         minutes = max(1, (job_timeout - SELF_STOP_S - PUBLISH_MARGIN_S) // 60)
-        review = dataclasses.replace(review, timeout_min=minutes)
+        review = dataclasses.replace(review, timeout_min=min(review.timeout_min, minutes))
     adapter = RetryingAdapter(
         registry.create(defaults.model, env.secrets, registry.AdapterContext(http=http, clock=clock)),
         clock=clock,

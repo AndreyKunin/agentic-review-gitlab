@@ -38,6 +38,7 @@ class DryRunGitLab:
     items: list[ReviewItem] = field(default_factory=list)
     summary: str | None = None
     state: ReviewState | None = None
+    shown: bool = True
     replies: list[tuple[str, str]] = field(default_factory=list)
     resolved: list[str] = field(default_factory=list)
 
@@ -65,8 +66,10 @@ class DryRunGitLab:
     async def list_bot_threads(self, mr: MrRef) -> list[BotThread]:
         return await self.inner.list_bot_threads(mr)
 
-    async def upsert_summary_note(self, mr: MrRef, body_md: str, state: ReviewState) -> NoteRef:
-        self.summary, self.state = body_md, state
+    async def upsert_summary_note(
+        self, mr: MrRef, body_md: str, state: ReviewState, *, shown: bool = True
+    ) -> NoteRef:
+        self.summary, self.state, self.shown = body_md, state, shown
         return NoteRef(note_id=0)
 
     async def publish_review(
@@ -118,5 +121,6 @@ class DryRunGitLab:
                 action = "reopen" if item.reopen else "resolve" if item.resolve else "reply"
                 lines.append(f"{action} thread {item.discussion_id}: {item.body}")
         if self.summary is not None:
-            lines.append(f"summary note:\n{self.summary}")
+            label = "summary note" if self.shown else "no summary note (nothing open; state kept hidden)"
+            lines.append(f"{label}:\n{self.summary}")
         return "\n\n".join(lines)

@@ -22,7 +22,7 @@ MIGRATION_FILE = "services/pipeline/migrations/0002_exports.py"
 NOTHING_NEW = {
     "rules": [
         FIX_SCENARIO["rules"][0],
-        rule("review", tool("submit_review", findings=[], what_changed="A note added.")),
+        rule("review", tool("submit_review", findings=[])),
     ]
 }
 
@@ -105,7 +105,7 @@ def test_f_thr_01_three_findings_three_threads_one_publish(env: Harness) -> None
     triage, _, _ = SCENARIO["rules"]
     env.scenario({"rules": [
         triage,
-        rule("review", tool("submit_review", findings=three, what_changed="Exports.")),
+        rule("review", tool("submit_review", findings=three)),
         rule("verify", verdicts(*(verdict(f"C{n}", "confirmed", f["severity"], "Real.") for n, f in
                                   enumerate(three, start=1)))),
     ]})  # fmt: skip
@@ -129,11 +129,13 @@ def test_f_thr_06_one_summary_note_across_three_reviews(env: Harness) -> None:
     env.scenario(FIX_SCENARIO)
     assert env.run(mr).code == 0  # review 3: fixed
     assert _summary_ids(env, mr) == note and len(note) == 1
-    summary = env.summary(mr) or ""
-    sql_row = next(
-        row for row in summary.splitlines() if row.startswith("|") and "SQL built by concatenation" in row
-    )
-    assert "fixed in" in sql_row.lower()  # the content shows the current state
+    summary = env.summary(mr) or ""  # kept: these jobs run without Secret Detection, and the note warns
+    rows = [row for row in summary.splitlines() if row.startswith("|")]
+    assert not any(
+        "SQL built by concatenation" in row for row in rows
+    )  # fixed: no longer listed (2026-12-09)
+    states = {f["title"]: f["state"] for f in env.state_block(mr)["findings"].values()}  # type: ignore[index]
+    assert states["SQL built by concatenation"] == "fixed"
 
 
 # ── budget (F-BUD-05) ────────────────────────────────────────────────────────

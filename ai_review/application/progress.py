@@ -57,6 +57,9 @@ def start_line(*, mr_iid: int, head_sha: str, model: str, timeout_min: int, on_d
 def prepare_line(prepared: PreparedReview) -> str:
     opened = len(prepared.open_findings)
     recheck = f"; {_plural(opened, 'open finding')} to recheck" if opened else ""
+    placeholders = sum(1 for s in prepared.secrets if s.placeholder)
+    if placeholders:  # never raised, and the summary note does not list them (user decision 2026-12-09)
+        recheck += f"; placeholder secrets not raised: {placeholders}"
     if prepared.kind == "recheck_only":
         return f"prepare — no new changes since the last review{recheck}"
     files = prepared.changed_files
@@ -141,11 +144,12 @@ _REPLY_WORDS = {
 }
 
 
-def publish_line(plan: ThreadPlan) -> str:
+def publish_line(plan: ThreadPlan, shown: bool = True) -> str:
     replies: Counter[str] = Counter(r.kind for r in plan.replies)
     parts = [_plural(len(plan.new_threads), "new thread")]
     parts += [f"{replies[k]} {word}" for k, word in _REPLY_WORDS.items() if replies[k]]
-    return f"publish — {', '.join(parts)}, summary updated"
+    note = "summary updated" if shown else "nothing open, so no summary note"
+    return f"publish — {', '.join(parts)}, {note}"
 
 
 def done_line(*, elapsed_ms: int, usage: UsageData) -> str:

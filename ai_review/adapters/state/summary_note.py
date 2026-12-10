@@ -44,5 +44,5 @@ class SummaryNoteStore:
         ]
         return LoadedState(state=rebuild_state(facts), origin="rebuilt", reason=reason)
 
-    async def save(self, mr: MrRef, summary_md: str, state: ReviewState) -> None:
-        await self.gitlab.upsert_summary_note(mr, summary_md, state)
+    async def save(self, mr: MrRef, summary_md: str, state: ReviewState, *, shown: bool = True) -> None:
+        await self.gitlab.upsert_summary_note(mr, summary_md, state, shown=shown)

@@ -296,8 +296,15 @@ class Harness:
         assert len(notes) <= 1, "more than one summary note"
         return notes[0] if notes else None
 
+    def hidden_summary(self, mr: Mr) -> str | None:
+        """The bot's draft keeping the state while nothing is open (only the bot sees it)."""
+        drafts = [d["note"] for d in self.inspect(mr)["drafts"] if d["note"].startswith(SUMMARY_MARKER)]
+        assert len(drafts) <= 1, "more than one state draft"
+        return drafts[0] if drafts else None
+
     def state_block(self, mr: Mr) -> dict[str, Any] | None:
-        body = self.summary(mr)
+        """The state, from the summary note or, while nothing is open, from the bot's draft."""
+        body = self.summary(mr) or self.hidden_summary(mr)
         if body is None or "<!-- ai-review:state " not in body:
             return None
         raw = body.split("<!-- ai-review:state ", 1)[1].split(" -->", 1)[0]

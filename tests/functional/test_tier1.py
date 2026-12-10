@@ -229,7 +229,7 @@ def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> Non
     assert any("Secret in the code: AWS access token" in t["notes"][0]["body"] for t in env.threads(mr))
 
 
-def test_f_sec_07b_a_placeholder_secret_is_listed_not_raised(env: Harness) -> None:
+def test_f_sec_07b_a_placeholder_secret_is_counted_not_raised(env: Harness) -> None:
     from tests.support import git_commits
 
     value = "AKIAIOSFODNN7EXAMPLE"  # AWS's documented example key
@@ -250,11 +250,8 @@ def test_f_sec_07b_a_placeholder_secret_is_listed_not_raised(env: Harness) -> No
     job = env.run(mr, env={"CI_PROJECT_ID": str(mr.project_id), "CI_PIPELINE_ID": str(pipeline)})
     assert job.code == 0, job.out + job.err  # nothing blocks
     assert not any("Secret in the code" in t["notes"][0]["body"] for t in env.threads(mr))
-    summary = env.summary(mr) or ""
-    assert (
-        "look like placeholders, not raised:** AWS access token in `services/pipeline/config.py:1`" in summary
-    )
-    assert "the value contains 'EXAMPLE'" in summary and value not in summary
+    assert env.summary(mr) is None  # nothing open: no note, and placeholders are not listed (2026-12-09)
+    assert "placeholder secrets not raised: 1" in job.err and value not in job.out + job.err
 
 
 def test_f_sec_08_no_secret_report_warns(env: Harness) -> None:

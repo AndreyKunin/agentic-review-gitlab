@@ -29,7 +29,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from ai_review.application.steps.model import FindingData, Recheck, ReplyJudgment
-from ai_review.domain.findings import FindingState, Severity
+from ai_review.domain.findings import FindingState, Severity, brief_of
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import ReviewState, TrackedFinding, decode_finding_details
 from ai_review.ports.gitlab import BotThread
@@ -122,6 +122,7 @@ def _tracked(finding: FindingData, *, has_thread: bool, state_changed_sha: str |
         evidence=finding.evidence,
         has_thread=has_thread,
         state_changed_sha=state_changed_sha,
+        brief=brief_of(finding.brief or finding.explanation_md),
     )
 
 

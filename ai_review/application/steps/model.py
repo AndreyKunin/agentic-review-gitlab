@@ -6,11 +6,11 @@ before a submission is accepted, so a wrong path or an empty field goes back to 
 Secret values never appear here — only where a secret is and which rule found it.
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from ai_review.domain.findings import Finding, Severity, Side
+from ai_review.domain.findings import BRIEF_CHARS, Finding, Severity, Side
 from ai_review.domain.fingerprints import FindingId, check_evidence
 from ai_review.domain.scope import AffectedComponent, ExcludedComponent, Scope, is_clean_repository_path
 from ai_review.ports.llm import Usage
@@ -352,7 +352,15 @@ class TokenEstimate(_Data):
 # ── steps 3 and 4: candidates ────────────────────────────────────────────────
 
 
+def _brief_required(schema: dict[str, Any]) -> None:
+    # Listed as required so models write it; one that leaves it out still parses: the summary note then
+    # takes the start of the explanation (domain.findings.brief_of).
+    schema.setdefault("required", []).append("brief")
+
+
 class CandidateSubmission(_Data):
+    model_config = ConfigDict(extra="forbid", frozen=True, json_schema_extra=_brief_required)
+
     severity: SeverityName = Field(description="critical, high, medium or low — see the severity rules.")
     category: Text = Field(max_length=64, description="e.g. security, correctness, api-compatibility.")
     file: CleanPath = Field(description="Repository-relative path of the file the problem is in.")
@@ -362,6 +370,12 @@ class CandidateSubmission(_Data):
     )
     title: Text = Field(max_length=200, description="One line naming the problem.")
     explanation_md: Text = Field(max_length=4000, description="Why it is a problem and what can go wrong.")
+    brief: str = Field(
+        default="",
+        max_length=BRIEF_CHARS,
+        description="Two or three plain sentences for the summary note, readable without the code: what is "
+        "wrong and what it can cause.",
+    )
     evidence: Annotated[str, AfterValidator(_evidence)] = Field(
         max_length=2000, description="The exact code that shows the problem, copied from the diff or file."
     )
@@ -388,10 +402,12 @@ class FindingData(_Data):
     suggestion: str | None
     rule_id: str | None
     source: str  # "batch 3", "cross-component", "secret detection"
+    brief: str = ""  # the model's 2-3 sentences for the summary note; "" when it wrote none
 
     @classmethod
-    def of(cls, finding: Finding, source: str) -> FindingData:
+    def of(cls, finding: Finding, source: str, brief: str = "") -> FindingData:
         return cls(
+            brief=brief,
             id=finding.id,
             severity=finding.severity.value,
             category=finding.category,
@@ -422,7 +438,7 @@ class FindingData(_Data):
             suggestion=item.suggestion if item.suggestion and item.suggestion.strip() else None,
             rule_id=item.rule_id.strip() if item.rule_id and item.rule_id.strip() else None,
         )
-        return cls.of(finding, source)
+        return cls.of(finding, source, " ".join(item.brief.split()))
 
     def finding(self) -> Finding:
         return Finding(
@@ -503,14 +519,10 @@ class ReviewSubmission(_Data):
     findings: list[CandidateSubmission] = Field(
         max_length=50, description="The problems found; may be empty."
     )
-    what_changed: Text = Field(
-        max_length=3000, description="What the MR changes, for the summary note (Markdown, a few sentences)."
-    )
 
 
 class ReviewResult(_Data):
     candidates: tuple[FindingData, ...]
-    what_changed: str
     first_message_tokens: int  # what the review's first message weighs (characters ÷ 4)
     not_read: tuple[str, ...] = ()  # focus files left out because the MR is too large to read whole (D2)
     usage: UsageData = UsageData()  # the review's conversation and its child agents
@@ -566,14 +578,6 @@ class VerifyResult(_Data):
     usage: UsageData = UsageData()
     unverified: tuple[str, ...] = ()  # candidates left out: the review's limit was reached before their check
     unrechecked: tuple[str, ...] = ()  # open findings kept open without a recheck, for the same reason
-
-
-# ── step 6: summarise ────────────────────────────────────────────────────────
-
-
-class SummaryResult(_Data):
-    what_changed: str
-    usage: UsageData = UsageData()
 
 
 # ── the whole engine ─────────────────────────────────────────────────────────
@@ -632,7 +636,6 @@ class EngineResult(_Data):
     prepared: PreparedReview
     scope: ScopeResult | None  # None: recheck only
     verify: VerifyResult
-    summary: SummaryResult
     usage: UsageData
     partial: PartialReview | None = None
     expansions: tuple[ExpansionData, ...] = ()

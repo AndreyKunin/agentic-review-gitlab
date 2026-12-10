@@ -15,7 +15,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
-from ai_review.domain.findings import FindingState, Severity, require_line, require_text
+from ai_review.domain.findings import BRIEF_CHARS, FindingState, Severity, require_line, require_text
 from ai_review.domain.fingerprints import FINGERPRINT_HEX_LENGTH, FindingId, check_evidence, fingerprint
 from ai_review.domain.scope import is_clean_repository_path
 
@@ -94,10 +94,13 @@ class TrackedFinding:
     evidence: str
     has_thread: bool  # False: shown only in the summary table (design §3.6)
     state_changed_sha: str | None  # commit where it was fixed, became obsolete or reappeared
+    brief: str = ""  # 2-3 sentences under the summary table; "" for findings posted before it existed
 
     def __post_init__(self) -> None:
         if not is_clean_repository_path(self.file):
             raise ValueError("file path is not a clean repository path")
+        if len(self.brief) > BRIEF_CHARS or "\n" in self.brief:
+            raise ValueError(f"brief must be one line of at most {BRIEF_CHARS} characters")
         require_line(self.line)
         require_text(self.title, "title")
         require_text(self.key, "key")
@@ -155,6 +158,7 @@ MAX_UNREAD = 2000  # files a state block lists as unread
 _FINDING_KEYS = frozenset(
     {"severity", "state", "file", "line", "title", "key", "evidence", "thread", "state_changed_sha"}
 )
+_OPTIONAL_FINDING_KEYS = frozenset({"brief"})  # written only when there is one (state block and details)
 
 
 @dataclass(frozen=True)
@@ -194,6 +198,7 @@ def encode_state_block(state: ReviewState) -> str:
                 "thread": f.has_thread,
                 "state_changed_sha": f.state_changed_sha,
             }
+            | ({"brief": f.brief} if f.brief else {})
             for finding_id, f in sorted(state.findings.items())
         },
     }
@@ -265,7 +270,7 @@ def _parse_id(text: str) -> FindingId:
 
 def _parse_finding(item: Any, finding_id: str) -> TrackedFinding:
     where = f"findings.{finding_id}"
-    if not isinstance(item, dict) or set(item) != _FINDING_KEYS:
+    if not isinstance(item, dict) or not _FINDING_KEYS <= set(item) <= _FINDING_KEYS | _OPTIONAL_FINDING_KEYS:
         raise _Invalid(f"{where}: not an object with the expected keys")
     line = item["line"]
     if line is not None and type(line) is not int:
@@ -283,6 +288,7 @@ def _parse_finding(item: Any, finding_id: str) -> TrackedFinding:
             evidence=_str(item["evidence"], f"{where}.evidence"),
             has_thread=item["thread"],
             state_changed_sha=_optional_str(item["state_changed_sha"], f"{where}.state_changed_sha"),
+            brief=_str(item.get("brief", ""), f"{where}.brief"),
         )
     except ValueError as error:
         raise _Invalid(f"{where}: {_field_of(error)}") from None
@@ -335,6 +341,8 @@ def encode_finding_details(finding: TrackedFinding) -> str:
         "key": finding.key,
         "evidence": finding.evidence,
     }
+    if finding.brief:
+        payload["brief"] = finding.brief
     text = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
     text = text.replace("<", "\\u003c").replace(">", "\\u003e")
     return f"{_DETAILS_PREFIX}{text}{_BLOCK_SUFFIX}"
@@ -349,7 +357,11 @@ def decode_finding_details(text: str, finding_id: FindingId, state: FindingState
         item = json.loads(blocks[0])
     except ValueError, RecursionError:
         return None
-    if not isinstance(item, dict) or set(item) != _DETAIL_KEYS or item["v"] != STATE_BLOCK_VERSION:
+    if (
+        not isinstance(item, dict)
+        or not _DETAIL_KEYS <= set(item) <= _DETAIL_KEYS | _OPTIONAL_FINDING_KEYS
+        or item["v"] != STATE_BLOCK_VERSION
+    ):
         return None
     line = item["line"]
     if line is not None and type(line) is not int:
@@ -365,6 +377,7 @@ def decode_finding_details(text: str, finding_id: FindingId, state: FindingState
             evidence=_str(item["evidence"], "evidence"),
             has_thread=True,
             state_changed_sha=None,
+            brief=_str(item.get("brief", ""), "brief"),
         )
     except _Invalid, ValueError:
         return None

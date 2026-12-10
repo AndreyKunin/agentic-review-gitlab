@@ -8,7 +8,7 @@ import pytest
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.application.budget_guard import READING_SHARE, ReviewBudget, ReviewLimitReached, counted_input
-from ai_review.application.review_orchestrator import LIMIT_SUMMARY, MemoryStepCache, run_whole_review
+from ai_review.application.review_orchestrator import MemoryStepCache, run_whole_review
 from ai_review.ports.llm import Usage
 from tests.support.fakes import FakeClock
 from tests.support.scripted import ScriptedAdapter, call, result, submitting
@@ -111,7 +111,7 @@ async def test_running_out_while_reading_submits_in_time_and_verifies_what_was_f
     routes = _routes(
         review=[
             result(call("read_file", path="services/pipeline/db.py")),
-            submitting("submit_review", findings=[candidate()], what_changed="Adds exports."),
+            submitting("submit_review", findings=[candidate()]),
         ]
     )
     adapter = ScriptedAdapter(routes=routes)
@@ -132,7 +132,7 @@ async def test_a_review_cut_short_is_not_saved_so_a_retry_reviews_again(repo: Pa
     routes = _routes(
         review=[
             result(call("read_file", path="services/pipeline/db.py")),
-            submitting("submit_review", findings=[candidate()], what_changed="Adds exports."),
+            submitting("submit_review", findings=[candidate()]),
         ]
     )
     cache = MemoryStepCache()
@@ -152,7 +152,6 @@ async def test_running_out_while_verifying_leaves_candidates_out(repo: Path) -> 
             submitting(
                 "submit_review",
                 findings=[candidate(), candidate(category="other", title="Other")],
-                what_changed="Adds exports.",
             )
         ]
     )
@@ -174,7 +173,6 @@ async def test_running_out_during_triage_reviews_nothing(repo: Path) -> None:
     outcome = await _run(repo, adapter, guard)
     assert outcome.partial is not None and outcome.partial.step == "triage"
     assert (outcome.scope, outcome.triage, outcome.review) == (None, None, None)
-    assert outcome.summary.what_changed == LIMIT_SUMMARY
     assert adapter.requests == []
 
 

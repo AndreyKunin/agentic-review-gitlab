@@ -16,7 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ai_review.application import progress
 from ai_review.application.agent_loop import STEP_LABEL
@@ -36,7 +36,6 @@ from ai_review.application.steps.model import (
     PartialReview,
     ReviewResult,
     ScopeResult,
-    SummaryResult,
     TokenEstimate,
     TriageResult,
     UsageData,
@@ -117,10 +116,14 @@ async def _cached[M: BaseModel](
     run: Callable[[], Awaitable[M]],
     save: Callable[[M], bool] = lambda output: True,
 ) -> M:
-    """The saved output when its digest matches; else run the step and save it (unless ``save`` says no)."""
+    """The saved output when its digest matches; else run the step and save it (unless ``save`` says no).
+    An output saved by an older version that no longer fits the model is run again."""
     saved = cache.get(step, part)
     if saved is not None and saved[0] == key:
-        return model.model_validate(saved[1])
+        try:
+            return model.model_validate(saved[1])
+        except ValidationError:
+            pass
     output = await run()
     if save(output):
         cache.put(step, part, key, output.model_dump(mode="json"))
@@ -186,9 +189,7 @@ async def _in[T](step: ReviewStep, run: Callable[[], Awaitable[T]], batch: Batch
         CURRENT_STEP.reset(token)
 
 
-NOTHING_NEW = "No new commits since the last review; earlier findings were checked again."
 ALREADY_REPORTED_LINES = 200  # analyser entries told to triage and the review
-LIMIT_SUMMARY = "The review reached its token or time limit before it could summarise the changes."
 
 
 def _config_inputs(config: ReviewConfig) -> dict[str, Any]:
@@ -417,12 +418,6 @@ async def run_whole_review(
     )
     if early and not limit_step:
         limit_step = "review"
-    if reviewed is not None:
-        summary = SummaryResult(what_changed=reviewed.what_changed)
-    elif review_data.kind == "recheck_only":
-        summary = SummaryResult(what_changed=NOTHING_NEW)
-    else:
-        summary = SummaryResult(what_changed=LIMIT_SUMMARY)
     usage = sum(
         [
             triaged.usage if triaged else UsageData(),
@@ -445,7 +440,6 @@ async def run_whole_review(
         prepared=review_data,
         scope=triaged.scope if triaged else None,
         verify=verified,
-        summary=summary,
         usage=usage,
         partial=partial,
         expansions=tuple(
@@ -502,7 +496,7 @@ async def report_failure(gitlab: GitLabPort, mr: MrRef, state: ReviewState | Non
     """The failure on top of the summary note, the gate state unchanged (design §6); GitLab may be down."""
     try:
         note = await gitlab.find_summary_note(mr)
-        previous = _visible(note.body) if note is not None else ""
+        previous = _visible(note.body) if note is not None and not note.hidden else ""
         body = message.text + (f"\n\n---\n\n{previous}" if previous else "")
         await gitlab.upsert_summary_note(mr, body, state or ReviewState.empty())
     except GitLabError:
@@ -597,7 +591,7 @@ async def run_gate_check(
             gate_config=gate_config,
             changes_gate=changes_gate,
         )
-        progress.say(progress.publish_line(result.published.plan))
+        progress.say(progress.publish_line(result.published.plan, result.published.shown))
         progress.say(progress.done_line(elapsed_ms=clock.monotonic_ms() - started_ms, usage=engine.usage))
     except WorkspaceError as error:
         if error.kind is WorkspaceErrorKind.HEAD_MOVED:

@@ -42,9 +42,7 @@ def test_a_wrong_candidate_goes_back_to_the_model(change: dict[str, Any], field:
     with pytest.raises(ValidationError) as caught:
         CandidateSubmission.model_validate(GOOD | change)
     assert caught.value.errors()[0]["loc"][0] == field
-    problems = SubmitTool("submit_review", "d", ReviewSubmission).parse(
-        {"findings": [GOOD | change], "what_changed": "s"}
-    )
+    problems = SubmitTool("submit_review", "d", ReviewSubmission).parse({"findings": [GOOD | change]})
     assert isinstance(problems, list) and problems[0].startswith(f"findings.0.{field}")
 
 

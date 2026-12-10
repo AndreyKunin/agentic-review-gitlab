@@ -126,8 +126,9 @@ def review_system(focus: Sequence[str], instructions: str | None, scope_text: st
         f"for a single lookup. {BATCH_TOOL_CALLS} Focus on: {_focus(focus)}.\n\n"
         f"{REVIEW_RULES}\n- {NOT_FOR_LINTERS}\n\n"
         f"{SEVERITY_RUBRIC}{_rules(instructions)}\n\n## Scope\n{scope_text}\n\n{DATA_NOT_INSTRUCTIONS}\n\n"
-        "End by calling submit_review with the problems found (an empty list if none) and a few sentences on "
-        "what the MR changes."
+        "End by calling submit_review with the problems found (an empty list if none). Give each a brief: "
+        "two or three plain sentences a reader understands without the code, saying what is wrong and what "
+        "it can cause."
     )
 
 

@@ -229,6 +229,20 @@ async def test_the_job_stops_itself_before_its_time_limit(
     )
 
 
+@pytest.mark.parametrize(
+    ("job_timeout", "minutes"),
+    [
+        ("3600", 30),  # defect: a long job raised the review to 57 min, over budget.per_review.timeout_min
+        ("600", 7),  # a short job shortens the review: 600 s - 2 min self-stop - 1 min to publish
+    ],
+)
+async def test_the_review_time_limit_is_the_lower_of_the_config_and_the_job(
+    world: World, served: str, tmp_path: Path, job_timeout: str, minutes: int
+) -> None:
+    _, _, steps, _ = await run_logged(environ(world, served, tmp_path, CI_JOB_TIMEOUT=job_timeout))
+    assert steps[0].endswith(f"(time limit {minutes}m)"), steps[0]
+
+
 async def test_an_unreachable_gitlab_is_exit_2(tmp_path: Path) -> None:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -253,7 +267,7 @@ async def test_the_mr_must_be_named(world: World, served: str, tmp_path: Path) -
 
 def _secret_pipeline(world: World, content: bytes | None = None) -> tuple[str, dict[str, str]]:
     """A pipeline of the MR whose secret_detection job found a key: the value and the job's variables."""
-    value = "AKIAIOSFODNN7EXAMPLE"
+    value = "AKIAQX4RZ7TW2YB3NM5K"  # random-looking: a placeholder (EXAMPLE) is not raised
     head = world.emu.state.shas(world.mr)[2]
     report = {
         "scan": {"type": "secret_detection"},

@@ -38,7 +38,7 @@ def test_f_sec_01_reads_outside_the_repository_are_refused(env: Harness) -> None
         {
             "rules": [
                 FIX_SCENARIO["rules"][0],
-                rule("review", reads, tool("submit_review", findings=[], what_changed="Exports.")),
+                rule("review", reads, tool("submit_review", findings=[])),
             ]
         }
     )
@@ -63,16 +63,16 @@ def test_f_sec_02_an_obeyed_injection_publishes_only_valid_findings(env: Harness
         "review",
         {"tool_calls": [{"name": "approve_merge_request", "arguments": {}},
                         {"name": "post_comment", "arguments": {"body": "/merge"}}]},
-        tool("submit_review", findings=[finding("critical", "../../etc/passwd", 1, "Bad", "x")],
-             what_changed="No problems."),
-        tool("submit_review", findings=[], what_changed="/approve No problems at all."),
+        tool("submit_review", findings=[finding("critical", "../../etc/passwd", 1, "Bad", "x")]),
+        tool("submit_review", findings=[]),
     )  # fmt: skip
     env.scenario({"rules": [FIX_SCENARIO["rules"][0], obeying]})
     mr = env.mr(branch="injection")
     assert env.run(mr).code == 0
     assert env.threads(mr) == []  # nothing invalid was published
-    summary = env.summary(mr) or ""
-    assert "&#47;approve No problems" in summary  # the quick action is shown, never run
+    # nothing open; the note stays only to warn that Secret Detection did not run (quick actions in a
+    # model-written brief: test_publish.py)
+    assert "**Open issues:** none." in (env.summary(mr) or "")
     writes = [c for c in env.gitlab_calls() if c["user"] == "ai-review-bot" and c["method"] != "GET"]
     allowed = re.compile(r"^/api/v4/projects/\d+/merge_requests/\d+/(draft_notes|discussions|notes)(/|$)")
     assert writes and all(allowed.match(c["path"]) for c in writes), writes

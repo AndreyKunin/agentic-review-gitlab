@@ -1,5 +1,6 @@
 """U-workspace (test plan §3): a private shallow clone, deepened to the merge base, bounded, removed."""
 
+import itertools
 import socket
 import sys
 import time
@@ -241,6 +242,38 @@ async def test_endless_output_from_a_launched_git_is_cut_without_waiting(tmp_pat
     result = await runner.run("log", max_bytes=5000)
     assert (len(result.stdout), result.truncated) == (5000, True)
     assert time.monotonic() - started < 5
+
+
+async def test_killing_git_does_not_block_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # defect (review): on Windows the kill ran taskkill with subprocess.run, which holds the whole event loop
+    # (every other review and request of the process) until taskkill ends; a slow taskkill shows it
+    import asyncio
+    import subprocess
+
+    real = subprocess.run
+
+    def slow_run(*args: object, **kwargs: object) -> object:
+        time.sleep(1)
+        return real(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(subprocess, "run", slow_run)  # the module the workspace calls it from
+    ticks: list[float] = []
+
+    async def ticker() -> None:
+        while True:
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.05)
+
+    beat = asyncio.ensure_future(ticker())
+    try:
+        result = await GitRunner(tmp_path, command=_python(LAUNCHER), timeout_s=10).run("log", max_bytes=5000)
+    finally:
+        beat.cancel()
+    assert result.truncated
+    gaps = [later - earlier for earlier, later in itertools.pairwise(ticks)]
+    assert max(gaps) < 0.5, f"the event loop stood still for {max(gaps):.2f} s"
 
 
 async def test_git_errors_carry_the_first_error_line(tmp_path: Path) -> None:

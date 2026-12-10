@@ -1,5 +1,6 @@
 """Findings and severities (design §5.6), and the states a finding has in an MR (design §3.6, §4.8)."""
 
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Self
@@ -153,3 +154,17 @@ class Finding:
             suggestion=suggestion,
             rule_id=rule_id,
         )
+
+
+BRIEF_SENTENCES = 3
+BRIEF_CHARS = 600
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9`'\"(*])")
+
+
+def brief_of(text: str) -> str:
+    """At most three sentences of ``text``'s first paragraph, on one line: a finding's brief in the summary
+    note (user decision 2026-12-09: 2-3 sentences, not more)."""
+    first = text.strip().split("\n\n", 1)[0]
+    sentences = _SENTENCE_END.split(" ".join(first.split()))
+    brief = " ".join(sentences[:BRIEF_SENTENCES])
+    return brief if len(brief) <= BRIEF_CHARS else brief[: BRIEF_CHARS - 1].rstrip() + "…"

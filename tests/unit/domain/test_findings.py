@@ -180,3 +180,31 @@ def test_findings_are_immutable() -> None:
     finding = _make()
     with pytest.raises(AttributeError):
         finding.title = "changed"  # type: ignore[misc]
+
+
+# ── a finding's brief in the summary note (user decision 2026-12-09) ────────
+
+
+@pytest.mark.parametrize(
+    ("text", "brief"),
+    [
+        ("One. Two. Three. Four.", "One. Two. Three."),
+        ("Only one sentence", "Only one sentence"),
+        ("First paragraph.\n\nSecond paragraph.", "First paragraph."),
+        ("Wrapped\nacross   lines. Done!", "Wrapped across lines. Done!"),
+        ("Calls `f()`. Then `g()` fails? Yes. No.", "Calls `f()`. Then `g()` fails? Yes."),
+        ("Version 1.2.3 is used. It is old.", "Version 1.2.3 is used. It is old."),  # no split inside 1.2.3
+        ("", ""),
+    ],
+)
+def test_a_brief_is_at_most_three_sentences_of_the_first_paragraph(text: str, brief: str) -> None:
+    from ai_review.domain.findings import brief_of
+
+    assert brief_of(text) == brief
+
+
+def test_a_long_brief_is_cut_to_the_limit() -> None:
+    from ai_review.domain.findings import BRIEF_CHARS, brief_of
+
+    cut = brief_of("word " * 300)
+    assert len(cut) == BRIEF_CHARS and cut.endswith("\u2026") and "\n" not in cut

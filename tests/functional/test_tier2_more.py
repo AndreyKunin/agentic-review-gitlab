@@ -98,7 +98,7 @@ def _review(findings: list[dict[str, Any]], checked: list[dict[str, Any]]) -> di
     triage = FIX_SCENARIO["rules"][0]
     return {"rules": [
         triage,
-        rule("review", tool("submit_review", findings=findings, what_changed="Exports.")),
+        rule("review", tool("submit_review", findings=findings)),
         rule("verify", verdicts(*(verdict(f"C{n}", "confirmed", f["severity"], "Real.")
                                   for n, f in enumerate(checked, start=1)))),
     ]}  # fmt: skip

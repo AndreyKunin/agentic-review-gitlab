@@ -211,14 +211,14 @@ class GitRunner:
                         break
                 stdout, truncated = reader.result()
                 if truncated:
-                    _kill(process)
+                    await _kill(process)
                 await process.wait()
                 stderr = (await stderr_task).decode("utf-8", errors="replace")
         except TimeoutError:
-            _kill(process)
+            await _kill(process)
             raise WorkspaceError(WorkspaceErrorKind.TIMEOUT, f"git took longer than {limit:g} s") from None
         except BaseException:
-            _kill(process)
+            await _kill(process)
             raise
         finally:
             if not reader.done():
@@ -254,16 +254,29 @@ class GitRunner:
 OWN_GROUP = sys.platform != "win32"  # POSIX: a process group, killed as one
 
 
-def _kill(process: asyncio.subprocess.Process) -> None:
-    if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False, timeout=10
-        )
-    else:
-        with suppress(ProcessLookupError, PermissionError):
-            os.killpg(process.pid, signal.SIGKILL)
-    with suppress(ProcessLookupError):
-        process.kill()
+TREE_KILL_S = 10  # taskkill gets this long; the event loop goes on meanwhile
+
+
+async def _kill(process: asyncio.subprocess.Process) -> None:
+    try:
+        if sys.platform == "win32":  # taskkill runs as a child of the event loop: waiting must not block it
+            with suppress(OSError):
+                killer = await asyncio.create_subprocess_exec(
+                    "taskkill", "/F", "/T", "/PID", str(process.pid),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )  # fmt: skip
+                try:
+                    async with asyncio.timeout(TREE_KILL_S):
+                        await killer.wait()
+                except TimeoutError:
+                    with suppress(ProcessLookupError):
+                        killer.kill()
+        else:
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+    finally:  # even when cancelled while taskkill runs
+        with suppress(ProcessLookupError):
+            process.kill()
 
 
 def directory_size(path: Path) -> int:

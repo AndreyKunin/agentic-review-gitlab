@@ -37,7 +37,7 @@ def test_i_par_01_f_thr_02_fixed_rewritten_away_and_new(it: It, llm: It, tier: s
     )
     it.scenario({"rules": [
         rule("triage", NOTHING_TO_TRIAGE),
-        rule("review", tool("submit_review", findings=[new], what_changed="Query fixed, report added.")),
+        rule("review", tool("submit_review", findings=[new])),
         rule("verify", verdicts(verdict("C1", "confirmed", "critical", "Execution."),
                                 rechecks=[{"id": "O1", "status": "fixed", "reason": "Parameterised."}])),
     ]})  # fmt: skip

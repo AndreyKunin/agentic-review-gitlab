@@ -10,6 +10,9 @@ Behaviour recorded from GitLab 19.6 (tests/unit/gitlab/recordings, decision Q36)
   as a thread on the MR itself, and anything still left is a ``publish_incomplete`` error, never silence.
 - The reviewer's own comments are recognised by their author being the bot **and** their hidden marker: anyone
   can paste a marker into a comment, so a person's note is never taken for the bot's.
+- While nothing is open the summary note is deleted and the state kept in a draft note of the bot: GitLab
+  shows a draft to its author only (other users list neither the draft nor a note), and a draft can be
+  edited in place (``PUT draft_notes/:id``).
 
 ``read_only(project_id, *also)`` gives review processes a client that refuses every write and every other
 project (``also``: the project its pipeline ran in, for the analyser reports of a fork MR).
@@ -315,7 +318,8 @@ class GitLabClient:
         return GitLabUser(id=int(data["id"]), username=data["username"])
 
     async def find_summary_note(self, mr: MrRef) -> SummaryNote | None:
-        """The reviewer's summary note: written by the bot and carrying the summary marker."""
+        """The reviewer's summary note: written by the bot and carrying the summary marker; else the bot's
+        draft that keeps the state while nothing is open (``hidden``)."""
         self._check_project(mr.project_id)
         bot = await self.bot()
         notes = await self._pages(self._mr_path(mr) + "/notes", {"sort": "asc", "order_by": "created_at"})
@@ -325,6 +329,18 @@ class GitLabClient:
             body = note.get("body", "")
             if SUMMARY_MARKER in body:
                 return SummaryNote(note_id=int(note["id"]), body=body, state=decode_state_block(body))
+        draft = await self._state_draft(mr)
+        if draft is not None:
+            body = str(draft.get("note") or "")
+            state = decode_state_block(body)
+            return SummaryNote(note_id=int(draft["id"]), body=body, state=state, hidden=True)
+        return None
+
+    async def _state_draft(self, mr: MrRef) -> dict[str, Any] | None:
+        """The bot's draft holding the state. Only its author sees a draft (recorded from GitLab 19.6)."""
+        for draft in await self._bot_drafts(mr):
+            if SUMMARY_MARKER in str(draft.get("note") or "") and not draft.get("discussion_id"):
+                return draft
         return None
 
     async def list_bot_threads(self, mr: MrRef) -> list[BotThread]:
@@ -369,19 +385,40 @@ class GitLabClient:
 
     # ── writing ──────────────────────────────────────────────────────────────
 
-    async def upsert_summary_note(self, mr: MrRef, body_md: str, state: ReviewState) -> NoteRef:
-        """Create the summary note, or edit it in place (design §3.6)."""
+    async def upsert_summary_note(
+        self, mr: MrRef, body_md: str, state: ReviewState, *, shown: bool = True
+    ) -> NoteRef:
+        """Create the summary note, or edit it in place (design §3.6). ``shown=False``: nothing is open, so
+        the note is deleted and the state kept in the bot's draft, which only the bot sees; shown again, the
+        note is posted anew and the draft deleted (user decision 2026-12-09)."""
         self._check_write()
         body = f"{SUMMARY_MARKER}\n{encode_state_block(state)}\n{body_md}"
         existing = await self.find_summary_note(mr)
-        if existing is None:
+        visible = existing if existing is not None and not existing.hidden else None
+        draft: dict[str, Any] | None = None
+        if existing is not None and existing.hidden:
+            draft = {"id": existing.note_id}
+        elif visible is not None:  # a draft left by a run that stopped between the two writes
+            draft = await self._state_draft(mr)
+        if not shown:
+            if draft is None:
+                data = await self._create_draft(mr, {"note": body})
+            else:
+                path = self._mr_path(mr) + f"/draft_notes/{draft['id']}"
+                data = (await self._send("PUT", path, json={"note": body})).json()
+            if visible is not None:  # after the state is safe in the draft
+                await self._send("DELETE", self._mr_path(mr) + f"/notes/{visible.note_id}")
+            return NoteRef(note_id=int(data["id"]))
+        if visible is None:
             data = (
                 await self._send("POST", self._mr_path(mr) + "/notes", json={"body": body}, retry=False)
             ).json()
         else:
             data = (
-                await self._send("PUT", self._mr_path(mr) + f"/notes/{existing.note_id}", json={"body": body})
+                await self._send("PUT", self._mr_path(mr) + f"/notes/{visible.note_id}", json={"body": body})
             ).json()
+        if draft is not None:  # after the state is safe in the note
+            await self._delete_drafts(mr, [draft])
         return NoteRef(note_id=int(data["id"]))
 
     async def _bot_drafts(self, mr: MrRef) -> list[dict[str, Any]]:
@@ -401,7 +438,10 @@ class GitLabClient:
     async def publish_review(
         self, mr: MrRef, diff_refs: DiffRefs, items: Sequence[ReviewItem]
     ) -> PublishedReview:
-        """Publish ``items`` as one batch review; safe to repeat after a failure (design §4.7, step 7)."""
+        """Publish ``items`` as one batch review; safe to repeat after a failure (design §4.7, step 7).
+
+        Bulk publish would post every draft of the bot, so the state's draft is deleted with the leftovers:
+        the caller has read the state already and saves it right after."""
         self._check_write()
         await self._delete_drafts(mr, await self._bot_drafts(mr))
         line_threads: dict[int, NewThread] = {}

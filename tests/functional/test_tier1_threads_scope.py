@@ -155,7 +155,7 @@ def test_f_thr_02_fixed_rewritten_away_and_new(env: Harness) -> None:
     # the SQL finding's code changed: the verifier rechecks it (O1); the query-string finding's file is gone
     env.scenario({"rules": [
         rule("triage", NOTHING_TO_TRIAGE),
-        rule("review", tool("submit_review", findings=[new], what_changed="Query fixed, report added.")),
+        rule("review", tool("submit_review", findings=[new])),
         rule("verify", verdicts(verdict("C1", "confirmed", "critical", "Execution."),
                                 rechecks=[{"id": "O1", "status": "fixed", "reason": "Parameterised."}])),
     ]})  # fmt: skip
@@ -198,13 +198,14 @@ def test_f_thr_08_findings_below_the_threshold_are_summary_rows(env: Harness) ->
     medium = finding("medium", "services/pipeline/export.py", 9, "Swallowed exception", "pass", "correctness")
     env.scenario({"rules": [
         rule("triage", NOTHING_TO_TRIAGE),
-        rule("review", tool("submit_review", findings=[medium], what_changed="Stream writing.")),
+        rule("review", tool("submit_review", findings=[medium])),
         rule("verify", verdicts(verdict("C1", "confirmed", "medium", "Real."),
                                 rechecks=[{"id": "O1", "status": "fixed", "reason": "Rewritten."}])),
     ]})  # fmt: skip
     mr = env.mr()
     assert env.run(mr).code == 0  # F-GATE-02: only medium findings pass
-    assert env.threads(mr) == [] and "open (summary only)" in (env.summary(mr) or "")
+    summary = env.summary(mr) or ""
+    assert env.threads(mr) == [] and "| 🟡 Medium |" in summary and "Swallowed exception" in summary
     env.push(
         mr,
         {
@@ -214,7 +215,12 @@ def test_f_thr_08_findings_below_the_threshold_are_summary_rows(env: Harness) ->
         },
     )
     assert env.run(mr, "--on-demand").code == 0
-    assert "✅ fixed in" in (env.summary(mr) or "")
+    # fixed: no longer listed (user decision 2026-12-09); the note stays only for the missing Secret Detection
+    assert (
+        "Swallowed exception"
+        not in (env.summary(mr) or "").split("<!-- ai-review:state ")[1].split(" -->", 1)[1]
+    )
+    assert [f["state"] for f in env.state_block(mr)["findings"].values()] == ["fixed"]  # type: ignore[index]
 
 
 def test_f_thr_11_a_secret_outside_the_diff_gets_a_thread_on_the_mr(env: Harness) -> None:
@@ -275,36 +281,35 @@ def test_f_fail_05_a_review_too_long_once_is_shortened_and_repeated(env: Harness
 
 
 def test_f_scp_01_unaffected_components_stay_out_of_the_prompts(env: Harness) -> None:
-    mr = blocked_mr(env)
+    blocked_mr(env)
     prompts = json.dumps(env.llm_requests())
     assert "web/app.ts" not in prompts
-    assert "skipped `frontend`" in (env.summary(mr) or "")
+    assert "Excluded components:\\n- frontend:" in prompts  # the review is told (no longer in the note)
 
 
 def test_f_scp_02_a_shared_schema_pulls_in_its_dependents(env: Harness) -> None:
     env.scenario(FIX_SCENARIO)
     mr = env.mr(branch="schemas")
     assert env.run(mr).code == 0
-    scope = next(line for line in (env.summary(mr) or "").splitlines() if line.startswith("**Scope:**"))
-    assert "`shared-schemas`" in scope and "`data-pipeline`" in scope and "`frontend`" in scope
+    review = next(json.dumps(r) for r in env.llm_requests() if "Review step: review" in json.dumps(r))
+    scope = review.split("Affected components:")[1].split("Excluded components:")[0]
+    assert all(f"- {name}:" in scope for name in ("shared-schemas", "data-pipeline", "frontend")), scope
 
 
-def test_f_scp_03_reads_beyond_the_scope_are_limited_and_listed(env: Harness) -> None:
+def test_f_scp_03_reads_beyond_the_scope_are_limited(env: Harness) -> None:
     env.scenario({"rules": [
         rule("triage", NOTHING_TO_TRIAGE),
         rule("review",
              tool("request_scope_expansion", path="web", reason="the page shows exports"),
              tool("request_scope_expansion", path="libs", reason="the schema"),
-             tool("submit_review", findings=[], what_changed="Exports.")),
+             tool("submit_review", findings=[])),
     ]})  # fmt: skip
     mr = env.mr()
     env.set_rules(mr, "version: 1\nreview:\n  scope:\n    max_expansions: 1\n")  # the project's own limit
     env.run(mr)
-    summary = env.summary(mr) or ""
-    assert (
-        "**Read beyond the scope:** `web` (the page shows exports) · `libs` (the schema) — refused: limit "
-        "reached" in summary
-    )
+    answers = json.dumps(env.llm_requests())  # the tool answers the review got
+    assert "Allowed: web may now be read." in answers
+    assert "Refused: this review may read at most 1 paths beyond its scope." in answers
 
 
 WINDOW = 32_768  # the functional adapter's declared context window (harness.SMALL_WINDOW)
@@ -342,7 +347,7 @@ def test_f_scp_05_a_focus_too_large_for_the_window_is_a_partial_review(env: Harn
     env.scenario({"rules": [
         rule("triage", tool("submit_triage", affected=[], excluded=[], context=[], trivial=[],
                             summary="Values.", focus=focus)),
-        rule("review", tool("submit_review", findings=[], what_changed="Adds value modules.")),
+        rule("review", tool("submit_review", findings=[])),
     ]})  # fmt: skip
     mr = env.mr(branch="reference")
     job = env.run(mr)

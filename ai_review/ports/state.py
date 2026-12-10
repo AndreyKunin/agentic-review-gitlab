@@ -37,7 +37,7 @@ class MrStateReader(Protocol):
 
 
 class MrStateStore(MrStateReader, Protocol):
-    async def save(self, mr: MrRef, summary_md: str, state: ReviewState) -> None: ...
+    async def save(self, mr: MrRef, summary_md: str, state: ReviewState, *, shown: bool = True) -> None: ...
 
 
 # ── values of the database's enumerated columns (design §4.8) ────────────────

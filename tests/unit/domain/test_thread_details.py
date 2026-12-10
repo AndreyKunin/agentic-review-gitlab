@@ -116,3 +116,14 @@ def test_a_thread_the_reviewer_resolved_after_accepting_a_reason_rebuilds_as_acc
         fid(one), encode_finding_details(one), resolved=True, resolved_by_bot=True, accepted=True
     )
     assert rebuild_state([accepted]).findings[fid(one)].state is FindingState.ACCEPTED
+
+
+def test_details_carry_the_brief_and_details_without_one_still_read() -> None:
+    from dataclasses import replace
+
+    briefed = replace(tracked(), brief="One sentence. Two sentences.")
+    block = encode_finding_details(briefed)
+    assert '"brief":"One sentence. Two sentences."' in block
+    assert decode_finding_details(block, fid(briefed), FindingState.OPEN) == briefed
+    older = decode_finding_details(details(), fid(tracked()), FindingState.OPEN)  # written before briefs
+    assert older is not None and older.brief == ""

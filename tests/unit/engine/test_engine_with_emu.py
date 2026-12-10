@@ -107,7 +107,6 @@ SCENARIO = {
             tool(
                 "submit_review",
                 findings=FINDINGS,
-                what_changed="Exports by user, a status column, safer stream writing.",
             ),
         ),
         rule(
@@ -130,7 +129,7 @@ FIX_SCENARIO = {
             tool("submit_triage", affected=[], excluded=[], focus=[], context=[], trivial=[],
                  summary="Parameterised the query."),
         ),
-        rule("review", tool("submit_review", findings=[], what_changed="Uses a parameterised query.")),
+        rule("review", tool("submit_review", findings=[])),
         rule(
             "verify",
             tool("submit_verdicts", verdicts=[],
@@ -205,7 +204,6 @@ async def test_the_planted_mr_becomes_verified_findings(
     assert confirmed == {"SQL built by concatenation": "critical", "User id from the query string": "high"}
     reasons = {r.reason for r in result.verify.rejected}
     assert reasons == {"Intended.", "outside the review range"}
-    assert result.summary.what_changed == "Exports by user, a status column, safer stream writing."
     assert result.usage.input_tokens > 0 and result.usage.output_tokens > 0
     steps = [entry["body"]["messages"][0]["content"] for entry in emulator.state.log]
     assert sum("Review step: verify" in s for s in steps) == 1  # all three in one call (D3)

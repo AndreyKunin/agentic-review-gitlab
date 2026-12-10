@@ -273,6 +273,11 @@ async def note(call: Call) -> Response:
             if item.id == int(call.params["note"]):
                 if item.author.id != call.user.id:
                     raise EmuError(403, "403 Forbidden")
+                if call.request.method == "DELETE":  # a note alone in its discussion takes it along
+                    discussion.notes.remove(item)
+                    if not discussion.notes:
+                        mr.discussions.remove(discussion)
+                    return Response(status_code=204)
                 item.body = str(call.field("body") or "")
                 return JSONResponse(item.as_json(mr, discussion))
     raise EmuError(404, NOT_FOUND)
@@ -327,6 +332,12 @@ async def draft_notes(call: Call) -> Response:
 async def draft_note(call: Call) -> Response:
     _, mr = call.mr()
     call.need(REPORTER)
+    if call.request.method == "PUT":  # as GitLab 19.6: the author edits the draft in place (recorded)
+        for draft in mr.drafts:
+            if draft.id == int(call.params["draft"]) and draft.author.id == call.user.id:
+                draft.note = str(call.field("note") or draft.note)
+                return JSONResponse(draft.as_json(mr))
+        raise EmuError(404, NOT_FOUND)
     before = len(mr.drafts)
     mr.drafts = [
         d for d in mr.drafts if not (d.id == int(call.params["draft"]) and d.author.id == call.user.id)
@@ -388,6 +399,7 @@ ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         ("POST", "/projects/" + _MR + "/notes", notes),
         ("GET", "/projects/" + _MR + r"/notes/(?P<note>\d+)", get_note),
         ("PUT", "/projects/" + _MR + r"/notes/(?P<note>\d+)", note),
+        ("DELETE", "/projects/" + _MR + r"/notes/(?P<note>\d+)", note),
         ("GET", "/projects/" + _P + r"/pipelines/(?P<pipeline>\d+)/jobs", pipeline_jobs),
         ("GET", "/projects/" + _P + r"/jobs/(?P<job>\d+)/artifacts", job_artifacts),
         ("GET", "/projects/" + _MR + "/discussions", discussions),
@@ -398,6 +410,7 @@ ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         ("POST", "/projects/" + _MR + "/draft_notes", draft_notes),
         ("POST", "/projects/" + _MR + "/draft_notes/bulk_publish", bulk_publish),
         ("DELETE", "/projects/" + _MR + r"/draft_notes/(?P<draft>\d+)", draft_note),
+        ("PUT", "/projects/" + _MR + r"/draft_notes/(?P<draft>\d+)", draft_note),
         ("GET", "/projects/" + _P + "/hooks", hooks),
         ("POST", "/projects/" + _P + "/hooks", hooks),
     ]

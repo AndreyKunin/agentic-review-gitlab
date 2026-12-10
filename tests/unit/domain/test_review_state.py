@@ -204,6 +204,8 @@ def test_accepted_finding_must_have_had_a_thread() -> None:
         ({"evidence": " \n"}, "evidence"),
         ({"file": "../x.py"}, "path"),
         ({"state_changed_sha": "XYZ1234"}, "sha"),
+        ({"brief": "two\nlines"}, "brief"),
+        ({"brief": "x" * 601}, "brief"),
     ],
 )
 def test_tracked_finding_validation(overrides: dict[str, Any], message: str) -> None:
@@ -420,3 +422,31 @@ def test_unread_is_capped() -> None:
 
     with pytest.raises(ValueError, match="more than"):
         _with_unread(*(f"f{n}.py" for n in range(MAX_UNREAD + 1)))
+
+
+# ── a finding's brief (user decision 2026-12-09) ─────────────────────────────
+
+
+def test_a_brief_round_trips_and_is_written_only_when_there_is_one() -> None:
+    briefed = _open_finding(
+        brief="The id comes from the query string. Anyone can read another user's export."
+    )
+    state = ReviewState(
+        gate=GateState.BLOCKED, gate_sha="9f3c2a1", last_reviewed_sha="9f3c2a1", findings={ID: briefed}
+    )
+    encoded = encode_state_block(state)
+    assert '"brief":"The id comes' in encoded
+    assert decode_state_block(encoded) == StateBlockFound(state=state)
+    assert '"brief"' not in encode_state_block(_state())  # none: the block is as an older reviewer wrote it
+
+
+def test_a_block_written_before_briefs_reads_with_empty_briefs() -> None:
+    found = decode_state_block(_block(_payload()))
+    assert isinstance(found, StateBlockFound) and {f.brief for f in found.state.findings.values()} == {""}
+
+
+def test_a_brief_that_is_not_text_makes_the_block_unreadable() -> None:
+    payload = _payload()
+    payload["findings"][ID]["brief"] = 7
+    found = decode_state_block(_block(payload))
+    assert isinstance(found, StateBlockUnreadable) and found.reason == f"findings.{ID}.brief: not a string"

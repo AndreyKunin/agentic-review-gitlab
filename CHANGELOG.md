@@ -14,7 +14,8 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
   `AI_REVIEW_MODEL_PROJECT`, `AI_REVIEW_MODEL_CONTEXT_WINDOW`) depends on the adapter, and
   `AI_REVIEW_MAX_INPUT_TOKENS`, `AI_REVIEW_MAX_OUTPUT_TOKENS`, `AI_REVIEW_MAX_CONCURRENCY` and
   `AI_REVIEW_MAX_WORKSPACE_MB` change the limits. A Tier 1 job no longer reads a settings file. Every project
-  that has the AI review jobs is reviewed unless it sets `enabled: false`. The review's time limit is the job's.
+  that has the AI review jobs is reviewed unless it sets `enabled: false`. A review takes at most 30 minutes
+  (`budget.per_review.timeout_min`); a shorter job time limit shortens it, a longer one never lengthens it.
 - **No CI component and no Git tag.** The reviewer is delivered as a Docker image only. Projects paste the two
   AI review jobs into their `.gitlab-ci.yml`; `ai-review ci-template --image <image>:<tag>` prints them. Each job
   runs one command, `ai-review ci` (Tier 1 or Tier 2, by `AI_REVIEW_SERVICE_URL`). The review reads the
@@ -42,12 +43,20 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
   judge. Deleting a thread still accepts its finding.
 - **Secrets that look like placeholders are not raised.** A Secret Detection match whose value contains
   `EXAMPLE`, `FAKE`, `DUMMY`, `TEST` and the like, has a run of sequential or repeated characters, or whose
-  line says it is fake, gets no thread and never blocks; the summary note lists it with the reason. An open
-  finding of such a value is resolved ("✅ Not raised any more: …").
+  line says it is fake, gets no thread and never blocks; the job log counts them. An open finding of such a
+  value is resolved ("✅ Not raised any more: …").
 - **Re-reviews read only what is new.** After new commits the review gets the changes since the last
   review and, for each open finding, the MR's change around it (or the code at the head), and is told so;
   the model fetches anything else with its tools. Files changed only by a target branch merged into the MR
   are left out.
+- **The summary note shows only open issues, and only while there are some.** Its table lists the open
+  findings (severity, where, issue; no state column) and, under it, each one explained in two or three
+  sentences: the model writes a brief per finding. A fixed or accepted finding leaves the table. *What
+  changed* (the MR's description says it; the model no longer writes it), the scope and the placeholder
+  secrets are no longer in the note. With nothing open the note is deleted, and the review's state is kept
+  in a draft note of the bot user, which only the bot sees; the note returns when an issue opens, or to
+  warn that a review was partial or ran without Secret Detection. The job log's publish line then says
+  "nothing open, so no summary note".
 - **Files a partial review could not read are read next time.** The summary note's state block remembers
   them (`unread`, written only when there are some); the next review reads their whole MR diff, also on the
   same commit. The partial-review message says "The next review reads them."
@@ -63,6 +72,11 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 
 ### Fixed
 
+- Tier 1: a CI job time limit longer than the review's own (`budget.per_review.timeout_min`, 30 minutes)
+  raised the review's limit to the job's minus 3 minutes; a 60-minute job gave a 57-minute review. The job's
+  limit now only shortens a review.
+- On Windows, stopping a git command ran `taskkill` in a way that held up everything else the process was
+  doing (other reviews, API requests) until it ended. It now runs alongside.
 - The Anthropic adapter (and Claude on Vertex AI) did not mark a step's first message for prompt caching, only
   the system prompt and the tools: every turn of the review paid for its first message (up to half the context
   window) in full. A 131-file MR spent the whole 300k-token limit this way and was cut short.

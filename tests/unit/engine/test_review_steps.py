@@ -8,7 +8,7 @@ from typing import Any
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.application.budget_guard import ReviewLimitReached
-from ai_review.application.review_orchestrator import NOTHING_NEW, MemoryStepCache, digest, run_whole_review
+from ai_review.application.review_orchestrator import MemoryStepCache, digest, run_whole_review
 from ai_review.application.steps.model import (
     ComponentData,
     FindingData,
@@ -358,7 +358,7 @@ def _routes(**overrides: Any) -> dict[str, list[Any]]:
                 summary="Adds a query.",
             )
         ],
-        "review": [submitting("submit_review", findings=[candidate()], what_changed="Adds exports.")],
+        "review": [submitting("submit_review", findings=[candidate()])],
         "verify": [verdicts(("C1", "confirmed", "critical", "Real."))],
     }
     return routes | overrides
@@ -393,7 +393,7 @@ async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
     outcome = await _run(repo, adapter, state=state)
     assert outcome.prepared.kind == "recheck_only" and outcome.scope is None and outcome.triage is None
     assert [r.status for r in outcome.verify.rechecked] == ["still_present"]
-    assert adapter.requests == [] and outcome.summary.what_changed == NOTHING_NEW
+    assert adapter.requests == []
 
 
 async def test_a_changed_setting_invalidates_saved_steps(repo: Path) -> None:
@@ -403,6 +403,34 @@ async def test_a_changed_setting_invalidates_saved_steps(repo: Path) -> None:
     before = len(adapter.requests)
     await _run(repo, adapter, cache=cache, config=sample_config(focus=("performance",)))
     assert len(adapter.requests) == 2 * before  # every step ran again
+
+
+async def test_a_step_saved_by_an_older_version_runs_again(repo: Path) -> None:
+    # a review saved before "what_changed" left the review's output (2026-12-09) must not fail a retry
+    cache = MemoryStepCache()
+    adapter = ScriptedAdapter(routes=_routes())
+    await _run(repo, adapter, cache=cache)
+    before = len(adapter.requests)
+    for key, (saved_digest, output) in list(cache.rows.items()):
+        cache.rows[key] = (saved_digest, {**output, "what_changed": "an older field"})
+    await _run(repo, adapter, cache=cache)
+    assert len(adapter.requests) == 2 * before  # each step ran again instead of failing the review
+
+
+def test_the_review_asks_for_a_brief_and_takes_a_submission_without_one() -> None:
+    from ai_review.adapters.tools.submit_tools import SubmitTool
+    from ai_review.application.steps.model import CandidateSubmission, ReviewSubmission
+
+    schema = SubmitTool("submit_review", "d", ReviewSubmission).spec.input_schema
+    item = schema["properties"]["findings"]["items"]
+    assert "brief" in item["required"] and "brief" in item["properties"]  # models are told to write one
+    assert "what_changed" not in schema["properties"]
+    parsed = CandidateSubmission.model_validate(candidate())  # one that leaves it out is still taken
+    assert parsed.brief == ""
+    briefed = FindingData.from_submission(
+        CandidateSubmission.model_validate(candidate(brief=" Two\n sentences.  Here. ")), "review"
+    )
+    assert briefed.brief == "Two sentences. Here."
 
 
 def test_digests_are_stable_and_sensitive() -> None:

@@ -293,7 +293,7 @@ async def prepare(
         binary_findings=tuple(binary_finding(path) for path in binaries),
         review=review,
         redact=Redactor(secrets),
-        # a placeholder is named in the summary note, never raised (domain/placeholders.py)
+        # a placeholder is never raised (domain/placeholders.py); the job log counts it
         secret_findings=tuple(
             dict.fromkeys(
                 secret_finding(s) for s, reason in zip(secrets, placeholders, strict=True) if not reason

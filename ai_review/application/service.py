@@ -285,7 +285,7 @@ class ReviewService:
     async def summary_note_url(self, mr: MrRef) -> str | None:
         """The link to the MR's summary note, found in GitLab; None when the MR has none yet."""
         note = await self.gitlab.find_summary_note(mr)
-        if note is None:
+        if note is None or note.hidden:  # nothing open: no note to link to
             return None
         snapshot = await self.gitlab.get_merge_request(mr)
         return f"{snapshot.web_url}#note_{note.note_id}"
