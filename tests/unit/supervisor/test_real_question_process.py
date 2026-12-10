@@ -62,7 +62,9 @@ async def test_a_real_question_process_answers_and_the_supervisor_posts_it(
                     "AI_REVIEW_DEFAULTS_FILE": str(path),
                     "VLLM_BASE_URL": f"http://{served_llm}/v1",
                 },
-                hidden=("GITLAB_API_TOKEN",),  # on stdin only (design §8.8)
+                # on stdin only (design §8.8); GITLAB_READ_TOKEN hidden as the service does (a CI variable
+                # of that name broke the clone from the emulator, 2026-12-10)
+                hidden=("GITLAB_API_TOKEN", "GITLAB_READ_TOKEN"),
             ),
             settings=QuestionSettings(
                 child_secrets={"GITLAB_API_TOKEN": SecretValue(TOKENS["bot"])},

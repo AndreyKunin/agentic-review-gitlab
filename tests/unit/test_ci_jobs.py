@@ -42,6 +42,14 @@ def test_the_jobs_take_nothing_from_the_project_s_default_section() -> None:
         assert _job(name)["inherit"] == {"default": False}, name
 
 
+def test_the_jobs_open_the_ai_review_environment_without_deploying() -> None:
+    """Variables scoped to the environment ``ai-review`` (the GitLab and model tokens) reach these jobs only;
+    ``action: access`` gives a job the environment's variables and creates no deployment (GitLab docs,
+    *Limit the environment scope of a CI/CD variable*; asked by the user, 2026-12-10)."""
+    for name in ("ai-review", "ai-review: review now"):
+        assert _job(name)["environment"] == {"name": "ai-review", "action": "access"}, name
+
+
 def test_the_jobs_run_one_command_and_no_shell_script() -> None:
     assert _job("ai-review")["script"] == ["ai-review ci"]
     assert _job("ai-review: review now")["script"] == ["ai-review ci --on-demand"]

@@ -20,6 +20,8 @@
   id_tokens:
     AI_REVIEW_ID_TOKEN:
       aud: ai-review
+  # CI/CD variables scoped to the environment ai-review reach these jobs only; access: no deployment
+  environment: { name: ai-review, action: access }
   variables:
     GIT_STRATEGY: none
     GITLAB_URL: $CI_SERVER_URL

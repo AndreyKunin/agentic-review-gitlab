@@ -49,7 +49,10 @@ async def test_a_real_review_process_reviews_and_the_supervisor_publishes(
             "AI_REVIEW_DEFAULTS_FILE": str(defaults_file(tmp_path)),
             "VLLM_BASE_URL": f"http://{served_llm}/v1",
         },
-        hidden=("GITLAB_API_TOKEN",),  # the token reaches the child on stdin only (design §8.8)
+        # secrets reach the child on stdin only (design §8.8); the service hides every secret name from its
+        # children (cli.hidden_names). GITLAB_READ_TOKEN too: a CI variable of that name made the child clone
+        # the emulator's repository with a token it does not know (CI, 2026-12-10)
+        hidden=("GITLAB_API_TOKEN", "GITLAB_READ_TOKEN"),
     )
     async with SqliteStateStore(tmp_path / "ai-review.db") as store:
         await store.add_config_revision(NewConfigRevision(content_sha256="0" * 64, submitted_by="seed"))

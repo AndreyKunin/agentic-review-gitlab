@@ -233,6 +233,12 @@ Set the variables in **Settings → CI/CD → Variables** of the group that cont
 project gets them. Do not mark them **Protected**: MR pipelines usually run on unprotected branches and would
 not get them. Mark every secret **Masked**.
 
+**Keep the secrets to the AI review jobs.** A CI/CD variable reaches every job of the pipeline — your tests and
+build jobs too — unless it has an environment scope. The AI review jobs open the environment `ai-review`
+(`environment: { name: ai-review, action: access }`, which deploys nothing), so set **Environments** to
+`ai-review` on the secrets: `GITLAB_API_TOKEN`, `GITLAB_READ_TOKEN`, `AI_REVIEW_MODEL_API_KEY` and any
+provider credentials. Then only the AI review jobs get them.
+
 Always required:
 
 - `GITLAB_API_TOKEN`: the bot's token (masked).
@@ -277,6 +283,7 @@ Every variable, its values and its default: [Tier 1 settings: CI/CD variables](#
      stage: test
      timeout: 35m
      tags: [ai-review]
+     environment: { name: ai-review, action: access }
      # … the rest as printed
    ```
 

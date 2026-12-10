@@ -54,6 +54,8 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 - **Binary files block.** A binary file the reviewed range adds or changes is a critical finding (category
   `binary`, a thread on the MR), found and rechecked by code; accept a wanted one by replying why and
   resolving its thread.
+- **The AI review jobs open the environment `ai-review`** (`action: access`, no deployment), so CI/CD
+  variables scoped to it — the GitLab and model tokens — reach only these jobs, not a project's other jobs.
 - **Cheaper reviews of large MRs.** Tokens served from the provider's prompt cache count a tenth against
   `budget.per_review` / `AI_REVIEW_MAX_INPUT_TOKENS`. The calls after "submit now" keep the same tools, so
   the cache still serves them (only the last allowed call offers the submit tool alone). The review and
