@@ -33,6 +33,7 @@ from ai_review.application.threads import (
 from ai_review.domain.findings import FindingState, Severity
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import (
+    ACCEPTED_MARKER,
     GateState,
     ReviewState,
     TrackedFinding,
@@ -128,7 +129,7 @@ def reply_body(kind: str, head_sha: str, reason: str = "") -> str:
         "obsolete": f"No longer applies: the code was changed or removed in `{short}`.",
         "reappeared": f"⚠️ Reappeared in `{short}`.",
         "placeholder": f"✅ Not raised any more: {said}. The summary note still lists it.",
-        "accepted": f"👍 Accepted: {said}",
+        "accepted": f"👍 Accepted: {said}\n\n{ACCEPTED_MARKER}",
         "disputed": f"↩️ Reopened: the reason given does not hold. {said}\n\n{AGAIN}\n\n{OBJECTION_MARKER}",
         "ask_reason": f"{ASK_REASON}\n\n{ASKED_MARKER}",
     }[kind]
@@ -139,8 +140,8 @@ def reply_item(reply: ThreadReply, head_sha: str) -> Reply:
     body = reply_body(reply.kind, head_sha, reply.reason)
     if reply.kind in ("reappeared", "disputed", "ask_reason"):
         return Reply(reply.discussion_id, body, reopen=True)
-    if reply.kind == "accepted":
-        return Reply(reply.discussion_id, body)  # a person resolved it: it stays so
+    # accepted too: GitLab unresolves a thread when a reply without "resolve" is published, which reopened
+    # threads people had resolved (UAT, 2026-12-10); resolved again, GitLab names the bot as the resolver
     return Reply(reply.discussion_id, body, resolve=True)
 
 

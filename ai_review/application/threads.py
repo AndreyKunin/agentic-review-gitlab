@@ -37,8 +37,8 @@ from ai_review.ports.gitlab import BotThread
 type Change = Literal[
     "new", "reappeared", "still_open", "fixed", "obsolete", "accepted", "unchanged", "reopened"
 ]
-# fixed / obsolete / placeholder: reply and resolve; reappeared / disputed / ask_reason: reply and reopen;
-# accepted: reply, the thread stays resolved
+# fixed / obsolete / placeholder / accepted: reply and resolve (accepted: resolved again — GitLab unresolves a
+# thread when a reply without "resolve" is published); reappeared / disputed / ask_reason: reply and reopen
 type ReplyKind = Literal[
     "fixed", "obsolete", "reappeared", "placeholder", "accepted", "disputed", "ask_reason"
 ]
@@ -171,8 +171,10 @@ def plan_threads(
         if posted.finding_id not in known:
             if not posted.resolved:
                 status = FindingState.OPEN
+            elif posted.resolved_by_bot and not posted.accepted:
+                status = FindingState.FIXED
             else:
-                status = FindingState.FIXED if posted.resolved_by_bot else FindingState.ACCEPTED
+                status = FindingState.ACCEPTED
             adopted = decode_finding_details(posted.body, posted.finding_id, status)
             if adopted is not None:
                 known[posted.finding_id] = adopted

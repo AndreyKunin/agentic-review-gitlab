@@ -34,7 +34,11 @@ class SummaryNoteStore:
             reason = "the summary note has no state block"
         facts = [
             ThreadFacts(
-                finding_id=t.finding_id, body=t.body, resolved=t.resolved, resolved_by_bot=t.resolved_by_bot
+                finding_id=t.finding_id,
+                body=t.body,
+                resolved=t.resolved,
+                resolved_by_bot=t.resolved_by_bot,
+                accepted=t.accepted,
             )
             for t in threads
         ]

@@ -41,7 +41,7 @@ from ai_review.application.steps.publish import (
 from ai_review.application.threads import ASKED_MARKER, OBJECTION_MARKER, ThreadRules
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.fingerprints import FindingId
-from ai_review.domain.review_state import GateState, ReviewState, find_finding_markers
+from ai_review.domain.review_state import ACCEPTED_MARKER, GateState, ReviewState, find_finding_markers
 from ai_review.ports.gitlab import MrSnapshot
 from tests.support.gitlab_world import BASE, World, build_world, client_for
 
@@ -325,7 +325,8 @@ async def test_the_life_of_an_mr(mr: Mr) -> None:
     notes = [n.body for n in bot_threads(mr)[POOL[0].id][0].notes[1:]]
     assert notes[-1].startswith("⚠️ Reappeared in")
     (thread_1,) = bot_threads(mr)[POOL[1].id]
-    assert thread_1.notes[-1].body == "👍 Accepted: Only internal callers." and thread_1.notes[0].resolved
+    assert thread_1.notes[-1].body == f"👍 Accepted: Only internal callers.\n\n{ACCEPTED_MARKER}"
+    assert thread_1.notes[0].resolved  # still resolved: GitLab unresolves on a reply without "resolve"
     assert POOL[2].id not in bot_threads(mr)  # never posted again
 
     before = sum(len(d.notes) for d in _discussions(mr))
@@ -587,7 +588,7 @@ async def test_a_judged_reason_does_not_count_when_the_code_was_fixed_meanwhile(
 def test_reply_bodies_make_the_reviewers_reason_safe() -> None:
     head = "abcdef1234567890"
     said = reply_body("accepted", head, "Fine.\n/close @dev <!-- x")
-    assert said == "👍 Accepted: Fine. /close @\u200bdev &lt;!-- x"
+    assert said == f"👍 Accepted: Fine. /close @\u200bdev &lt;!-- x\n\n{ACCEPTED_MARKER}"
     assert reply_body(
         "placeholder", head, "the value looks like a placeholder: the value contains 'EXAMPLE'"
     ) == (

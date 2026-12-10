@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 from ai_review.domain.fingerprints import FindingId
-from ai_review.domain.review_state import ReviewState, StateBlockResult
+from ai_review.domain.review_state import ACCEPTED_MARKER, ReviewState, StateBlockResult
 from ai_review.domain.secrets import SecretValue
 
 # Access levels as GitLab reports them (recorded: Developer 30, Owner 50).
@@ -133,6 +133,11 @@ class BotThread:
     resolved_by_bot: bool = False  # the reviewer resolved it itself (fixed or obsolete)
     body: str = ""  # the first note: the finding as posted, with its hidden details
     replies: tuple[ThreadNote, ...] = ()  # the notes after the first, oldest first
+
+    @property
+    def accepted(self) -> bool:
+        """The reviewer accepted a person's reason in this thread (its own reply carries the marker)."""
+        return any(note.by_bot and ACCEPTED_MARKER in note.body for note in self.replies)
 
 
 @dataclass(frozen=True)

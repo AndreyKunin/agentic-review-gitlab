@@ -70,7 +70,8 @@ def test_f_t1_04_a_reason_that_holds_clears_the_gate(env: Harness) -> None:
     assert _steps(env)[calls:] == ["replies"]  # one call: the judgment
     assert env.state_block(mr)["gate"] == "clear"  # type: ignore[index]
     thread = _thread(env, mr, "SQL built by concatenation")
-    assert thread["notes"][-1]["body"] == "👍 Accepted: The router only lets integers through."
+    assert thread["notes"][-1]["body"].startswith("👍 Accepted: The router only lets integers through.")
+    assert thread["notes"][0]["resolved"]  # accepted: the thread stays resolved
 
 
 def test_f_thr_10_a_person_deleting_the_blocking_thread_accepts_it(env: Harness) -> None:
@@ -94,7 +95,10 @@ def test_f_thr_04_an_accepted_thread_is_never_posted_again(env: Harness) -> None
     again = _thread(env, mr, "User id from the query string")
     assert again["notes"][0]["resolved"]
     added = [n["body"] for n in again["notes"][len(high["notes"]) :]]
-    assert added == ["Internal endpoint behind the admin VPN.", "👍 Accepted: Admin-only."]
+    assert added[0] == "Internal endpoint behind the admin VPN." and added[1].startswith(
+        "👍 Accepted: Admin-only."
+    )
+    assert len(added) == 2
     env.scenario(SCENARIO)
     env.push(mr, {"services/pipeline/notes.txt": "y\n"})
     assert env.run(mr).code == 1

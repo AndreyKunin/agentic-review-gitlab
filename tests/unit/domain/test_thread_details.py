@@ -106,3 +106,13 @@ def test_rebuild_from_threads() -> None:
     }
     assert all(f.has_thread for f in state.findings.values())
     assert rebuild_state([]).findings == {}
+
+
+def test_a_thread_the_reviewer_resolved_after_accepting_a_reason_rebuilds_as_accepted() -> None:
+    """The reviewer's accepted reply resolves the thread again (GitLab unresolves on a reply without
+    "resolve"), so GitLab names the bot as the resolver: the marker keeps it from reading as fixed."""
+    one = tracked("a/accepted.py")
+    accepted = ThreadFacts(
+        fid(one), encode_finding_details(one), resolved=True, resolved_by_bot=True, accepted=True
+    )
+    assert rebuild_state([accepted]).findings[fid(one)].state is FindingState.ACCEPTED

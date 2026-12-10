@@ -441,9 +441,8 @@ async def test_f_gate_05_a_reason_that_holds_clears_the_gate(
     assert len(judged) == 1 and "Only an admin script calls this" in str(judged[0]["body"])
     assert rerun.published is not None and rerun.published.state.gate is GateState.CLEAR
     thread = world.emu.state.discussion(world.mr, discussion)
-    assert (
-        thread.notes[0].resolved
-        and thread.notes[-1].body == "👍 Accepted: An admin-only script is an accepted risk."
+    assert thread.notes[0].resolved and thread.notes[-1].body.startswith(
+        "👍 Accepted: An admin-only script is an accepted risk."
     )
     untouched = await gate_check(world, http, llm_http, served, tmp_path)  # F-GATE-12 still holds
     assert untouched.decision is GateDecision.REUSED and untouched.outcome is GateOutcome.PASS

@@ -417,5 +417,14 @@ def test_a_thread_the_state_does_not_know_is_adopted() -> None:
     )
     resolved_by_person = BotThread(**{**posted.__dict__, "resolved": True, "resolved_by": "dev"})
     assert plan(state_of(), [resolved_by_person]).findings[FindingId(A.id)].state is FindingState.ACCEPTED
+    by_bot = BotThread(**{**posted.__dict__, "resolved": True, "resolved_by": "bot", "resolved_by_bot": True})
+    assert plan(state_of(), [by_bot]).findings[FindingId(A.id)].state is FindingState.FIXED
+    from ai_review.domain.review_state import ACCEPTED_MARKER
+
+    accepted = with_replies(
+        by_bot, ThreadNote(author="bot", body=f"👍 Accepted: ok\n\n{ACCEPTED_MARKER}", by_bot=True)
+    )
+    assert accepted.accepted and not with_replies(by_bot, ThreadNote("dev", ACCEPTED_MARKER, False)).accepted
+    assert plan(state_of(), [accepted]).findings[FindingId(A.id)].state is FindingState.ACCEPTED
     no_details = thread(B)  # an old thread without details: nothing to adopt
     assert FindingId(B.id) not in plan(state_of(), [no_details]).findings

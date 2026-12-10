@@ -373,6 +373,12 @@ def decode_finding_details(text: str, finding_id: FindingId, state: FindingState
     return tracked
 
 
+# The reviewer's reply accepting a person's reason. GitLab unresolves a thread when a reply without "resolve"
+# is published, so that reply resolves the thread again and GitLab names the bot as the resolver; the marker
+# tells such a thread from one resolved as fixed (2026-12-10).
+ACCEPTED_MARKER = "<!-- ai-review:accepted -->"
+
+
 @dataclass(frozen=True)
 class ThreadFacts:
     """What the MR shows about one of the reviewer's threads (from the GitLab client's BotThread)."""
@@ -381,12 +387,14 @@ class ThreadFacts:
     body: str  # the first note
     resolved: bool
     resolved_by_bot: bool
+    accepted: bool = False  # the reviewer accepted a person's reason in it (ACCEPTED_MARKER)
 
 
 def rebuild_state(threads: Iterable[ThreadFacts]) -> ReviewState:
     """A state from the threads alone, when the block is missing or unreadable (design §4.5).
 
-    An unresolved thread is open; one the reviewer resolved was fixed; one a person resolved was accepted. The
+    An unresolved thread is open; one the reviewer resolved was fixed — unless it accepted a person's reason
+    there; one a person resolved was accepted. The
     gate is *none* and there is no last reviewed commit, so the next review is a full one. Threads without
     readable details are left out: their findings are found again by that full review.
     """
@@ -394,7 +402,7 @@ def rebuild_state(threads: Iterable[ThreadFacts]) -> ReviewState:
     for thread in threads:
         if not thread.resolved:
             state = FindingState.OPEN
-        elif thread.resolved_by_bot:
+        elif thread.resolved_by_bot and not thread.accepted:
             state = FindingState.FIXED
         else:
             state = FindingState.ACCEPTED
