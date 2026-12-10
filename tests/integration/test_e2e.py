@@ -40,7 +40,7 @@ def test_a_planted_mr_is_blocked_with_threads_on_its_lines(it: It, tier: str) ->
 
 
 @TIERS
-def test_i_e2e_02_03_a_fix_unblocks_and_later_pushes_need_no_model(it: It, tier: str) -> None:
+def test_i_e2e_02_03_a_fix_unblocks_and_later_pushes_are_reviewed(it: It, tier: str) -> None:
     mr, _ = blocked(it, tier)
     it.scenario(FIX_SCENARIO)
     fix = it.commit(mr, {DB: BASE_FILES[DB]}, "parameterise the query")
@@ -54,9 +54,9 @@ def test_i_e2e_02_03_a_fix_unblocks_and_later_pushes_need_no_model(it: It, tier:
     later = it.commit(mr, {"services/pipeline/later.txt": "later\n"}, "more")
     job = it.jobs(mr, it.wait_pipeline(mr, later))["ai-review"]
     log = it.job_log(mr, job)
-    assert job["status"] == "success" and "not_needed" in log, log[-3000:]
-    assert len(it.llm_requests()) == calls  # the model got nothing
-    assert job["duration"] < 60, job["duration"]  # "in seconds": no review, only the gate
+    # the gate is clear, but every new commit is reviewed (every_push, user decision 2026-12-10)
+    assert job["status"] == "success" and "re_review" in log, log[-3000:]
+    assert len(it.llm_requests()) > calls
 
 
 @pytest.mark.parametrize("tier", ["tier2", "tier1"], ids=["I-E2E-05-tier2", "I-E2E-05-tier1"])

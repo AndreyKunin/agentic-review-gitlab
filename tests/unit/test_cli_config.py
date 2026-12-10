@@ -160,7 +160,7 @@ def test_show_the_installation_file(installation: dict[str, str]) -> None:
     shown = yaml.safe_load(out)
     assert shown["model"]["adapter"] == TEST_MODEL["adapter"]
     assert shown["enabled"] is False
-    assert shown["triggers"]["pipeline"] == "until_clear"
+    assert shown["triggers"]["pipeline"] == "every_push"
 
 
 def test_show_applies_project_and_overrides(tmp_path: Path, installation: dict[str, str]) -> None:

@@ -66,8 +66,10 @@ When a pipeline runs for an MR, the review job:
    checked a second time before it is posted.
 4. Posts a thread per finding and, while any issue is open, a summary note; then passes or fails the job.
 
-Later pipelines of the same MR review again only while the gate is blocked, so a team pays for a review when it
-matters. Anyone can ask for an extra review at any time (see [Using it in a merge request](#using-it-in-a-merge-request)).
+Every later pipeline of the same MR reviews the commits pushed since the last finished review, even after the
+gate has passed: earlier commits are not reviewed again, new ones always are. A review that crashes, or is
+cancelled before it posts its results, does not count, so the next review also covers its commits. Anyone can
+ask for an extra review at any time (see [Using it in a merge request](#using-it-in-a-merge-request)).
 
 ## Choose a tier
 
@@ -834,7 +836,7 @@ enabled: true                        # false: this file's project is not reviewe
 external_processing: allowed         # forbidden: the code may not leave the company; never reviewed
 
 triggers:
-  pipeline: until_clear
+  pipeline: every_push
 
 review:
   severity_threshold: high
@@ -867,7 +869,7 @@ instructions: |
 | `version` | `1` | `1` | The file's format version |
 | `enabled` | `true`, `false` | Tier 1: `true`. Tier 2: `projects.enabled_by_default` | Whether the project is reviewed |
 | `external_processing` | `allowed`, `forbidden` | `allowed` | `forbidden`: the code may not be sent outside the company; the project is never reviewed |
-| `triggers.pipeline` | `until_clear`, `every_push`, `off` | `until_clear` | `until_clear`: the first pipeline is reviewed, later ones only while the gate is blocked. `every_push`: every pipeline (more tokens). `off`: pipelines never review; only manual requests do |
+| `triggers.pipeline` | `every_push`, `until_clear`, `off` | `every_push` | `every_push`: every pipeline reviews the commits since the last finished review. `until_clear`: the first pipeline is reviewed, later ones only while the gate is blocked (fewer tokens, but commits after a passed gate are reviewed only on request). `off`: pipelines never review; only manual requests do |
 | `triggers.review_drafts` | `true`, `false` | `false` | `false`: the job fails on a draft MR and asks to mark it ready (marking ready does not start a pipeline, so otherwise the MR could be merged unreviewed) |
 | `triggers.forks` | `on_request`, `auto`, `off` | `on_request` | MRs from forks, Tier 2 only. `on_request`: a member comments `/ai-review`. `auto`: every pipeline. Fork reviews never block |
 | `review.severity_threshold` | `critical`, `high`, `medium`, `low` | `high` | Findings below it are listed in the summary note only, without a thread |
@@ -901,7 +903,7 @@ File patterns use `*` for any characters within a folder name and `**` for any n
 |---|---|
 | Never fail the pipeline, only comment | `gate.mode: advisory` |
 | Block on `high` findings as well | `gate.fail_on: high` |
-| Review every push | `triggers.pipeline: every_push` (more tokens) |
+| Stop reviewing pushes once the gate passes | `triggers.pipeline: until_clear` (fewer tokens) |
 | Stop AI reviews of your project now | `enabled: false` |
 | The code must not leave the company | `external_processing: forbidden` |
 | Add a team rule | A line in `instructions` |
@@ -1037,7 +1039,7 @@ the job, asks again.
 | AI review skipped: this MR has the label ai-review::skip | The label skips the review; the gate does not change | Remove the label to review again |
 | AI review is not enabled / not allowed for this project | `enabled: false`, or `external_processing: forbidden` (Tier 2 also: not enabled by default) | Change `ai-review-rules.yaml` on the target branch if you want reviews |
 | AI review does not run in pipelines of this project | `triggers.pipeline: off` | Run the manual job, or comment `/ai-review` (Tier 2) |
-| AI review already passed for this MR | The gate is clear; new commits are reviewed on request | Run the manual job, or comment `/ai-review` (Tier 2) |
+| AI review already passed for this MR | `triggers.pipeline: until_clear` and the gate is clear; new commits are reviewed on request | Run the manual job, or comment `/ai-review` (Tier 2) |
 | This commit was already checked | A rerun without new commits; the earlier outcome counts | Push a fix, or reply why in the threads you dispute, resolve them and rerun |
 | This pipeline is not for the MR's latest commit | A newer commit's pipeline decides | Nothing |
 | MRs from forks are reviewed on request / are not reviewed | A fork MR (see [Using it in a merge request](#using-it-in-a-merge-request)) | A member comments `/ai-review` (Tier 2) |

@@ -207,4 +207,4 @@ def test_builtin_defaults_load() -> None:
     doc = builtin_defaults()
     assert doc.source == BUILTIN_DEFAULTS_SOURCE
     assert doc.data["version"] == 1
-    assert doc.data["triggers"]["pipeline"] == "until_clear"
+    assert doc.data["triggers"]["pipeline"] == "every_push"

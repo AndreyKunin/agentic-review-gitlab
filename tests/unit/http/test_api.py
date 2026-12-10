@@ -11,6 +11,7 @@ import pytest
 from ai_review.domain.review_state import GateDecision, GateOutcome, GateState
 from ai_review.ports.state import ReviewKind, ReviewStatus, Trigger
 from tests.emulators.gitlab_emu.webhooks import note_payload
+from tests.fixtures.samples import MONOREPO_RULES
 from tests.support import git_commits
 from tests.unit.http.conftest import ADMIN, WEBHOOK_SECRET, Api, blocker
 
@@ -63,9 +64,20 @@ async def test_a_long_poll_without_a_result_answers_after_its_wait(api: Api) -> 
     )
 
 
-async def test_f_gate_03_a_clear_gate_passes_at_once_with_its_message(api: Api) -> None:
+async def test_f_gate_03_a_clear_gate_reviews_the_new_commits(api: Api) -> None:
     await api.gate_check()
     await api.finish_running(GateOutcome.PASS, GateState.CLEAR, verdict="passed")
+    git_commits.commit(api.world.monorepo.repo, "planted", {"later.txt": "x\n"})
+    api.world.emu.state.refresh_head(api.world.mr)
+    again = await api.gate_check(job=2)
+    assert again.status_code == 202 and again.json()["decision"] == "re_review", again.text
+
+
+async def test_f_gate_03_until_clear_passes_a_clear_gate_at_once_with_its_message(api: Api) -> None:
+    await api.gate_check()
+    await api.finish_running(GateOutcome.PASS, GateState.CLEAR, verdict="passed")
+    until_clear = MONOREPO_RULES + "triggers:\n  pipeline: until_clear\n"
+    git_commits.commit(api.world.monorepo.repo, "main", {"ai-review-rules.yaml": until_clear})
     git_commits.commit(api.world.monorepo.repo, "planted", {"later.txt": "x\n"})
     api.world.emu.state.refresh_head(api.world.mr)  # GitLab's MR head follows the push
     again = await api.gate_check(job=2)

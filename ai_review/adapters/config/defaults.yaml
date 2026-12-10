@@ -38,8 +38,9 @@ retention:
 
 # ── Defaults for every project; a project changes them in its ai-review-rules.yaml
 triggers:
-  pipeline: until_clear             # until_clear: review until the gate passes, then only on request
-                                    # every_push: review every pipeline; off: only on request
+  pipeline: every_push              # every_push: review the new commits of every pipeline
+                                    # until_clear: stop once the gate passes (later commits only on request)
+                                    # off: only on request
   review_drafts: false              # true: review draft merge requests too
   forks: on_request                 # merge requests from forks: on_request | auto | off (never blocking)
 

@@ -32,7 +32,7 @@ from ai_review.ports.config import GateConfig, ReviewConfig
 from tests.emulators.gitlab_emu.model import Note
 from tests.emulators.llm_emu.app import Emulator, create_emulator
 from tests.emulators.llm_emu.engine import Scenario
-from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES
+from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES, PLANTED
 from tests.support import git_commits
 from tests.support.fakes import FakeClock
 from tests.support.gitlab_world import TOKENS, World, client_for
@@ -159,14 +159,26 @@ async def test_the_life_of_an_mr(
     assert sql_thread.resolved and sql_thread.resolved_by_bot
     assert saved.gate is GateState.CLEAR
 
-    # pipeline 4 on a later commit: the gate is clear — no review (until_clear)
-    git_commits.commit(world.monorepo.repo, "planted", {"services/pipeline/notes.txt": "later\n"})
+    # pipeline 4: a later commit brings the problem back. The gate is clear, but new commits are always
+    # reviewed (every_push, user decision 2026-12-10) — only the commits since the last review
+    assert third.engine is not None
+    reviewed = third.engine.prepared.head_sha
+    git_commits.commit(
+        world.monorepo.repo, "planted", {"services/pipeline/db.py": PLANTED["services/pipeline/db.py"]}
+    )
     world.emu.state.refresh_head(world.mr)
-    calls = len(llm.state.log)
+    llm.state.load_scenario(Scenario.model_validate(SCENARIO))
     fourth = await gate_check(world, http, llm_http, served, tmp_path)
-    assert (fourth.decision, fourth.outcome) == (GateDecision.NOT_NEEDED, GateOutcome.PASS) and len(
-        llm.state.log
-    ) == calls
+    assert (fourth.decision, fourth.outcome, fourth.verdict) == (
+        GateDecision.RE_REVIEW,
+        GateOutcome.BLOCK,
+        Verdict.BLOCKED,
+    )
+    assert fourth.engine is not None
+    prepared = fourth.engine.prepared
+    assert (prepared.kind, prepared.base_sha) == ("re_review", reviewed)
+    assert [f.path for f in prepared.changed_files] == ["services/pipeline/db.py"]
+    assert fourth.published is not None and fourth.published.state.gate is GateState.BLOCKED
 
 
 async def test_skip_label_draft_and_older_pipeline(
@@ -313,6 +325,51 @@ async def test_a_failure_goes_on_top_of_the_summary_and_keeps_the_state(
         and isinstance(note.state, StateBlockFound)
         and note.state.state.gate is GateState.BLOCKED
     )
+
+
+async def test_a_crashed_review_keeps_the_checkpoint_and_the_next_one_reviews_from_it(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    """The last reviewed commit moves only when a review finishes (it passes or blocks); a review that
+    crashes — or a job that is cancelled, which never gets as far — leaves it, so the next review covers
+    every commit since (user decision 2026-12-10)."""
+    from tests.emulators.llm_emu.engine import Fault
+
+    first = await gate_check(world, http, llm_http, served, tmp_path)
+    assert first.outcome is GateOutcome.BLOCK and first.engine is not None
+    checkpoint = first.engine.prepared.head_sha
+    gitlab = client_for(http)
+
+    async def last_reviewed() -> str | None:
+        note = await gitlab.find_summary_note(world.ref)
+        assert note is not None and isinstance(note.state, StateBlockFound)
+        return note.state.state.last_reviewed_sha
+
+    git_commits.commit(world.monorepo.repo, "planted", {"services/pipeline/later.py": "x = 1\n"})
+    world.emu.state.refresh_head(world.mr)
+    llm.state.add_faults([Fault.model_validate({"kind": "server_error", "times": 50})])
+    crashed = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (crashed.decision, crashed.outcome) == (GateDecision.RE_REVIEW, GateOutcome.ERROR)
+    assert await last_reviewed() == checkpoint  # not moved
+
+    llm.state.faults.clear()
+    head = git_commits.commit(world.monorepo.repo, "planted", {"services/pipeline/later2.py": "y = 2\n"})
+    world.emu.state.refresh_head(world.mr)
+    llm.state.load_scenario(Scenario.model_validate(SCENARIO))
+    after = await gate_check(world, http, llm_http, served, tmp_path)
+    assert after.engine is not None
+    prepared = after.engine.prepared
+    assert (prepared.kind, prepared.base_sha, prepared.head_sha) == ("re_review", checkpoint, head)
+    assert {f.path for f in prepared.changed_files} == {
+        "services/pipeline/later.py",  # the commit the crashed review did not finish
+        "services/pipeline/later2.py",
+    }
+    assert after.outcome is GateOutcome.BLOCK and await last_reviewed() == head  # a finished review moves it
 
 
 async def test_gitlab_failing_while_publishing(

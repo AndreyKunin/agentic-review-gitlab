@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES
+from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES, PLANTED
 from tests.functional.harness import Harness
 from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO, rule, tool
 
@@ -70,8 +70,20 @@ def test_f_t1_03_a_fix_unblocks_and_resolves_the_thread(env: Harness) -> None:
     assert note_after == note_before  # the same note, edited
 
 
-def test_f_t1_02_a_clear_gate_needs_no_review(env: Harness) -> None:
+def test_f_t1_02_a_commit_after_a_clear_gate_is_reviewed(env: Harness) -> None:
     mr = blocked_mr(env)
+    env.push(mr, {"services/pipeline/db.py": BASE_FILES["services/pipeline/db.py"]})
+    env.scenario(FIX_SCENARIO)
+    assert env.run(mr).code == 0
+    env.push(mr, {"services/pipeline/db.py": PLANTED["services/pipeline/db.py"]})  # the problem is back
+    env.scenario(SCENARIO)
+    job = env.run(mr)
+    assert job.code == 1 and "re_review" in job.out, job.out  # reviewed and blocked, although clear before
+
+
+def test_f_t1_02b_until_clear_skips_commits_after_a_clear_gate(env: Harness) -> None:
+    mr = blocked_mr(env)
+    env.set_rules(mr, MONOREPO_RULES + "triggers:\n  pipeline: until_clear\n")
     env.push(mr, {"services/pipeline/db.py": BASE_FILES["services/pipeline/db.py"]})
     env.scenario(FIX_SCENARIO)
     assert env.run(mr).code == 0

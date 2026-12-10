@@ -443,7 +443,10 @@ class RetentionSettings(_Model):
 
 class TriggerSettings(_Model):
     pipeline: PipelineTrigger = Field(
-        description="until_clear: review the first pipeline and while blocked; every_push; off."
+        description=(
+            "every_push: review the new commits of every pipeline; "
+            "until_clear: only until the gate is clear; off."
+        )
     )
     review_drafts: StrictBool = Field(description="Review draft MRs; false: the gate job fails on a draft.")
     forks: ForkTrigger = Field(description="MRs from forks: on_request, auto or off; always advisory.")

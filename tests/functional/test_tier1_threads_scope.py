@@ -174,7 +174,7 @@ def test_f_thr_03_a_reintroduced_problem_reopens_its_thread(env: Harness) -> Non
     assert env.run(mr).code == 0
     env.push(mr, {"services/pipeline/db.py": PLANTED["services/pipeline/db.py"]})
     env.scenario(SCENARIO)
-    # the gate is clear, so pipelines no longer review (until_clear); the manual job finds it again
+    # the manual job finds it again too (pipelines do as well: every_push)
     assert env.run(mr, "--on-demand").code == 0
     sql = _thread(env, mr, "SQL built by concatenation")
     assert not sql["notes"][0]["resolved"] and sql["notes"][-1]["body"].startswith("⚠️ Reappeared in")

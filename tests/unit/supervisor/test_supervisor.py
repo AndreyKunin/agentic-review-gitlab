@@ -622,7 +622,21 @@ def test_the_supervisors_gate_decider_is_pure() -> None:
             review=new_review(MrRef(1, 1), head),
         )
     )
-    clear = assert_pure(from_note, inputs)
+    again = assert_pure(from_note, inputs)  # clear, but a new commit: reviewed from the last reviewed one
+    assert again.decision is GateDecision.RE_REVIEW and again.review is not None
+    assert (again.review.kind, again.review.range_from_sha) == (ReviewKind.RE_REVIEW, "b" * 40)
+    until_clear = gate_decider(
+        GateFacts(
+            config=replace(gate, pipeline="until_clear"),
+            head_sha=head,
+            draft=False,
+            from_fork=False,
+            state=noted,
+            blocker_accepted=False,
+            review=new_review(MrRef(1, 1), head),
+        )
+    )
+    clear = assert_pure(until_clear, inputs)
     assert (clear.decision, clear.outcome) == (GateDecision.NOT_NEEDED, GateOutcome.PASS)
     superseded = assert_pure(decide, replace(inputs, check=replace(check, head_sha="c" * 40)))
     assert superseded.decision is GateDecision.SUPERSEDED

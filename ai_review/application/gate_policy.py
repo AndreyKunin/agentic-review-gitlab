@@ -14,8 +14,8 @@ the flowchart's answers):
    in the state block (``review_orchestrator.blocker_accepted``): then a re-review, which on the same commit
    only rechecks and judges why threads were resolved: a model call only when people replied (F-GATE-05,
    I-RACE-03);
-7. gate state *none* → full review; *blocked* (or ``every_push`` with new commits) → re-review; *clear* →
-   pass, ``not_needed``.
+7. gate state *none* → full review; *blocked*, or ``every_push`` (the default) with new commits → re-review of
+   the commits since the last finished review; *clear* with ``until_clear`` → pass, ``not_needed``.
 
 ``gate_decider`` turns the table into the Tier 2 store's ``GateDecider`` (design §4.8): a pure function the
 store runs inside its "create gate check" transaction. In both tiers the MR's gate state is the summary note's

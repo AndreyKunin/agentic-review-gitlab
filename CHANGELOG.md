@@ -8,6 +8,11 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 
 ### Changed
 
+- **Every push is reviewed by default.** `triggers.pipeline` now defaults to `every_push`: each pipeline reviews
+  the commits pushed since the last finished review, also after the gate has passed. Before, the default
+  `until_clear` stopped reviewing once the gate passed. A project can still choose `until_clear`. The last
+  finished review (passed or blocked) is the starting point; a review that crashes, or is cancelled before it
+  posts its results, does not move it.
 - **No default model.** Every installation chooses its model provider and model; nothing is chosen for it.
 - **Tier 1 is configured with CI/CD variables only.** `AI_REVIEW_MODEL_ADAPTER` and `AI_REVIEW_MODEL` are
   required; the connection (`AI_REVIEW_MODEL_API_KEY`, `AI_REVIEW_MODEL_BASE_URL`, `AI_REVIEW_MODEL_REGION`,

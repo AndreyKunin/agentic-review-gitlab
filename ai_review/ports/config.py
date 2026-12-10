@@ -62,7 +62,7 @@ class GateConfig:
 
     enabled: bool  # the project's switch, or projects.enabled_by_default
     external_processing_allowed: bool  # external_processing is not "forbidden"
-    pipeline: str  # triggers.pipeline: until_clear | every_push | off
+    pipeline: str  # triggers.pipeline: every_push | until_clear | off
     review_drafts: bool  # triggers.review_drafts
     forks: str  # triggers.forks: on_request | auto | off
     mode: str  # gate.mode: blocking | advisory

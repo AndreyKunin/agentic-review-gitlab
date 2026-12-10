@@ -53,7 +53,9 @@ def test_f_gate_12_a_retried_job_reuses_the_outcome_without_the_model(service: H
     assert rerun.code == 1 and "reused" in rerun.out and len(service.llm_requests()) == calls
 
 
-def test_f_gate_04_a_fix_unblocks_and_f_gate_03_later_pipelines_need_no_review(service: Harness) -> None:
+def test_f_gate_04_a_fix_unblocks_and_f_gate_03_later_pipelines_review_the_new_commits(
+    service: Harness,
+) -> None:
     mr = blocked(service)
     fixed(service, mr)
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
@@ -61,7 +63,7 @@ def test_f_gate_04_a_fix_unblocks_and_f_gate_03_later_pipelines_need_no_review(s
     service.push(mr, {"services/pipeline/later.txt": "x\n"})
     calls = len(service.llm_requests())
     later = service.submit(mr, env={"CI_JOB_ID": "3"})
-    assert later.code == 0 and "not_needed" in later.out and len(service.llm_requests()) == calls
+    assert later.code == 0 and "re_review" in later.out and len(service.llm_requests()) > calls
 
 
 def test_f_gate_05_a_blocker_resolved_without_a_reason_is_reopened_without_the_model(
@@ -213,8 +215,9 @@ def test_f_cmd_03_an_on_demand_find_while_clear_never_blocks_the_next_pipeline(s
     service.wait_reviews_done(mr, count=3)
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
     assert not sql["notes"][0]["resolved"]  # the thread is open again
+    service.set_rules(mr, MONOREPO_RULES + "triggers:\n  pipeline: until_clear\n")
     job = service.submit(mr, env={"CI_JOB_ID": "5"})
-    assert job.code == 0 and "not_needed" in job.out  # decision Q2: until_clear
+    assert job.code == 0 and "not_needed" in job.out  # until_clear: the gate stays clear
 
 
 def test_f_cmd_06_07_08_09_who_may_ask_help_duplicates_and_secrets(service: Harness) -> None:
