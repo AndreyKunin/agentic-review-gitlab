@@ -58,7 +58,7 @@ review:
 
 gate:
   mode: blocking                    # blocking: open findings at or above fail_on fail the pipeline; advisory: never
-  fail_on: critical                 # critical | high | medium
+  fail_on: high                     # critical | high | medium: open findings this severe or worse block
 
 ignore:                             # files never reviewed
   - "**/*.lock"

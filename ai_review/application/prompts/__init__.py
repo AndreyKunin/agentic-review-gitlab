@@ -3,16 +3,19 @@
 Every system prompt starts with ``Review step: <name>`` — llm-emu recognises the step from it (test plan
 §2.2). The model sees code and comments from the MR as data: the prompts say so, and only schema-valid
 ``submit_*`` calls leave a step (design §3.7). Severity follows one rubric everywhere, so the batch review
-and the verifier judge alike and the verifier can lower an inflated severity.
+and the verifier judge alike; the higher of their two severities counts, so a doubt never takes a finding
+below the gate (user decision 2026-12-11).
 """
 
 from collections.abc import Sequence
 
 from ai_review.application.agent_loop import MAX_CALLS_PER_TURN
 
-SEVERITY_RUBRIC = """Severity — use the lowest level that fits:
-- critical: exploitable security hole (injection, broken authentication or authorization, secret exposure),
-  data loss or corruption, or a change that breaks production for all users.
+SEVERITY_RUBRIC = """Severity — judge by the worst outcome the code allows in a realistic case.
+When two levels fit, use the higher one.
+- critical: exploitable security hole (injection, broken authentication or authorization, secret exposure);
+  data loss or corruption, including stored data left inconsistent or half-written; or a change that breaks
+  production for all users, such as a service or store that stops working until it is restarted.
 - high: a bug that gives wrong results or crashes in a realistic case, or breaks an API, schema or migration
   for existing consumers or data.
 - medium: a bug in an edge case, an error that is swallowed, missing validation with limited impact.
@@ -167,8 +170,9 @@ def verify_group_system(instructions: str | None) -> str:
         "Review step: verify\n\n"
         "You check findings of a code review sceptically, all at once. For each new finding (C1, C2, ...) "
         "try to refute it: confirm it only if the code clearly supports it; reject it if the code does not "
-        "show the problem, if it is handled elsewhere, or if it is a matter of taste or style. If it is real "
-        "but less serious than reported, lower the severity; never raise it. For each earlier finding (O1, "
+        "show the problem, if it is handled elsewhere, or if it is a matter of taste or style. Give a "
+        "confirmed finding the severity the rubric below gives it: raise it when the impact is worse than "
+        "reported (the higher of the two counts). For each earlier finding (O1, "
         "O2, ...), whose code changed since it was reported, decide: still_present (perhaps moved or "
         "reformatted; give its line at the head), fixed (the code was changed so the problem is gone), or "
         "obsolete (the code it was about was removed). The code around each finding is given; read more "

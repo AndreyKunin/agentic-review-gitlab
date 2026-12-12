@@ -41,8 +41,8 @@ from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO, rule,
 from tests.unit.llm.test_adapters_with_emu import _adapter
 
 
-def configs(**labels: Any) -> tuple[ReviewConfig, GateConfig]:
-    project = validate_project(parse_text(MONOREPO_RULES.encode(), "ai-review-rules.yaml"))
+def configs(rules: str = MONOREPO_RULES, **labels: Any) -> tuple[ReviewConfig, GateConfig]:
+    project = validate_project(parse_text(rules.encode(), "ai-review-rules.yaml"))
     effective = effective_config(
         validate_defaults(complete_defaults()), project, MrOverrides.from_mr(labels.get("labels", []))
     )
@@ -124,7 +124,7 @@ async def test_the_life_of_an_mr(
         == "❌ 1 blocking issue — pipeline failed (gate.mode: blocking, gate.fail_on: critical)"
     )
     threads = {t.finding_id: t for t in await gitlab.list_bot_threads(world.ref)}
-    assert len(threads) == 2  # critical SQL + high query-string finding (the verifier lowered it)
+    assert len(threads) == 2  # critical SQL + high query-string finding (below this project's fail_on)
     body = await note_body(gitlab, world)
     assert "**Verdict:** ❌ 1 blocking issue" in body and "SQL built by concatenation" in body
     state = (await SummaryNoteStore(gitlab).load(world.ref, list(threads.values()))).state
@@ -179,6 +179,24 @@ async def test_the_life_of_an_mr(
     assert (prepared.kind, prepared.base_sha) == ("re_review", reviewed)
     assert [f.path for f in prepared.changed_files] == ["services/pipeline/db.py"]
     assert fourth.published is not None and fourth.published.state.gate is GateState.BLOCKED
+
+
+async def test_a_high_finding_fails_the_pipeline_by_default(
+    world: World,
+    http: httpx.AsyncClient,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    """defect (2026-12-11): the default gate.fail_on was critical, so a confirmed high finding, such as a
+    rollback removed from a transaction, left the pipeline green. The same review with the default gate."""
+    without_gate = MONOREPO_RULES[: MONOREPO_RULES.index("# the scenarios")]
+    _, gate = configs(without_gate)
+    result = await gate_check(world, http, llm_http, served, tmp_path, gate=gate)
+    assert (result.outcome, result.verdict) == (GateOutcome.BLOCK, Verdict.BLOCKED)
+    assert result.message.text == (
+        "❌ 2 blocking issues — pipeline failed (gate.mode: blocking, gate.fail_on: high)"
+    )
 
 
 async def test_skip_label_draft_and_older_pipeline(

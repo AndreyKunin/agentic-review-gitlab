@@ -27,3 +27,10 @@ CLAUDE.md
 .aws/
 .gcloud/
 .secrets/
+
+# the Compose bundle as shipped: never a service.env or defaults.yaml someone put next to it
+deploy/compose/*
+!deploy/compose/compose.yaml
+!deploy/compose/service.env.example
+!deploy/compose/Caddyfile.example
+!deploy/compose/README.md

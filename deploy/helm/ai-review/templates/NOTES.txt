@@ -14,8 +14,7 @@ The AI review service is installed as {{ include "ai-review.name" . }} in namesp
 
 4. Check: ai-review admin configuration get   — then open a test merge request.
 
-The full guide: README.md of the ai-review repository, sections "Install Tier 2" and
-"Connect GitLab to the service".
+The full guide: README.md of the ai-review repository, section "Install Tier 2".
 {{- if not .Values.image.digest }}
 
 NOTE: image.digest is not set — the image is pulled by tag. Pin the digest of the image that was scanned.

@@ -75,9 +75,7 @@ def verdicts(*items: dict[str, Any], rechecks: list[dict[str, Any]] | None = Non
 
 FINDINGS = [
     finding("critical", "services/pipeline/db.py", 2, "SQL built by concatenation", SQL_LINE),
-    finding(
-        "critical", "services/pipeline/routes/exports.py", 2, "User id from the query string", QUERY_LINE
-    ),
+    finding("high", "services/pipeline/routes/exports.py", 2, "User id from the query string", QUERY_LINE),
     finding("low", "services/pipeline/export.py", 9, "Swallowed exception", "pass", "correctness"),
     finding("high", "README.md", 1, "Readme title", "# sample-monorepo", "docs"),
 ]
@@ -117,6 +115,17 @@ SCENARIO = {
                 verdict("C3", "rejected", "low", "Intended."),
             ),
         ),
+    ]
+}
+
+# SCENARIO again on an MR that already has its threads: the SQL and query-string findings are tracked and the
+# README one is outside the diff: all three are filtered before the verifier; the swallowed exception is C1.
+# (The verifier may raise a severity since 2026-12-11, so its verdicts must match what it is asked.)
+REPEAT_SCENARIO = {
+    "rules": [
+        SCENARIO["rules"][0],
+        SCENARIO["rules"][1],
+        rule("verify", verdicts(verdict("C1", "rejected", "low", "Intended."))),
     ]
 }
 

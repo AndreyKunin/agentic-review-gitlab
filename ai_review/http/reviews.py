@@ -69,12 +69,23 @@ def _time(moment: datetime | None) -> str | None:
     return None if moment is None else moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-async def _wait[T](load: Callable[[], Awaitable[T]], done: Callable[[T], bool], wait_s: int) -> T:
-    """Long-poll: the resource as soon as it is final, or as it is after ``wait_s`` seconds."""
+def never() -> bool:
+    return False
+
+
+async def _wait[T](
+    load: Callable[[], Awaitable[T]],
+    done: Callable[[T], bool],
+    wait_s: int,
+    draining: Callable[[], bool] = never,
+) -> T:
+    """Long-poll: the resource as soon as it is final, or as it is after ``wait_s`` seconds — or at once when
+    the service drains (a restart in place or a shutdown), which would otherwise wait for this request to end
+    (defect 2026-12-11: a restart waited 30 s for the long poll of the revision it was applying)."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait_s
     found = await load()
-    while not done(found) and loop.time() < deadline:
+    while not done(found) and loop.time() < deadline and not draining():
         await asyncio.sleep(min(POLL_S, max(0.0, deadline - loop.time())))
         found = await load()
     return found
@@ -209,7 +220,9 @@ class Views:
         }
 
 
-def router(service: ReviewService, store: StateStore, auth: Authenticator) -> APIRouter:
+def router(
+    service: ReviewService, store: StateStore, auth: Authenticator, draining: Callable[[], bool] = never
+) -> APIRouter:
     api = APIRouter(prefix="/v1")
     views = Views(store, service)
 
@@ -298,7 +311,9 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         caller = await auth.any_caller(request.headers)
         check = await service.get_gate_check(check_id)
         await check_access(caller, check.mr)
-        check = await _wait(lambda: service.get_gate_check(check_id), lambda c: c.status == "finished", wait)
+        check = await _wait(
+            lambda: service.get_gate_check(check_id), lambda c: c.status == "finished", wait, draining
+        )
         return await views.gate_check(check)
 
     @api.get("/projects/{project_id}/merge-requests/{mr_iid}/gate", openapi_extra=CI_OR_ADMIN)
@@ -359,7 +374,9 @@ def router(service: ReviewService, store: StateStore, auth: Authenticator) -> AP
         review = await service.get_review(review_id)
         await check_access(caller, review.mr)
         active = (ReviewStatus.QUEUED, ReviewStatus.RUNNING)
-        review = await _wait(lambda: service.get_review(review_id), lambda r: r.status not in active, wait)
+        review = await _wait(
+            lambda: service.get_review(review_id), lambda r: r.status not in active, wait, draining
+        )
         return await views.review(review)
 
     @api.get("/reviews", openapi_extra=ADMIN_TOKEN)

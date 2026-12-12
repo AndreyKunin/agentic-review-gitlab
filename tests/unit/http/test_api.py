@@ -64,6 +64,16 @@ async def test_a_long_poll_without_a_result_answers_after_its_wait(api: Api) -> 
     )
 
 
+async def test_a_long_poll_ends_at_once_when_the_service_drains(api: Api) -> None:
+    """defect (2026-12-11): a restart in place or a shutdown waited for every open long poll to time out
+    (F-CFG-01 took 33 s); a draining service answers them at once with the resource as it is."""
+    created = (await api.gate_check()).json()
+    api.draining[0] = True
+    started = time.monotonic()
+    polled = await api.client.get(f"/v1/gate-checks/{created['id']}?wait=30", headers=api.ci())
+    assert polled.json()["status"] == "waiting" and time.monotonic() - started < 2
+
+
 async def test_f_gate_03_a_clear_gate_reviews_the_new_commits(api: Api) -> None:
     await api.gate_check()
     await api.finish_running(GateOutcome.PASS, GateState.CLEAR, verdict="passed")

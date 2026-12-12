@@ -56,8 +56,11 @@ def test_f_cfg_01_a_raised_daily_budget_is_applied_by_a_restart_in_place(service
     put = _put(service, data, etag)
     assert put.status_code == 202, put.text
     assert put.json()["summary"] == "budget.daily.max_input_tokens: 10000000 → 40000000"
-    revision = service.wait_revision(put.json()["revision"])
+    started = time.monotonic()
+    revision = service.wait_revision(put.json()["revision"])  # a 30 s long poll stays open meanwhile
     assert revision["status"] == "active", revision
+    # defect (2026-12-11): the restart waited for the open long poll to time out (33 s); now it ends it
+    assert time.monotonic() - started < 15, time.monotonic() - started
     etag, now = _active(service)
     assert (
         etag == f'"rev-{revision["revision"]}"' and now["budget"]["daily"]["max_input_tokens"] == 40_000_000

@@ -6,7 +6,6 @@ import asyncio
 import concurrent.futures
 import sqlite3
 import subprocess
-import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -170,7 +169,35 @@ def _at(moment: datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%S.") + f"{moment.microsecond // 1000:03d}Z"
 
 
-def test_f_hk_01_housekeeping_runs_at_the_reset_time(env: Harness) -> None:
+HOUSEKEEPING = """
+import asyncio, os, shutil, sqlite3, sys
+from datetime import UTC, datetime
+from pathlib import Path
+from ai_review.adapters.state.sqlite import SqliteStateStore
+from ai_review.application.retention import RetentionPolicy, run_housekeeping
+
+shutil.copy(sys.argv[1], "/data/ai-review.db")
+
+
+async def main() -> None:
+    async with SqliteStateStore(Path("/data/ai-review.db")) as store:
+        done = await run_housekeeping(store, RetentionPolicy(90, 400, 2), datetime.now(UTC))
+    print(dict(done.report.deleted)["reviews"], done.report.folded_usage_rows)
+
+
+asyncio.run(main())
+db = sqlite3.connect("/data/ai-review.db")
+print(db.execute("PRAGMA integrity_check").fetchone()[0])
+print([r[0] for r in db.execute("SELECT id FROM reviews ORDER BY id")])
+print(sorted(os.listdir("/data/backups")))
+"""
+
+
+def test_f_hk_01_housekeeping_cleans_the_services_database_in_its_volume(env: Harness) -> None:
+    """What housekeeping does, in the service image with its user and data volume. *When* it runs — at
+    budget.daily.resets_at, a missed reset not made up, a failure retried the next day — is tested with a
+    fake clock (tests/unit/state/test_retention.py); this test no longer waits for a real reset time (it
+    took 2 minutes; changed 2026-12-11)."""
     now = datetime.now(UTC)
     old, recent = now - timedelta(days=500), now - timedelta(days=1)
 
@@ -189,28 +216,18 @@ def test_f_hk_01_housekeeping_runs_at_the_reset_time(env: Harness) -> None:
             usage("rev_recent", 200, 20, recent.date().isoformat()),  # kept
         )
 
-    resets = now + timedelta(minutes=2)  # the reset, just ahead of the service's start
-    env.start_service(
-        defaults=env.defaults(budget__daily__resets_at=resets.strftime("%H:%MZ")), database=prepared(rows)
-    )
+    database = prepared(rows)
+    volume = f"ai-review-functional-data-{uuid.uuid4().hex[:8]}"
     try:
-        deadline = time.monotonic() + 300
-        while "housekeeping done" not in env.service_logs():
-            assert time.monotonic() < deadline, env.service_logs()[-3000:]
-            time.sleep(2)
-        logs = env.service_logs()
-        assert "'reviews': 1" in logs and "folded 1 usage rows" in logs, logs[-2000:]
-        check = subprocess.run(
-            ["docker", "run", "--rm", *SANDBOX, "-v", f"{env.data_volume}:/data", env.image, "python", "-c",
-             "import os, sqlite3; db = sqlite3.connect('/data/ai-review.db');"
-             "print(db.execute('PRAGMA integrity_check').fetchone()[0]);"
-             "print([r[0] for r in db.execute('SELECT id FROM reviews ORDER BY id')]);"
-             "print(sorted(os.listdir('/data/backups')))"],
+        done = subprocess.run(
+            ["docker", "run", "--rm", *SANDBOX, "-v", f"{env.volume}:/repos:ro", "-v", f"{volume}:/data",
+             env.image, "python", "-c", HOUSEKEEPING, str(database)],
             capture_output=True, text=True, check=True,
         )  # fmt: skip
-        integrity, reviews, backups = check.stdout.splitlines()
-        assert integrity == "ok", check.stdout
-        assert reviews == "['rev_recent']", check.stdout  # the expired review deleted, the recent one kept
-        assert f"ai-review-{resets.date().isoformat()}.db" in backups, check.stdout
     finally:
-        env.stop_service()
+        subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True, text=True)
+    counts, integrity, reviews, backups = done.stdout.splitlines()
+    assert counts == "1 1", done.stdout  # one expired review deleted, one usage row folded into daily totals
+    assert integrity == "ok", done.stdout
+    assert reviews == "['rev_recent']", done.stdout  # the expired review deleted, the recent one kept
+    assert f"ai-review-{now.date().isoformat()}.db" in backups, done.stdout

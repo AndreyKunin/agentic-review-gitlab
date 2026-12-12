@@ -112,11 +112,14 @@ def _project_json(p: Project) -> dict[str, Any]:
 
 
 def _visible(call: Call, projects: list[Project]) -> list[Project]:
-    """The projects the caller is a member of, at ``min_access_level`` or above (admins: all)."""
+    """The projects the caller is a member of, at ``min_access_level`` or above (admins: all); ``active=true``
+    leaves out the projects scheduled for deletion."""
     level = int(call.query.get("min_access_level", "0") or 0)
+    active = str(call.query.get("active", "")).lower() == "true"
     return [
         p for p in sorted(projects, key=lambda q: q.id)
-        if call.user.admin or p.members.get(call.user.id, 0) >= max(level, 10)
+        if (call.user.admin or p.members.get(call.user.id, 0) >= max(level, 10))
+        and not (active and p.pending_delete)
     ]  # fmt: skip
 
 
@@ -361,6 +364,8 @@ async def hooks(call: Call) -> Response:
     if not call.user.admin and p.members.get(call.user.id, 0) < MAINTAINER:
         raise EmuError(403, "403 Forbidden")
     if call.request.method == "POST":
+        if p.pending_delete:  # seen on GitLab 19.6: a project waiting for deletion refuses a new webhook
+            raise EmuError(403, "403 Forbidden")
         hook = call.state.add_hook(p, call.body if isinstance(call.body, dict) else {})
         return JSONResponse(_hook_json(hook, p), status_code=201)
     return JSONResponse([_hook_json(h, p) for h in p.hooks])

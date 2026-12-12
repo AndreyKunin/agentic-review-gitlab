@@ -12,7 +12,8 @@ facts too: an open one is still present while its file is binary at the head.
 everything in one when it holds at most ``review.verify.max_items_per_call`` items and
 ``max_tokens_per_call`` tokens; otherwise in groups by file — a file's findings checked together — run in
 parallel. Each item comes with the code around it. The verifier confirms a candidate only if the code supports
-it and may lower its severity, never raise it; for an open finding it says still present, fixed or obsolete.
+it, and the higher of the reported and the judged severity counts (user decision 2026-12-11: a doubt never
+takes a finding below the gate); for an open finding it says still present, fixed or obsolete.
 A candidate it gives no verdict for is rejected (a doubtful finding is noise); an open finding it gives no
 recheck for stays open. A group that reaches the per-review limit leaves its items unverified (the review is
 partial).
@@ -61,8 +62,8 @@ def merge_duplicates(candidates: Sequence[FindingData]) -> list[FindingData]:
     return list(kept.values())
 
 
-def lower(reported: str, judged: str) -> str:
-    return judged if Severity(judged) < Severity(reported) else reported
+def higher(reported: str, judged: str) -> str:
+    return judged if Severity(judged) > Severity(reported) else reported
 
 
 def _line_of(content: str, evidence: str) -> int | None:
@@ -272,7 +273,7 @@ async def verify(
                 elif verdict.verdict == "rejected":
                     rejected.append(Rejection(id=item.candidate.id, reason=verdict.reason.strip()))
                 else:
-                    severity = lower(item.candidate.severity, verdict.severity)
+                    severity = higher(item.candidate.severity, verdict.severity)
                     confirmed.append(item.candidate.with_severity(severity))  # type: ignore[arg-type]
             elif item.open_finding is not None:
                 finding = item.open_finding

@@ -97,6 +97,12 @@ def test_prompts_name_their_step_and_default_focus() -> None:
     with_rules = prompts.verify_group_system("Rule A")
     assert "Rule A" in with_rules and "a breach of a team rule is a real finding" in with_rules
     assert prompts.SEVERITY_RUBRIC in systems["review"] and prompts.SEVERITY_RUBRIC in systems["verify"]
+    # defect (2026-12-11): "use the lowest level that fits" rated a rollback removed from the store's
+    # transactions high, although the finding itself said every later write failed until a restart
+    rubric = prompts.SEVERITY_RUBRIC
+    assert "lowest" not in rubric and "When two levels fit, use the higher one" in rubric
+    assert "inconsistent" in rubric and "until it is restarted" in rubric
+    assert "never raise" not in systems["verify"] and "raise it" in systems["verify"]
     assert all(prompts.NOT_FOR_LINTERS in systems[s] for s in ("triage", "review", "investigate"))
     # the steps with tools are asked to batch their calls: each reply sends the whole conversation again
     assert all(prompts.BATCH_TOOL_CALLS in systems[s] for s in ("review", "investigate"))

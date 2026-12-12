@@ -8,6 +8,7 @@ setting and line), stored as the pending revision, and the service restarts itse
 revision long-polls until it is no longer pending.
 """
 
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request, Response
@@ -16,7 +17,7 @@ from starlette.responses import JSONResponse
 from ai_review.application.reconfigure import Reconfiguration, ReconfigurationError, Unprocessable, etag
 from ai_review.http.auth import ADMIN_TOKEN, Authenticator
 from ai_review.http.problem import Problem
-from ai_review.http.reviews import _time, _wait
+from ai_review.http.reviews import _time, _wait, never
 from ai_review.ports.state import ConfigRevision, ConfigStatus
 
 MAX_CONFIG_BYTES = 256 * 1024  # as a defaults.yaml read from disk (config/loader.py)
@@ -50,7 +51,9 @@ def _problem(error: ReconfigurationError) -> Problem:
     return Problem(error.status, error.problem, error.detail, errors=errors)
 
 
-def router(reconfiguration: Reconfiguration, auth: Authenticator) -> APIRouter:
+def router(
+    reconfiguration: Reconfiguration, auth: Authenticator, draining: Callable[[], bool] = never
+) -> APIRouter:
     api = APIRouter(prefix="/v1")
 
     @api.get(
@@ -107,7 +110,7 @@ def router(reconfiguration: Reconfiguration, auth: Authenticator) -> APIRouter:
             except ReconfigurationError as error:
                 raise _problem(error) from None
 
-        found = await _wait(load, lambda r: r.status is not ConfigStatus.PENDING, wait)
+        found = await _wait(load, lambda r: r.status is not ConfigStatus.PENDING, wait, draining)
         return JSONResponse(view(found))
 
     return api

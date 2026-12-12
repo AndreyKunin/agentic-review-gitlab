@@ -9,7 +9,15 @@ from tests.fixtures.samples import BASE_FILES, PLANTED
 from tests.functional.harness import Harness, Mr
 from tests.functional.test_tier1 import FIX_SCENARIO, blocked_mr
 from tests.support import git_commits
-from tests.unit.engine.test_engine_with_emu import SCENARIO, finding, rule, tool, verdict, verdicts
+from tests.unit.engine.test_engine_with_emu import (
+    REPEAT_SCENARIO,
+    SCENARIO,
+    finding,
+    rule,
+    tool,
+    verdict,
+    verdicts,
+)
 
 NOTHING_TO_TRIAGE = tool(
     "submit_triage", affected=[], excluded=[], focus=[], context=[], trivial=[], summary="A change."
@@ -188,7 +196,7 @@ def test_f_gate_15_a_rebased_branch_gets_a_full_review_without_duplicates(env: H
         mr.repo, "planted", {**PLANTED, "services/pipeline/extra.txt": "rebased\n"}, parent=main
     )
     env.update(mr)  # force-pushed: the last reviewed commit is no longer an ancestor
-    env.scenario(SCENARIO)
+    env.scenario(REPEAT_SCENARIO)
     job = env.run(mr)
     assert job.code == 1 and "re_review" in job.out
     assert len(env.threads(mr)) == 2

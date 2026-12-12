@@ -150,7 +150,6 @@ def test_f_inst_04_the_digest_seed_and_secret_files_options(env: Harness) -> Non
     [
         ({"gitlabUrl": ""}, "gitlabUrl is required"),
         ({"seedDefaults": ""}, "seedDefaults is required: the service's settings file"),
-        ({"existingSecret": ""}, "the service needs its secrets"),
         ({"ingress": {"host": ""}}, "ingress.host is required"),
         ({"networkPolicy": {"egress": {"gitlab": {"cidrs": []}}}}, "give the CIDRs of GitLab"),
     ],
@@ -160,6 +159,81 @@ def test_f_inst_05_missing_required_values_are_named(
 ) -> None:
     done = _helm(env, HELM_IMAGES[0], "template", "ai-review", values={**REQUIRED, **change})
     assert done.returncode != 0 and message in done.stderr, done.stderr
+
+
+VAULT_SEED = """version: 1
+secrets:
+  provider: vault
+  vault: {address: "https://vault.example.com:8200", auth_method: kubernetes, auth_mount: kubernetes,
+          role: ai-review, token_file: /var/run/secrets/vault/token, mount: secret, path: ai-review}
+"""
+ELSEWHERE = "version: 1\nsecrets:\n  provider: kubernetes\n  kubernetes: {directory: /elsewhere}\n"
+AWS_SEED = "version: 1\nsecrets:\n  provider: aws\n  aws: {region: eu-central-1, secret_id: ai-review/prod}\n"
+
+
+def test_f_inst_07_a_secret_store_needs_no_kubernetes_secret(env: Harness) -> None:
+    """defect (2026-12-11): the chart required a Kubernetes Secret even when the settings file names a secret
+    store, so the service could not read AWS Secrets Manager or Vault itself on Kubernetes."""
+    irsa = {"annotations": {"eks.amazonaws.com/role-arn": "arn:aws:iam::1:role/r"}}
+    egress = {"gitlab": {"cidrs": ["10.0.0.0/24"]}, "secretStore": {"cidrs": ["10.9.0.0/24"]}}
+    aws = _render(env, {**REQUIRED, "existingSecret": "", "seedDefaults": AWS_SEED, "serviceAccount": irsa,
+                        "networkPolicy": {"egress": egress}})  # fmt: skip
+    pod = aws["Deployment"]["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert "envFrom" not in container and pod["automountServiceAccountToken"] is False
+    assert {"to": [{"ipBlock": {"cidr": "10.9.0.0/24"}}], "ports": [{"protocol": "TCP", "port": 443}]} in (
+        aws["NetworkPolicy"]["spec"]["egress"]
+    )
+    # Vault: the service logs in with a short-lived token of its service account, for Vault's audience only
+    vault = _render(env, {**REQUIRED, "existingSecret": "", "seedDefaults": VAULT_SEED})
+    pod = vault["Deployment"]["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes["vault-token"]["projected"]["sources"] == [
+        {"serviceAccountToken": {"audience": "vault", "expirationSeconds": 3600, "path": "token"}}
+    ]
+    mount = next(m for m in container["volumeMounts"] if m["name"] == "vault-token")
+    assert mount == {"name": "vault-token", "mountPath": "/var/run/secrets/vault", "readOnly": True}
+    assert pod["automountServiceAccountToken"] is False  # still no token for the Kubernetes API
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        # environment (the default): the Secret with the variables
+        ({"existingSecret": ""}, "secrets.provider environment: set existingSecret"),
+        # kubernetes: mounted files, where the settings file looks for them
+        ({"existingSecret": "", "seedDefaults": "version: 1\nsecrets:\n  provider: kubernetes\n"},
+         "secrets.provider kubernetes: set secretFiles.enabled and secretFiles.secretName"),
+        ({"existingSecret": "", "secretFiles": {"enabled": True, "secretName": "s"},
+          "seedDefaults": ELSEWHERE},
+         "secretFiles.mountPath (/var/run/secrets/ai-review) must be secrets.kubernetes.directory"),
+        ({"seedDefaults": "version: 1\nsecrets:\n  provider: vault\n  vault: {role: r}\n"},
+         "secrets.vault.token_file is required"),
+    ],
+)  # fmt: skip
+def test_f_inst_08_the_secrets_follow_the_settings_file(
+    env: Harness, change: dict[str, Any], message: str
+) -> None:
+    done = _helm(env, HELM_IMAGES[0], "template", "ai-review", values={**REQUIRED, **change})
+    assert done.returncode != 0 and message in done.stderr, done.stderr
+
+
+def test_f_inst_09_the_image_ships_the_bundle_and_the_chart(env: Harness) -> None:
+    """defect (2026-12-11): the image had neither the Compose bundle nor the Helm chart, so whoever received
+    only the image could not install Tier 2. ``ai-review deploy-files`` writes them out."""
+    done = subprocess.run(
+        ["docker", "run", "--rm", "--read-only", "--tmpfs", "/tmp", env.image, "sh", "-c",
+         "ai-review deploy-files compose --output /tmp/c >&2"
+         " && ai-review deploy-files helm --output /tmp/h >&2 && cd /tmp && find c h -type f | sort"],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    shipped = set(done.stdout.split())
+    expected = set()
+    for prefix, folder in (("c", DEPLOY / "compose"), ("h", DEPLOY / "helm" / "ai-review")):
+        expected |= {f"{prefix}/{f.relative_to(folder).as_posix()}" for f in folder.rglob("*") if f.is_file()}
+    assert shipped == expected
 
 
 # ── the Compose bundle ───────────────────────────────────────────────────────

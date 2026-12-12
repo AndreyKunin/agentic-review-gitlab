@@ -52,7 +52,7 @@ def test_f_gate_06_a_push_that_does_not_fix_the_blocker_keeps_blocking(env: Harn
 def test_f_gate_07_advisory_mode_posts_the_critical_finding_and_passes(env: Harness) -> None:
     env.scenario(SCENARIO)
     mr = env.mr()
-    env.set_rules(mr, MONOREPO_RULES + "gate:\n  mode: advisory\n")
+    env.set_rules(mr, MONOREPO_RULES.replace("gate:\n", "gate:\n  mode: advisory\n"))
     job = env.run(mr)
     assert job.code == 0, job.out
     assert any("SQL built by concatenation" in t["notes"][0]["body"] for t in env.threads(mr))

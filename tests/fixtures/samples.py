@@ -41,6 +41,10 @@ instructions: |
   ## Must flag (critical)
   - SQL built by string concatenation.
   - Identity taken from request body or query instead of the session.
+# the scenarios have one blocking and one non-blocking thread: only critical findings block here (the default
+# since 2026-12-11 is high; test_a_high_finding_fails_the_pipeline_by_default)
+gate:
+  fail_on: critical
 """
 
 BASE_FILES = {

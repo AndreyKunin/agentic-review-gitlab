@@ -27,6 +27,7 @@ import json
 import logging
 import os
 import random
+import shutil
 import sys
 import threading
 from collections.abc import Iterator, Mapping, Sequence
@@ -216,6 +217,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--image",
         help="The reviewer image with its image tag, written into the jobs; default: a placeholder",
     )
+    deploy_files = commands.add_parser(
+        "deploy-files",
+        help="Write the Docker Compose bundle or the Helm chart of the service (Tier 2) into a folder.",
+        description="Write the files to install the Review Service: compose (compose.yaml, "
+        "service.env.example, Caddyfile.example) or helm (the chart). Never overwrites: the folder must be "
+        "new or empty.",
+        epilog="Exit codes: 0 written, 2 the folder is not empty or cannot be written.",
+    )
+    deploy_files.add_argument("kind", choices=sorted(DEPLOY_FILES), help="compose or helm.")
+    deploy_files.add_argument("--output", type=Path, required=True, help="The folder to write them to.")
     ci_job.add_parser(commands)
     ci_client.add_parser(commands)
     admin_client.add_parser(commands)
@@ -253,6 +264,32 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 CI_JOBS_PLACEHOLDER = "<reviewer image>:<image tag>"
+
+# the installed package's copy (pyproject's force-include), or the source's deploy/ folder when run from it
+DEPLOY_FILES = {"compose": ("compose", "compose"), "helm": ("helm", "helm/ai-review")}
+
+
+def deploy_source(kind: str) -> Path:
+    packaged_name, source_name = DEPLOY_FILES[kind]
+    packaged = Path(__file__).parent / "deploy" / packaged_name
+    return packaged if packaged.is_dir() else Path(__file__).resolve().parents[1] / "deploy" / source_name
+
+
+def _deploy_files(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    """``ai-review deploy-files``: the bundle or the chart, copied into a new or empty folder."""
+    target: Path = args.output
+    if target.exists() and (not target.is_dir() or any(target.iterdir())):
+        print(f"{target} is not empty: nothing written", file=err)
+        return EXIT_ENVIRONMENT
+    source = deploy_source(args.kind)
+    try:
+        shutil.copytree(source, target, dirs_exist_ok=True)
+    except OSError as error:
+        print(f"ai-review deploy-files: {target}: {error.strerror or error}", file=err)
+        return EXIT_ENVIRONMENT
+    written = sum(1 for p in target.rglob("*") if p.is_file())
+    print(f"wrote {written} files to {target}", file=out)
+    return EXIT_OK
 
 
 def ci_template_text(image: str | None = None) -> str:
@@ -449,6 +486,8 @@ def main(
     if args.command == "ci-template":
         out.write(ci_template_text(args.image))
         return EXIT_OK
+    if args.command == "deploy-files":
+        return _deploy_files(args, out, err)
     if args.command == "ci":  # the jobs' one command: the tier follows AI_REVIEW_SERVICE_URL
         tier_2 = bool(collect_environment(environ).get("AI_REVIEW_SERVICE_URL"))
         command = ["submit", "--wait"] if tier_2 else ["run"]
@@ -983,6 +1022,7 @@ async def _run_service(
             store=store,
             auth=auth,
             ready=lambda: bool(started) and not supervisor.draining,
+            draining=lambda: supervisor.draining,
             reconfiguration=reconfiguration,
             report=ReportSources(gitlab=gitlab, mr_state=mr_state, policy=policy),
         )

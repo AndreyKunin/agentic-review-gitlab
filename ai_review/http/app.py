@@ -36,6 +36,7 @@ def create_app(
     store: StateStore,
     auth: Authenticator,
     ready: Callable[[], bool] = lambda: True,
+    draining: Callable[[], bool] = lambda: False,  # long polls answer at once: a restart is not held up
     reconfiguration: Reconfiguration | None = None,
     report: ReportSources | None = None,
 ) -> ServiceApp:
@@ -49,10 +50,10 @@ def create_app(
     )
     problem.install(app)
     background = Background()
-    app.include_router(reviews.router(service, store, auth))
+    app.include_router(reviews.router(service, store, auth, draining))
     app.include_router(gitlab_events.router(service, store, auth, background))
     if reconfiguration is not None:
-        app.include_router(configuration.router(reconfiguration, auth))
+        app.include_router(configuration.router(reconfiguration, auth, draining))
     if report is not None:
         app.include_router(report_api.router(store=store, sources=report, auth=auth))
 

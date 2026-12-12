@@ -77,6 +77,7 @@ class Api:
     ready: list[bool] = field(default_factory=lambda: [True])
     restarts: list[int] = field(default_factory=list)  # restarts asked for by a new configuration
     report: ReportSources | None = None  # what GET /v1/report reads besides the database; tests may swap it
+    draining: list[bool] = field(default_factory=lambda: [False])  # the service drains: long polls end
 
     @property
     def mr(self) -> MrRef:
@@ -244,12 +245,13 @@ async def api(world: World, http: httpx.AsyncClient, tmp_path: Path) -> AsyncIte
             policy=RetentionPolicy(review_details_days=90, review_records_days=400, backups_kept=7),
             today=lambda: date(2026, 11, 15),
         )
+        draining = [False]
         app = create_app(
             service=service, store=store, auth=auth, ready=lambda: ready[0], reconfiguration=reconfiguration,
-            report=report,
+            report=report, draining=lambda: draining[0],
         )  # fmt: skip
         # as a server does: an unexpected error is answered (500), not raised into the client
         transport = httpx.ASGITransport(app=app.app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url=SERVICE) as client:
-            yield Api(world, store, service, app, client, notified, ready, restarts, report)
+            yield Api(world, store, service, app, client, notified, ready, restarts, report, draining)
         assert await store.integrity_check() == []

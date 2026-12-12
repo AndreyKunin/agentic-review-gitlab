@@ -31,7 +31,7 @@ instructions: |
   This project is an AI code reviewer for GitLab merge requests, in Python (asyncio). It handles GitLab tokens,
   model API keys and untrusted merge request content, and its pipeline job can block merges. A finding that
   breaks a rule below gives the rule's id (for example SEC-3) in rule_id. The heading of each group is the
-  usual severity; use a lower one when the impact is smaller.
+  least severity of its rules; use a higher one when the impact is worse (the severity rubric decides).
 
   ## Critical: security
   - SEC-1 SQL built by concatenating or formatting strings instead of parameters (the state store is SQLite).

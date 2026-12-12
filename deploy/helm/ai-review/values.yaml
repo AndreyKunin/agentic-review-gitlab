@@ -1,5 +1,5 @@
-# The AI review service on Kubernetes. Required: gitlabUrl, existingSecret (or secretFiles), seedDefaults,
-# ingress.host, and — with the network policy on, as it is by default — where GitLab and the model are.
+# The AI review service on Kubernetes. Required: gitlabUrl, seedDefaults, the secrets its secrets.provider
+# needs (below), ingress.host, and — with the network policy on, as it is by default — where GitLab and the model are.
 
 image:
   repository: registry.example.com/platform/ai-review
@@ -12,13 +12,20 @@ gitlabUrl: ""                 # https://gitlab.example.com
 admins: []                    # GitLab usernames allowed to use the admin API (AI_REVIEW_ADMINS)
 logLevel: INFO
 
-# The service's secrets (GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, AI_REVIEW_MODEL_API_KEY), one of:
-existingSecret: ""            # a Secret whose keys become environment variables (secrets.provider: environment)
-secretFiles:                  # or a Secret mounted as files (secrets.provider: kubernetes in the settings file)
+# The service's secrets (GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, AI_REVIEW_MODEL_API_KEY). Where they come from
+# follows secrets.provider of the settings file (seedDefaults):
+#   environment (the template's): existingSecret, a Secret whose keys become environment variables
+#   kubernetes: secretFiles, a Secret mounted as files at secrets.kubernetes.directory
+#   vault:      no Secret; the chart mounts a short-lived service account token at secrets.vault.token_file
+#   aws:        no Secret; the pod's IAM role (serviceAccount.annotations, IRSA or EKS Pod Identity)
+# A Secret may be produced by External Secrets, Sealed Secrets or a store's operator; the chart only names it.
+existingSecret: ""
+secretFiles:
   enabled: false
   secretName: ""
   mountPath: /var/run/secrets/ai-review
-# Either may be produced by External Secrets, Sealed Secrets or Vault; the chart only references it.
+vault:
+  tokenAudience: vault        # the audience the Vault role's bound_audiences allows
 
 # Required: the service's settings file, defaults.yaml, which chooses the model (there is no default model).
 # Write it with `ai-review config init` and pass it with `--set-file seedDefaults=defaults.yaml`. It is applied
@@ -66,7 +73,8 @@ tolerations: []
 affinity: {}
 
 # Default deny. A NetworkPolicy knows addresses, not host names: give the CIDRs of GitLab and of
-# the model endpoint, or of the egress proxy that reaches public model APIs. DNS is always allowed.
+# the model endpoint, or of the egress proxy that reaches public model APIs, and of the secret store if the
+# service reads one. DNS is always allowed.
 networkPolicy:
   enabled: true
   ingressFrom:                # who may call the service: the ingress controller's pods
@@ -76,4 +84,5 @@ networkPolicy:
     gitlab: { cidrs: [], ports: [443] }
     models: { cidrs: [], ports: [443] }
     proxy: { cidrs: [], ports: [3128] }
+    secretStore: { cidrs: [], ports: [443] }   # Vault or AWS Secrets Manager (a VPC endpoint), if used
     extra: []                 # further egress rules, as Kubernetes writes them

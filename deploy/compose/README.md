@@ -6,7 +6,9 @@ The AI review service (Tier 2) on one machine, without Kubernetes. The full guid
 A word in angle brackets is a value you replace: `<reviewer image>:<image tag>` is the reviewer image (the AI
 review service) as you pushed it to your registry, for example `registry.example.com/platform/ai-review:1.0.0`.
 
-The files of this folder, `deploy/compose` of the reviewer's repository:
+The files of this folder, `deploy/compose` of the reviewer's repository. The image carries them too; write
+them into a new folder with
+`docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> ai-review deploy-files compose --output /out`:
 
 | File | What it is |
 |---|---|

@@ -115,7 +115,7 @@ def verdicts(*items: tuple[str, str, str, str], rechecks: list[dict[str, Any]] |
     )
 
 
-async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
+async def test_verify_confirms_keeps_the_higher_severity_rejects_and_filters_in_one_call(
     make_context: MakeContext, repo: Path
 ) -> None:
     prepared = await _prepared(repo)
@@ -137,7 +137,7 @@ async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
             ("C1", "confirmed", "critical", "Real."),
             ("C2", "confirmed", "medium", "Internal only."),
             ("C3", "rejected", "low", "Intended."),
-            ("C4", "confirmed", "critical", "Worse than said."),  # never raised
+            ("C4", "confirmed", "critical", "Worse than said."),  # raised (defect 2026-12-11)
             ("C5", "confirmed", "critical", "Real."),
         )
     )
@@ -147,10 +147,11 @@ async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
         [real, lowered, doubtful, raised, outside, old_side, tracked],
         tracked_ids={tracked.id},
     )
+    # the higher of the two judgments counts: a doubt never takes a finding below the gate (2026-12-11)
     assert {f.title: f.severity for f in outcome.confirmed} == {
         "SQL built by concatenation": "critical",
-        "Query id": "medium",
-        "Try": "medium",
+        "Query id": "critical",
+        "Try": "critical",
         "Old line": "critical",
     }
     assert {r.id: r.reason for r in outcome.rejected} == {

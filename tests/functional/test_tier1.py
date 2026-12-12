@@ -12,7 +12,7 @@ import pytest
 
 from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES, PLANTED
 from tests.functional.harness import Harness
-from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO, rule, tool
+from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, REPEAT_SCENARIO, SCENARIO, rule, tool
 
 __all__ = ["FIX_SCENARIO", "blocked_mr"]
 
@@ -106,7 +106,7 @@ def test_f_gate_10_and_14_a_draft_fails_until_it_is_ready(env: Harness) -> None:
 
 def test_f_gate_16_a_draft_with_advisory_mode_passes(env: Harness) -> None:
     mr = env.mr(draft=True)
-    env.set_rules(mr, MONOREPO_RULES + "gate:\n  mode: advisory\n")
+    env.set_rules(mr, MONOREPO_RULES.replace("gate:\n", "gate:\n  mode: advisory\n"))
     job = env.run(mr)
     assert job.code == 0 and "draft" in job.out and env.llm_requests() == []
 
@@ -197,7 +197,7 @@ def test_f_t1_09_a_deleted_state_block_is_rebuilt(env: Harness) -> None:
         f"http://gitlab-emu:8090/api/v4/projects/{mr.project_id}/merge_requests/{mr.iid}/notes/{note['id']}",
         headers={"PRIVATE-TOKEN": "bot-token"}, json={"body": stripped}, timeout=30,
     ).raise_for_status()  # fmt: skip
-    env.scenario(SCENARIO)
+    env.scenario(REPEAT_SCENARIO)
     job = env.run(mr, "--on-demand")
     assert job.code == 0
     assert len(env.threads(mr)) == 2  # no duplicates

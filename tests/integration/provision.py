@@ -342,22 +342,34 @@ def create(settings: Settings, repo: Path) -> None:
     print(f"GitLab ready: group {settings.group}, {len(SAMPLES) * len(TIERS)} sample projects, runner")
 
 
+def _remove_group(gl: GitLab, full_path: str) -> None:
+    """The run's group, without leftovers (GitLab 19.6.2, checked 2026-12-12). Deleting a group only schedules
+    it: GitLab renames it ``<path>-deletion_scheduled-<id>`` and keeps it, projects included, until its date.
+    Only a subgroup can then be removed at once (``permanently_remove`` with its renamed path), and only while
+    no group above it is scheduled. So: every subgroup first, removed at once with its projects; then the
+    top-level group, empty, is scheduled. A refusal stops the cleanup instead of passing for success."""
+    response = gl.http.get(f"/groups/{quote(full_path, safe='')}")
+    if response.status_code == 404:
+        return
+    top = gl.call("GET", f"/groups/{quote(full_path, safe='')}")
+    for sub in gl.call("GET", f"/groups/{top['id']}/subgroups", params={"per_page": 100}) or []:
+        gl.call("DELETE", f"/groups/{sub['id']}", ok=(202,))
+        scheduled = gl.call("GET", f"/groups/{sub['id']}")  # its new, renamed path
+        gl.call(
+            "DELETE",
+            f"/groups/{sub['id']}",
+            params={"permanently_remove": "true", "full_path": scheduled["full_path"]},
+            ok=(202,),
+        )
+    gl.call("DELETE", f"/groups/{top['id']}", ok=(202,))
+
+
 def remove(settings: Settings) -> None:
     gl = GitLab(settings.gitlab, ROOT_TOKEN_FILE.read_bytes().decode().strip())
     state = settings.load()
     if state.get("runner_id"):
         gl.call("DELETE", f"/runners/{state['runner_id']}", ok=(204, 404))
-    path = quote(settings.group, safe="")
-    response = gl.http.get(f"/groups/{path}")
-    if response.status_code == 200:
-        # GitLab marks a group for deletion first; the second call removes it now
-        gl.call("DELETE", f"/groups/{path}", ok=(202, 400))
-        gl.call(
-            "DELETE",
-            f"/groups/{path}",
-            params={"permanently_remove": "true", "full_path": settings.group},
-            ok=(202, 400, 404),
-        )
+    _remove_group(gl, settings.group)
     deleted = []
     for role in ("bot", "dev", "ops"):
         user = gl.find_one("/users", "username", f"{USER_PREFIX}-{role}", username=f"{USER_PREFIX}-{role}")

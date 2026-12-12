@@ -20,7 +20,7 @@ spec:
     - ports:                   # DNS
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
-    {{- range $name := list "gitlab" "models" "proxy" }}
+    {{- range $name := list "gitlab" "models" "proxy" "secretStore" }}
     {{- $rule := index $e $name }}
     {{- if $rule.cidrs }}
     - to:                      # {{ $name }}

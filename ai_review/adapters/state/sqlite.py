@@ -228,7 +228,11 @@ class SqliteStateStore:
     def _transaction(self, immediate: bool = False) -> Iterator[sqlite3.Connection]:
         db = self._db
         db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
-        yield db
+        try:
+            yield db
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
         db.execute("COMMIT")
 
     def _stamp(self) -> str:

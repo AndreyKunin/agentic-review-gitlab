@@ -124,6 +124,24 @@ def _problem(response: httpx.Response) -> str:
     return "\n".join(lines)
 
 
+def _gitlab_message(response: httpx.Response) -> str:
+    """GitLab's reason for a refusal: ``message`` (a text, or a field → problems mapping for an invalid
+    request) or ``error_description``/``error`` for a token problem; empty when it gave none."""
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    message = body.get("message") or body.get("error_description") or body.get("error") or ""
+    if isinstance(message, dict):
+        return "; ".join(
+            f"{field} {' '.join(map(str, problems)) if isinstance(problems, list) else problems}"
+            for field, problems in message.items()
+        )
+    return str(message)
+
+
 class Admin:
     def __init__(self, http: httpx.AsyncClient, service: str, token: str, out: TextIO) -> None:
         self.http = http
@@ -288,11 +306,13 @@ class WebhookSync:
         return items
 
     async def projects(self, group: str | None) -> list[dict[str, Any]]:
+        # active: neither archived nor scheduled for deletion (a project waiting for deletion refuses a
+        # webhook)
         if group:
             return await self._pages(
-                f"/groups/{quote(group, safe='')}/projects", include_subgroups="true", archived="false"
+                f"/groups/{quote(group, safe='')}/projects", include_subgroups="true", active="true"
             )
-        return await self._pages("/projects", min_access_level=40, archived="false")
+        return await self._pages("/projects", min_access_level=40, active="true")
 
     async def enabled(self, project: dict[str, Any]) -> str | None:
         """None when the project should have the webhook; otherwise why not."""
@@ -346,7 +366,9 @@ class WebhookSync:
             except httpx.HTTPError as error:
                 raise AdminError(f"GitLab at {self.api} is unreachable ({type(error).__name__})") from None
             if response.status_code != 201:
-                print(f"{name}: the webhook could not be added ({response.status_code})", file=self.out)
+                why = _gitlab_message(response)
+                status = f"{response.status_code}: {why}" if why else str(response.status_code)
+                print(f"{name}: the webhook could not be added ({status})", file=self.out)
                 continue
             added += 1
             print(f"{name}: webhook added", file=self.out)

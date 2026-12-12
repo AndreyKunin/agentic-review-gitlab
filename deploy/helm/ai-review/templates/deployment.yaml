@@ -100,6 +100,9 @@ spec:
             {{- if .Values.secretFiles.enabled }}
             - { name: secrets, mountPath: {{ .Values.secretFiles.mountPath }}, readOnly: true }
             {{- end }}
+            {{- with include "ai-review.vaultTokenFile" . }}
+            - { name: vault-token, mountPath: {{ dir . }}, readOnly: true }
+            {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -115,6 +118,15 @@ spec:
         {{- if .Values.secretFiles.enabled }}
         - name: secrets
           secret: { secretName: {{ .Values.secretFiles.secretName }}, defaultMode: 0400 }
+        {{- end }}
+        {{- with include "ai-review.vaultTokenFile" . }}
+        - name: vault-token   # Vault: a short-lived token of the service account, for Vault's audience only
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ $.Values.vault.tokenAudience }}
+                  expirationSeconds: 3600
+                  path: {{ base . }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

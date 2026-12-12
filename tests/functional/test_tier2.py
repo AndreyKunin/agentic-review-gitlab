@@ -12,7 +12,7 @@ from typing import Any
 from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES, PLANTED
 from tests.functional.harness import SERVICE_NAME, Harness
 from tests.functional.test_tier1 import FIX_SCENARIO
-from tests.unit.engine.test_engine_with_emu import SCENARIO, rule, tool
+from tests.unit.engine.test_engine_with_emu import REPEAT_SCENARIO, SCENARIO, rule, tool
 
 BLOCKED = "❌ 1 blocking issue — pipeline failed (gate.mode: blocking, gate.fail_on: critical)"
 
@@ -198,7 +198,7 @@ def test_f_cmd_01_a_comment_reviews_and_the_gate_stays(service: Harness) -> None
 def test_f_cmd_02_a_full_review_updates_threads_without_duplicates(service: Harness) -> None:
     mr = blocked(service)
     service.hook(mr)
-    service.scenario(SCENARIO)
+    service.scenario(REPEAT_SCENARIO)
     service.command(mr, "/ai-review full")
     reviews = service.wait_reviews_done(mr, count=2)
     assert reviews[0]["kind"] == "on_demand_full" and reviews[0]["status"] == "succeeded"

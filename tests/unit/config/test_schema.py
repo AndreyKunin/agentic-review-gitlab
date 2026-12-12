@@ -97,7 +97,7 @@ def test_builtin_values_match_design_section_1_4() -> None:
     assert (defaults.review_process.max_memory_mb, defaults.review_process.max_workspace_mb) == (1024, 1024)
     assert (defaults.retention.review_details_days, defaults.retention.review_records_days) == (90, 400)
     assert defaults.projects.enabled_by_default is False
-    assert defaults.gate.fail_on_severity is Severity.CRITICAL
+    assert defaults.gate.fail_on_severity is Severity.HIGH  # since 2026-12-11 (critical before)
     assert defaults.review.threshold is Severity.HIGH
 
 

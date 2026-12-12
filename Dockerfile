@@ -24,6 +24,8 @@ COPY pyproject.toml uv.lock ./
 COPY README.md README.md
 RUN uv sync --locked --no-dev --no-install-project
 COPY ai_review ai_review
+COPY deploy/compose deploy/compose
+COPY deploy/helm/ai-review deploy/helm/ai-review
 RUN uv sync --locked --no-dev --no-editable
 
 FROM base AS runtime

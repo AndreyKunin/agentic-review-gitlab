@@ -239,6 +239,56 @@ async def test_enabled_by_default_comes_from_the_services_configuration(api: Api
     _ = ConfigStatus
 
 
+@pytest.mark.parametrize("scope", [("--group", "grp"), ()], ids=["group", "all-maintained"])
+async def test_webhooks_sync_leaves_out_projects_scheduled_for_deletion(
+    api: Api, scope: tuple[str, ...]
+) -> None:
+    """Seen on GitLab 19.6: projects of a group scheduled for deletion are still listed with archived=false,
+    and every webhook for them was refused with a bare 403. They are about to disappear: not ours to hook."""
+    _projects(api)
+    doomed = next(p for p in api.world.emu.state.projects.values() if p.path == "grp/enabled-b")
+    doomed.pending_delete = True
+    code, out, _ = await admin(api, "webhooks", "sync", *scope, GITLAB_URL=BASE, GITLAB_WEBHOOK_SECRET=HOOK)
+    assert code == 0 and "grp/enabled-a: webhook added" in out
+    assert "grp/enabled-b" not in out and "403" not in out
+    assert out.endswith("2 webhooks added\n")  # enabled-a and the world's grp/sample-monorepo
+    assert doomed.hooks == []
+
+
+async def test_a_refused_webhook_says_what_gitlab_answered(api: Api) -> None:
+    """A bare status code leaves the operator guessing; GitLab's message says why."""
+    import re
+
+    from tests.emulators.gitlab_emu.state import Fault
+
+    _projects(api)
+    api.world.emu.state.faults.append(
+        Fault(method="POST", path=re.compile(r"/hooks$"), status=403, remaining=1)
+    )
+    _, out, _ = await admin(
+        api, "webhooks", "sync", "--group", "grp", GITLAB_URL=BASE, GITLAB_WEBHOOK_SECRET=HOOK
+    )
+    assert ": the webhook could not be added (403: 403 emulated fault)\n" in out  # the first project to hook
+
+
+@pytest.mark.parametrize(
+    ("body", "said"),
+    [
+        ({"message": "403 Forbidden"}, "403 Forbidden"),
+        ({"message": {"url": ["is blocked: Requests to the local network are not allowed"]}},
+         "url is blocked: Requests to the local network are not allowed"),
+        ({"error": "insufficient_scope", "error_description": "The request requires higher privileges"},
+         "The request requires higher privileges"),
+        ([], ""),
+    ],
+)  # fmt: skip
+def test_gitlab_messages_in_their_shapes(body: Any, said: str) -> None:
+    from ai_review.admin_client import _gitlab_message
+
+    assert _gitlab_message(httpx.Response(403, json=body)) == said
+    assert _gitlab_message(httpx.Response(502, text="<html>Bad Gateway</html>")) == ""
+
+
 # ── report (plan step 17; design §5.3) ───────────────────────────────────────
 
 

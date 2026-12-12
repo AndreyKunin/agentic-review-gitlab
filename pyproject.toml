@@ -28,6 +28,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["ai_review"]
 
+# the Compose bundle and the Helm chart travel with the reviewer: ai-review deploy-files writes them out
+[tool.hatch.build.targets.wheel.force-include]
+"deploy/compose" = "ai_review/deploy/compose"
+"deploy/helm/ai-review" = "ai_review/deploy/helm"
+
 [tool.uv]
 link-mode = "copy"   # the uv cache and the project may sit on different drives
 

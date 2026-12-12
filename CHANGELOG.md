@@ -6,8 +6,27 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 
 ## Unreleased
 
+### Fixed
+
+- **`ai-review admin webhooks sync` leaves out projects scheduled for deletion.** GitLab still lists them, and
+  refused every webhook with a bare 403. The command now asks GitLab for active projects only, and a refused
+  webhook shows GitLab's reason next to the status, for example `(403: 403 Forbidden)`.
+
 ### Changed
 
+- **The image carries the Compose bundle and the Helm chart.** `ai-review deploy-files compose|helm --output
+  <folder>` writes them out, so the reviewer image is all an installation needs.
+- **Helm: the secrets follow `secrets.provider` of the settings file.** `environment` needs `existingSecret`,
+  `kubernetes` needs `secretFiles` mounted at `secrets.kubernetes.directory`; with `vault` the chart mounts a
+  short-lived service account token for Vault's audience (`vault.tokenAudience`) at `secrets.vault.token_file`,
+  and with `aws` the pod's IAM role is enough. `networkPolicy.egress.secretStore` allows the store.
+- **High findings fail the pipeline by default.** `gate.fail_on` now defaults to `high` (before: `critical`),
+  so a confirmed high finding, such as a rollback removed from a transaction, blocks the merge. A project that
+  wants only critical findings to block sets `gate.fail_on: critical`.
+- **Severity leans up, not down.** When two severity levels fit, the model now uses the higher one, and data
+  left inconsistent or a service that stops working until a restart is critical. The verifier may raise a
+  severity as well as confirm it; the higher of the review's and the verifier's severity counts. Before, the
+  scale said "use the lowest level that fits" and the verifier could only lower it.
 - **Every push is reviewed by default.** `triggers.pipeline` now defaults to `every_push`: each pipeline reviews
   the commits pushed since the last finished review, also after the gate has passed. Before, the default
   `until_clear` stopped reviewing once the gate passed. A project can still choose `until_clear`. The last
@@ -77,6 +96,13 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 
 ### Fixed
 
+- The Helm chart refused to install without a Kubernetes Secret, so on Kubernetes the service could not read
+  Vault or AWS Secrets Manager itself, although the settings file offers both.
+- The reviewer image had neither the Compose bundle nor the Helm chart: whoever received only the image could
+  not install Tier 2.
+- Tier 2: a configuration change waited for every open long poll (`?wait=`) to time out before the service
+  restarted, so an operator or client waiting for the change to apply delayed it by up to 30 seconds. A
+  draining service now answers long polls at once.
 - Tier 1: a CI job time limit longer than the review's own (`budget.per_review.timeout_min`, 30 minutes)
   raised the review's limit to the job's minus 3 minutes; a 60-minute job gave a 57-minute review. The job's
   limit now only shortens a review.
@@ -105,7 +131,7 @@ The first release candidate: everything planned for 1.0, for the acceptance test
 - The whole MR is reviewed in one conversation: noise is filtered and the diff compressed, triage picks what
   needs attention and the context to read, child agents answer questions from the code, and every finding is
   verified before it is posted.
-- A merge gate: a finding at or above `gate.fail_on` (default: critical) whose thread is unresolved fails the
+- A merge gate: a finding at or above `gate.fail_on` (default: high) whose thread is unresolved fails the
   pipeline. Fixing the code or resolving the thread clears it; later pipelines re-review only while the MR is
   blocked (or on every push, if the project asks).
 - Threads are updated, never repeated: fixed findings are resolved by the reviewer, findings in deleted code are
