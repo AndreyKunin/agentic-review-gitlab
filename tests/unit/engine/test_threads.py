@@ -121,7 +121,8 @@ A, B, C = finding(1, "critical"), finding(2, "high"), finding(3, "medium")
 
 
 def test_new_finding_gets_a_thread() -> None:
-    result = plan(confirmed=[A])
+    result = plan(confirmed=[A.model_copy(update={"commit": "c" * 40})])
+    assert result.findings[FindingId(A.id)].found_sha == "c" * 40  # its code, for later rechecks
     assert [f.id for f in result.new_threads] == [A.id]
     assert (
         result.findings[FindingId(A.id)].state is FindingState.OPEN

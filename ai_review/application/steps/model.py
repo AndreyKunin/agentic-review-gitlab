@@ -88,6 +88,7 @@ class OpenFinding(_Data):
     key: str
     evidence: str
     has_thread: bool
+    found_sha: str | None = None  # the commit it was raised on: the recheck shows that code too
     # the finding as the reviewer posted it, and what people replied in its thread ("@user: text"): the
     # recheck reads them (UAT 2026-12-12: a title and a one-line evidence were not enough)
     note: str = ""
@@ -407,6 +408,7 @@ class FindingData(_Data):
     rule_id: str | None
     source: str  # "batch 3", "cross-component", "secret detection"
     brief: str = ""  # the model's 2-3 sentences for the summary note; "" when it wrote none
+    commit: str | None = None  # the commit whose code it is about: set by verify, or the scanner's commit
 
     @classmethod
     def of(cls, finding: Finding, source: str, brief: str = "") -> FindingData:

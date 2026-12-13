@@ -13,7 +13,9 @@ the flowchart's answers):
    blocked and a person has since resolved or deleted a blocking thread, or no open blocking finding is left
    in the state block (``review_orchestrator.blocker_accepted``): then a re-review, which on the same commit
    only rechecks and judges why threads were resolved: a model call only when people replied (F-GATE-05,
-   I-RACE-03);
+   I-RACE-03). A person's reply or resolve the reviewer has not answered yet, in any open finding's thread, is
+   a change too (``review_orchestrator.awaiting_answer``, UAT 2026-12-13): the same commit is rechecked —
+   the findings' code read again — and the reply judged, whatever the gate;
 7. gate state *none* → full review; *blocked*, or ``every_push`` (the default) with new commits → re-review of
    the commits since the last finished review; *clear* with ``until_clear`` → pass, ``not_needed``.
 
@@ -57,6 +59,7 @@ def plan_gate_check(
     draft: bool,
     from_fork: bool,
     blocker_accepted: bool = False,
+    replied: bool = False,
 ) -> GatePlan:
     """What the gate check of ``pipeline_sha`` does (design §3.5)."""
     if not config.external_processing_allowed:
@@ -79,6 +82,9 @@ def plan_gate_check(
     gate = state.gate if state is not None else GateState.NONE
     if state is not None and gate is GateState.BLOCKED and state.gate_sha == head_sha and blocker_accepted:
         # a person resolved or deleted a blocking thread since: recheck without new commits, judge the reasons
+        return GatePlan(GateDecision.RE_REVIEW, None, "re_review")
+    if state is not None and gate is not GateState.NONE and state.gate_sha == head_sha and replied:
+        # a person's comment in a finding's thread is a change: recheck those findings, judge the comment
         return GatePlan(GateDecision.RE_REVIEW, None, "re_review")
     if state is not None and gate is not GateState.NONE and state.gate_sha == head_sha:
         outcome = GateOutcome.BLOCK if gate is GateState.BLOCKED and config.blocking else GateOutcome.PASS
@@ -113,6 +119,7 @@ class GateFacts:
     )  # the summary note's state block: the gate, its commit, the last reviewed commit
     blocker_accepted: bool  # a person resolved or deleted a blocking thread (review_orchestrator)
     review: NewReview  # the review to create, if one is needed: kind, range and requester are filled in
+    replied: bool = False  # a person's reply or resolve awaits the reviewer's answer (review_orchestrator)
 
 
 def gate_decider(facts: GateFacts) -> GateDecider:
@@ -130,6 +137,7 @@ def gate_decider(facts: GateFacts) -> GateDecider:
             draft=facts.draft,
             from_fork=facts.from_fork,
             blocker_accepted=facts.blocker_accepted,
+            replied=facts.replied,
         )
         if plan.review is None:
             assert plan.outcome is not None

@@ -24,7 +24,9 @@ from ai_review.domain.review_state import (
     StateBlockMissing,
     StateBlockUnreadable,
     TrackedFinding,
+    decode_finding_details,
     decode_state_block,
+    encode_finding_details,
     encode_state_block,
     find_finding_markers,
     finding_marker,
@@ -482,3 +484,30 @@ def test_a_bad_base_makes_the_block_unreadable() -> None:
     payload["last_reviewed_base"] = "not a sha"
     found = decode_state_block(f"<!-- ai-review:state {json.dumps(payload)} -->")
     assert isinstance(found, StateBlockUnreadable) and found.reason.startswith("inconsistent state")
+
+
+# ── the commit a finding was raised on (UAT 2026-12-13) ──────────────────────
+
+
+def test_the_commit_a_finding_was_raised_on_round_trips_and_is_written_only_when_known() -> None:
+    """A recheck reads that commit's code: Secret Detection names the commit that added a secret."""
+    found = _open_finding(found_sha="8f583ad66b2b")
+    state = ReviewState(
+        gate=GateState.BLOCKED, gate_sha="9f3c2a1", last_reviewed_sha="9f3c2a1", findings={ID: found}
+    )
+    encoded = encode_state_block(state)
+    assert '"found_sha":"8f583ad66b2b"' in encoded
+    assert decode_state_block(encoded) == StateBlockFound(state=state)
+    assert '"found_sha"' not in encode_state_block(_state())  # an older reader still reads it
+    # a lost state block rebuilt from the threads keeps it too
+    rebuilt = decode_finding_details(encode_finding_details(found), ID, FindingState.OPEN)
+    assert rebuilt is not None and rebuilt.found_sha == "8f583ad66b2b"
+    older = decode_finding_details(encode_finding_details(_open_finding()), ID, FindingState.OPEN)
+    assert older is not None and older.found_sha is None
+
+
+def test_a_bad_found_commit_makes_the_block_unreadable() -> None:
+    payload = _payload()
+    payload["findings"][ID]["found_sha"] = "not a sha"
+    found = decode_state_block(_block(payload))
+    assert isinstance(found, StateBlockUnreadable) and found.reason.startswith(f"findings.{ID}")

@@ -33,7 +33,7 @@ from ai_review.application.question_handler import (
     post_reply,
     unanswered_asks,
 )
-from ai_review.application.review_orchestrator import blocker_accepted, report_failure
+from ai_review.application.review_orchestrator import awaiting_answer, blocker_accepted, report_failure
 from ai_review.application.review_process import EffectiveConfig
 from ai_review.application.user_messages import (
     command_message,
@@ -254,6 +254,7 @@ class ReviewService:
                 state=loaded.state,
                 blocker_accepted=blocker_accepted(loaded.state, threads, settings.gate),
                 review=template,
+                replied=awaiting_answer(loaded.state, threads),
             )
         )
 

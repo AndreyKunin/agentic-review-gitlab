@@ -133,6 +133,7 @@ def _tracked(finding: FindingData, *, has_thread: bool, state_changed_sha: str |
         has_thread=has_thread,
         state_changed_sha=state_changed_sha,
         brief=brief_of(finding.brief or finding.explanation_md),
+        found_sha=finding.commit,
     )
 
 

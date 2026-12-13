@@ -1001,8 +1001,8 @@ ai-review: full_review — ❌ 1 blocking issue — pipeline failed
 - **review**: the possible findings, the model calls, and the questions handed to helper investigations.
 - **verify**: the possible findings confirmed or rejected by the double-check, and what became of earlier
   findings (still present, fixed, obsolete, placeholder).
-- **replies**: the threads people resolved since the last review, and whether their reasons hold ([Disputing a
-  finding](#disputing-a-finding)). Shown only when there are some.
+- **replies**: the threads people replied in or resolved since the reviewer's last word there, and whether their
+  reasons hold ([Disputing a finding](#disputing-a-finding)). Shown only when there are some.
 - **publish**: the comment threads opened, and the earlier threads answered: fixed, obsolete, reappeared,
   placeholder, accepted, or reopened; then "summary updated", or "nothing open, so no summary note".
 - **done**: the time and all tokens of the review. One token is about four characters of text.
@@ -1267,7 +1267,7 @@ File patterns use `*` for any characters within a folder name and `**` for any n
 | The code must not leave the company | `external_processing: forbidden` |
 | Add a team rule | A line in `instructions` |
 | Skip one MR | The MR label `ai-review::skip` |
-| Accept a finding (wrong, or a risk you accept) | Reply why in its thread, resolve the thread, then rerun the pipeline ([Disputing a finding](#disputing-a-finding)) |
+| Accept a finding (wrong, or a risk you accept) | Reply why in its thread, then rerun the pipeline or press **review now** ([Disputing a finding](#disputing-a-finding)) |
 | A review now, without waiting for a pipeline | The manual job "ai-review: review now", or the comment `/ai-review` (Tier 2). Neither blocks |
 
 For operators:
@@ -1304,7 +1304,9 @@ resolved**.
 
 **Threads are updated, never repeated.** A finding keeps its thread from one review to the next. The reviewer
 resolves threads of fixed findings and closes threads whose code was deleted ("No longer applies"). It reopens
-a thread a person resolved only as [Disputing a finding](#disputing-a-finding) describes.
+a thread a person resolved only as [Disputing a finding](#disputing-a-finding) describes. To recheck an open
+finding it reads the code at the commit the finding was raised on (for a secret, the commit Secret Detection
+names) and where that code is at the head: a line that only moved keeps its finding open.
 
 **The summary note** is there only while an issue is open, of any severity. It holds a table of the open
 issues (severity, where, issue) and, under it, each issue explained in two or three sentences. A fixed or
@@ -1317,8 +1319,9 @@ author, so nobody else sees it, and the next pipeline still reviews only what is
 #### Disputing a finding
 
 If a finding is wrong, or a risk your team accepts, reply in its thread why it needs no fix. You may also
-resolve the thread. The next review (the next pipeline, or **review now**) reads your reply, the finding and the
-code around it, together with your team rules:
+resolve the thread. A reply or a resolve the reviewer has not answered yet counts as a change, like a new
+commit: the next review — the next pipeline, a rerun of the pipeline on the same commit, or **review now** —
+reads your reply, the finding and its code, together with your team rules:
 
 - **The reason holds:** the finding is accepted and never raised again in this MR. The reviewer replies
   "👍 Accepted: …" and resolves the thread.
@@ -1379,8 +1382,8 @@ the job, asks again.
 
 | Message starts with | What happened | What to do |
 |---|---|---|
-| ❌ … blocking issue … pipeline failed | Blocking findings are open | Fix them and push, or reply why in the threads you dispute, resolve them and rerun the pipeline |
-| 💬 Findings posted; none blocks | Findings were posted, none blocks | Read the threads; fix them, or reply why and resolve them |
+| ❌ … blocking issue … pipeline failed | Blocking findings are open | Fix them and push, or reply why in the threads you dispute and rerun the pipeline |
+| 💬 Findings posted; none blocks | Findings were posted, none blocks | Read the threads; fix them, or reply why in them |
 | ✅ No findings at or above … | Nothing important found | Nothing |
 | 💬 Advisory review | A review that never blocks: `gate.mode: advisory`, a fork MR, or a review on request | Read the threads |
 | ◐ Partial review: the … limit was reached | The review used its token or time limit; what it found so far is posted, and the message lists what it did not read | Tier 2: `/ai-review retry`. Tier 1: run the manual job. Or raise the limit |
@@ -1405,7 +1408,7 @@ the job, asks again.
 | AI review is not enabled / not allowed for this project | `enabled: false`, or `external_processing: forbidden` (Tier 2 also: not enabled by default) | Change `ai-review-rules.yaml` on the target branch if you want reviews |
 | AI review does not run in pipelines of this project | `triggers.pipeline: off` | Run the manual job, or comment `/ai-review` (Tier 2) |
 | AI review already passed for this MR | `triggers.pipeline: until_clear` and the gate is clear; new commits are reviewed on request | Run the manual job, or comment `/ai-review` (Tier 2) |
-| This commit was already checked | A rerun without new commits; the earlier outcome counts | Push a fix, or reply why in the threads you dispute, resolve them and rerun |
+| This commit was already checked | A rerun without new commits and without a reply or resolve the reviewer has not answered; the earlier outcome counts | Push a fix, or reply why in the threads you dispute and rerun |
 | This pipeline is not for the MR's latest commit | A newer commit's pipeline decides | Nothing |
 | MRs from forks are reviewed on request / are not reviewed | A fork MR (see [Using it in a merge request](#using-it-in-a-merge-request)) | A member comments `/ai-review` (Tier 2) |
 | Only members … with the Developer role … can use the commands | A comment command from someone without the Developer role | A project member comments instead |

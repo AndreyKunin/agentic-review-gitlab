@@ -165,6 +165,10 @@ async def test_verify_confirms_keeps_the_higher_severity_rejects_and_filters_in_
     assert "## New findings to check\n### C1\n" in text and "### C5\n" in text and "Readme" not in text
     assert "Code (head):\n    1 def find_user(conn, user_id):" in text  # the code around it is given
     assert "Code (base):" in text  # the old side's code is from the start of the range
+    # each records the commit whose code it is about, for later rechecks (UAT 2026-12-13)
+    commits = {f.title: f.commit for f in outcome.confirmed}
+    assert commits["Old line"] == prepared.base_of(old_side.file)
+    assert {commits[t] for t in ("SQL built by concatenation", "Query id", "Try")} == {prepared.head_sha}
 
 
 async def test_the_verifier_judges_rule_findings_by_the_team_s_rules(
@@ -331,6 +335,46 @@ async def test_a_recheck_shows_the_finding_as_posted_and_the_replies(
     assert "It is in the Git history even if a later commit removes it." in sent
     assert "@dev: This is a fake generated test key." in sent
     assert "whose code changed" not in request.system and "[REDACTED: <rule>]" in request.system
+
+
+FIXTURE = "ITEM = {\n    'extract': load_fixture('key'),\n}\n"
+
+
+async def test_a_recheck_reads_the_code_the_finding_was_raised_on_and_where_it_is_now(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """UAT 2026-12-13: Secret Detection raised a secret on line 142 of the commit that added it; at the head
+    the line had moved to 208. The recheck showed the model only the head's line 142, which held no key, the
+    model called the finding fixed, and the next review raised it again ("Reappeared")."""
+    found = git_commits.commit(repo, "planted", {"tests/fixture.py": FIXTURE})
+    moved = "".join(f"# note {n}\n" for n in range(200)) + FIXTURE  # the line is 202 now
+    git_commits.commit(repo, "planted", {"tests/fixture.py": moved})
+    prepared = await _prepared(repo)
+    finding = _open("tests/fixture.py", f"Rule in tests/fixture.py line 2, commit {found[:12]}").model_copy(
+        update={"found_sha": found}
+    )
+    prepared = prepared.model_copy(update={"open_findings": (finding,)})
+    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    await _verify(_with_scope(make_context(adapter), prepared), prepared, [])
+    (request,) = adapter.requests
+    sent = request.messages[0].text
+    assert f"Code (commit {found[:12]}, where it was found):\n" in sent
+    assert "    2     'extract': load_fixture('key')," in sent
+    assert "Code (head, now):\n" in sent and "  202     'extract': load_fixture('key')," in sent
+
+
+async def test_a_recheck_on_the_commit_it_was_raised_on_shows_the_code_once(
+    make_context: MakeContext, repo: Path
+) -> None:
+    prepared = await _prepared(repo)
+    finding = _open("services/pipeline/db.py", "old code that is not there").model_copy(
+        update={"found_sha": prepared.head_sha}
+    )
+    prepared = prepared.model_copy(update={"open_findings": (finding,)})
+    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    await _verify(_with_scope(make_context(adapter), prepared), prepared, [])
+    sent = adapter.requests[0].messages[0].text
+    assert sent.count("\nCode ") == 1 and "Code (head):\n" in sent
 
 
 async def test_an_open_secret_that_now_looks_like_a_placeholder_is_resolved_by_code(

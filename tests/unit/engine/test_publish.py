@@ -142,6 +142,8 @@ def test_a_thread_body_carries_marker_details_and_safe_text() -> None:
     assert "&#47;merge now @\u200bdev" in body and "Suggested fix:\nUse y." in body and "Rule: `r-1`" in body
     mr_level = thread_body(finding, placed=False)
     assert "· `a/b.py:3`" in mr_level.split("\n")[0]
+    raised = thread_body(finding.model_copy(update={"commit": "d" * 40}), placed=True)
+    assert f'"found_sha":"{"d" * 40}"' in raised  # a state rebuilt from the threads keeps it
 
 
 def test_reply_texts() -> None:

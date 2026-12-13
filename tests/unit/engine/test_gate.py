@@ -7,13 +7,13 @@ import pytest
 
 from ai_review.application.gate import blocking_findings, decide
 from ai_review.application.gate_policy import plan_gate_check
-from ai_review.application.review_orchestrator import blocker_accepted
+from ai_review.application.review_orchestrator import awaiting_answer, blocker_accepted
 from ai_review.domain.findings import FindingState, Severity
 from ai_review.domain.fingerprints import FindingId, fingerprint
 from ai_review.domain.review_state import GateDecision, GateOutcome, GateState, ReviewState, TrackedFinding
 from ai_review.domain.verdict import Verdict
 from ai_review.ports.config import GateConfig
-from ai_review.ports.gitlab import BotThread
+from ai_review.ports.gitlab import BotThread, ThreadNote
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -277,3 +277,41 @@ def test_a_clear_gate_or_no_state_is_never_an_accepted_blocker() -> None:
     accepted = _tracked("sql", Severity.CRITICAL, FindingState.ACCEPTED)
     assert not blocker_accepted(_blocked(accepted, gate=GateState.CLEAR), [_thread(accepted, True)], CONFIG)
     assert not blocker_accepted(None, [], CONFIG)
+
+
+# ── a person's reply is a change: the same commit is rechecked and the reply judged (UAT 2026-12-13) ───
+
+
+def _replied(finding: tuple[FindingId, TrackedFinding], *notes: ThreadNote) -> BotThread:
+    return dataclasses.replace(_thread(finding, False), replies=notes)
+
+
+PERSON = ThreadNote(author="root", body="this is a fake secret planted for testing", by_bot=False)
+BOT = ThreadNote(author="review-bot", body="↩️ The reason given does not hold.", by_bot=True)
+
+
+def test_a_reply_in_an_open_finding_thread_is_rechecked_on_the_same_commit() -> None:
+    """UAT 2026-12-13: a person replied in an open blocking thread and reran the pipeline; the rerun reused
+    *blocked* and never read the reply."""
+    secret = _tracked("secret", Severity.CRITICAL, FindingState.OPEN)
+    blocked = _blocked(secret)
+    assert awaiting_answer(blocked, [_replied(secret, PERSON)])
+    plan = check(CONFIG, blocked, replied=True)
+    assert (plan.decision, plan.review) == (GateDecision.RE_REVIEW, "re_review")
+    # a comment in a thread that does not block is a change too
+    minor = _tracked("minor", Severity.HIGH, FindingState.OPEN)
+    clear = _blocked(minor, gate=GateState.CLEAR)
+    assert awaiting_answer(clear, [_replied(minor, PERSON)])
+    plan = check(CONFIG, clear, replied=True)
+    assert (plan.decision, plan.review) == (GateDecision.RE_REVIEW, "re_review")
+
+
+def test_a_reply_the_reviewer_answered_or_a_closed_finding_is_no_change() -> None:
+    secret = _tracked("secret", Severity.CRITICAL, FindingState.OPEN)
+    answered = _blocked(secret)
+    assert not awaiting_answer(answered, [_replied(secret, PERSON, BOT)])
+    assert not awaiting_answer(answered, [_replied(secret)])
+    assert check(CONFIG, answered, replied=False).decision is GateDecision.REUSED
+    fixed = _tracked("secret", Severity.CRITICAL, FindingState.FIXED)
+    assert not awaiting_answer(_blocked(fixed), [_replied(fixed, PERSON)])
+    assert not awaiting_answer(None, [])

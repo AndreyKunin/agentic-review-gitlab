@@ -22,7 +22,7 @@ from ai_review.application.steps.model import (
 )
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.placeholders import placeholder_reason
-from ai_review.domain.review_state import ReviewState
+from ai_review.domain.review_state import ReviewState, is_sha
 from ai_review.domain.scope import is_clean_repository_path
 from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
 from ai_review.ports.gitlab import BotThread
@@ -84,6 +84,7 @@ def open_findings(state: ReviewState | None, threads: Sequence[BotThread]) -> li
                 key=tracked.key,
                 evidence=tracked.evidence,
                 has_thread=tracked.has_thread,
+                found_sha=tracked.found_sha,
                 note=_visible(by_finding[finding_id].body) if finding_id in by_finding else "",
                 replies=tuple(
                     f"@{n.author}: {_visible(n.body)}"
@@ -159,7 +160,9 @@ def secret_finding(secret: FoundSecret) -> FindingData:
         suggestion="Remove the secret from the code and rotate it: treat it as leaked.",
         rule_id=None,
     )
-    return FindingData.of(finding, "secret detection")
+    data = FindingData.of(finding, "secret detection")
+    added_in = secret.commit.lower() if secret.commit and is_sha(secret.commit.lower()) else None
+    return data.model_copy(update={"commit": added_in})  # the code is the commit's that added it
 
 
 async def secret_line(workspace: Workspace, secret: FoundSecret) -> str:

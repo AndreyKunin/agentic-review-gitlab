@@ -95,6 +95,22 @@ def test_f_gate_05_a_reason_that_holds_clears_the_gate(service: Harness) -> None
     assert len(service.llm_requests()) == calls + 1  # the one judgment
 
 
+def test_a_reply_without_a_resolve_is_judged_when_the_same_commit_is_rerun(service: Harness) -> None:
+    """UAT 2026-12-13: a reply in an open blocking thread is a change; the rerun used to reuse *blocked*."""
+    mr = blocked(service)
+    sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
+    service.reply(mr, sql["id"], "The id is an integer checked by the router.")
+    judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": "valid", "reason": "Checked."}])
+    service.scenario({"rules": [rule("replies", judged)]})
+    rerun = service.submit(mr, env={"CI_JOB_ID": "4"})
+    assert rerun.code == 0 and "reused" not in rerun.out, rerun.out + service.service_logs()[-2000:]
+    sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
+    assert sql["notes"][0]["resolved"] and sql["notes"][-1]["body"].startswith("👍 Accepted: Checked.")
+    calls = len(service.llm_requests())
+    again = service.submit(mr, env={"CI_JOB_ID": "5"})  # answered: nothing new
+    assert again.code == 0 and "reused" in again.out and len(service.llm_requests()) == calls
+
+
 def test_f_gate_10_a_draft_fails_without_a_review(service: Harness) -> None:
     mr = service.mr(draft=True)
     job = service.submit(mr)

@@ -487,10 +487,10 @@ async def test_an_on_demand_review_respects_the_project_switches(
 
 
 async def _resolve_blocker(
-    world: World, http: httpx.AsyncClient, first: GateCheckResult, reason: str = ""
+    world: World, http: httpx.AsyncClient, first: GateCheckResult, reason: str = "", *, resolve: bool = True
 ) -> str:
-    """A person (dev) resolves the critical finding's thread, replying ``reason`` first when given; returns
-    its discussion id."""
+    """A person (dev) resolves the critical finding's thread (unless ``resolve`` is false), replying
+    ``reason`` first when given; returns its discussion id."""
     assert first.published is not None
     criticals = {i for i, f in first.published.state.findings.items() if f.severity.value == "critical"}
     critical = next(
@@ -500,7 +500,8 @@ async def _resolve_blocker(
     discussion = world.emu.state.discussion(world.mr, critical.discussion_id)
     if reason:
         world.emu.state.reply(discussion, Note(id=world.emu.state.ids.next("note"), body=reason, author=dev))
-    discussion.set_resolved(True, dev)
+    if resolve:
+        discussion.set_resolved(True, dev)
     return critical.discussion_id
 
 
@@ -546,6 +547,28 @@ async def test_f_gate_05_a_reason_that_holds_clears_the_gate(
     )
     untouched = await gate_check(world, http, llm_http, served, tmp_path)  # F-GATE-12 still holds
     assert untouched.decision is GateDecision.REUSED and untouched.outcome is GateOutcome.PASS
+
+
+async def test_a_reply_in_an_open_blocking_thread_is_judged_when_the_same_commit_is_rerun(
+    world: World, http: httpx.AsyncClient, llm: Emulator, llm_http: httpx.AsyncClient, served: str, tmp_path:
+    Path
+) -> None:  # fmt: skip
+    """UAT 2026-12-13: a person replied in the open thread of a blocker without resolving it and reran the
+    pipeline; the rerun reused *blocked* and never read the reply. A comment is a change like a commit."""
+    first = await gate_check(world, http, llm_http, served, tmp_path)
+    assert first.outcome is GateOutcome.BLOCK
+    reason = "It is a planted fake for the tests."
+    discussion = await _resolve_blocker(world, http, first, reason, resolve=False)
+    _judging(llm, "valid", "The value is a documented test fake.")
+    rerun = await gate_check(world, http, llm_http, served, tmp_path)  # same commit
+    assert (rerun.outcome, rerun.decision) == (GateOutcome.PASS, GateDecision.RE_REVIEW)
+    judged = [e for e in llm.state.log if "Review step: replies" in str(e["body"])]
+    assert len(judged) == 1 and "It is a planted fake for the tests." in str(judged[0]["body"])
+    thread = world.emu.state.discussion(world.mr, discussion)
+    assert thread.notes[0].resolved and thread.notes[-1].body.startswith("👍 Accepted:")
+    calls = len(llm.state.log)
+    again = await gate_check(world, http, llm_http, served, tmp_path)  # answered: nothing new
+    assert again.decision is GateDecision.REUSED and len(llm.state.log) == calls
 
 
 async def test_f_gate_05_a_reason_that_does_not_hold_blocks_once_then_the_person_decides(

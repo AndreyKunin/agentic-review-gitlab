@@ -37,6 +37,14 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 - **A recheck reads the whole finding and the replies.** The model gets the finding as it was posted and what
   people replied in its thread, is no longer told that its code changed, and knows that `[REDACTED: …]` is a
   hidden secret, not removed code.
+- **A recheck reads the code the finding was raised on.** Each finding now records that commit (for a secret, the
+  commit Secret Detection names), and the recheck shows its code and where that line is at the head. Before, the
+  model saw only the head's code at the old line number: a secret that had moved from line 142 to 208 was called
+  fixed, and the next review raised it again ("Reappeared"). Findings posted before this version have no commit
+  recorded and are rechecked from the head, as before.
+- **A reply in a finding's thread is a change.** A pipeline rerun on the same commit used to reuse the earlier
+  outcome unless a person had resolved a blocking thread, so a reply alone was never read. A reply or resolve the
+  reviewer has not answered yet, in any open finding's thread, now makes the rerun recheck and judge it.
 
 ### Changed
 

@@ -76,6 +76,11 @@ def find_finding_markers(text: str) -> list[FindingId]:
 _SHA = re.compile(r"[0-9a-f]{7,64}")
 
 
+def is_sha(value: str) -> bool:
+    """A commit SHA as the state block keeps it: 7-64 lowercase hex characters."""
+    return bool(_SHA.fullmatch(value))
+
+
 def _require_sha(value: str | None, name: str) -> None:
     if value is not None and not _SHA.fullmatch(value):
         raise ValueError(f"{name} must be 7-64 lowercase hex characters")
@@ -95,6 +100,9 @@ class TrackedFinding:
     has_thread: bool  # False: shown only in the summary table (design §3.6)
     state_changed_sha: str | None  # commit where it was fixed, became obsolete or reappeared
     brief: str = ""  # 2-3 sentences under the summary table; "" for findings posted before it existed
+    # the commit whose code it was raised on — the review's head, or the commit a scanner names — so a recheck
+    # reads that code even when the head has not changed (UAT 2026-12-13); None for findings from before
+    found_sha: str | None = None
 
     def __post_init__(self) -> None:
         if not is_clean_repository_path(self.file):
@@ -106,6 +114,7 @@ class TrackedFinding:
         require_text(self.key, "key")
         check_evidence(self.evidence)
         _require_sha(self.state_changed_sha, "state_changed_sha")
+        _require_sha(self.found_sha, "found_sha")
         if self.state is FindingState.ACCEPTED and not self.has_thread:
             raise ValueError("only a finding with a thread can be accepted (by resolving or deleting it)")
 
@@ -163,7 +172,8 @@ MAX_UNREAD = 2000  # files a state block lists as unread
 _FINDING_KEYS = frozenset(
     {"severity", "state", "file", "line", "title", "key", "evidence", "thread", "state_changed_sha"}
 )
-_OPTIONAL_FINDING_KEYS = frozenset({"brief"})  # written only when there is one (state block and details)
+# written only when there is one (state block and details)
+_OPTIONAL_FINDING_KEYS = frozenset({"brief", "found_sha"})
 
 
 @dataclass(frozen=True)
@@ -204,6 +214,7 @@ def encode_state_block(state: ReviewState) -> str:
                 "state_changed_sha": f.state_changed_sha,
             }
             | ({"brief": f.brief} if f.brief else {})
+            | ({"found_sha": f.found_sha} if f.found_sha else {})
             for finding_id, f in sorted(state.findings.items())
         },
     }
@@ -297,6 +308,7 @@ def _parse_finding(item: Any, finding_id: str) -> TrackedFinding:
             has_thread=item["thread"],
             state_changed_sha=_optional_str(item["state_changed_sha"], f"{where}.state_changed_sha"),
             brief=_str(item.get("brief", ""), f"{where}.brief"),
+            found_sha=_optional_str(item.get("found_sha"), f"{where}.found_sha"),
         )
     except ValueError as error:
         raise _Invalid(f"{where}: {_field_of(error)}") from None
@@ -351,6 +363,8 @@ def encode_finding_details(finding: TrackedFinding) -> str:
     }
     if finding.brief:
         payload["brief"] = finding.brief
+    if finding.found_sha:
+        payload["found_sha"] = finding.found_sha
     text = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
     text = text.replace("<", "\\u003c").replace(">", "\\u003e")
     return f"{_DETAILS_PREFIX}{text}{_BLOCK_SUFFIX}"
@@ -386,6 +400,7 @@ def decode_finding_details(text: str, finding_id: FindingId, state: FindingState
             has_thread=True,
             state_changed_sha=None,
             brief=_str(item.get("brief", ""), "brief"),
+            found_sha=_optional_str(item.get("found_sha"), "found_sha"),
         )
     except _Invalid, ValueError:
         return None

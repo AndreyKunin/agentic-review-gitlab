@@ -48,7 +48,7 @@ from ai_review.application.steps.review import estimate, review_request
 from ai_review.application.steps.review import review as review_step
 from ai_review.application.steps.triage import triage
 from ai_review.application.steps.verify import verify
-from ai_review.application.threads import ThreadPlan, ThreadRules
+from ai_review.application.threads import ThreadPlan, ThreadRules, needs_judgment
 from ai_review.application.user_messages import (
     Message,
     failure_message,
@@ -488,6 +488,17 @@ def blocker_accepted(state: ReviewState | None, threads: Sequence[BotThread], co
     return state.gate is GateState.BLOCKED and not blocking_findings(state.findings, config)
 
 
+def awaiting_answer(state: ReviewState | None, threads: Sequence[BotThread]) -> bool:
+    """Whether a person replied in, or resolved, the thread of an open finding and the reviewer has not
+    answered yet (``threads.needs_judgment``): a change like a new commit, so a rerun of the same commit
+    rechecks instead of reusing its outcome (UAT 2026-12-13). Once the reviewer answers, it has the last
+    word."""
+    if state is None:
+        return False
+    by_finding = {t.finding_id: t for t in threads}
+    return any(needs_judgment(f, by_finding.get(i)) for i, f in state.findings.items())
+
+
 def _visible(body: str) -> str:
     """A summary note's text without the reviewer's hidden lines."""
     return "\n".join(line for line in body.split("\n") if not line.startswith("<!-- ai-review:")).strip()
@@ -540,6 +551,7 @@ async def run_gate_check(
             draft=snapshot.draft,
             from_fork=snapshot.from_fork,
             blocker_accepted=blocker_accepted(state, threads, gate_config),
+            replied=awaiting_answer(state, threads),
         )
     if plan.review is None:
         assert plan.outcome is not None and plan.message_id is not None

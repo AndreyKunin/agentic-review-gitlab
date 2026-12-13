@@ -192,7 +192,9 @@ def test_an_open_finding_carries_its_note_and_what_people_replied() -> None:
             ThreadNote(author="ann", body="<!-- only hidden -->", by_bot=False),
         ),
     )
-    (found,) = open_findings(review_state("a" * 40, {finding_id: finding}), [posted])
+    raised_on = replace(finding, found_sha="b" * 40)
+    (found,) = open_findings(review_state("a" * 40, {finding_id: raised_on}), [posted])
+    assert found.found_sha == "b" * 40  # the recheck reads that commit's code (UAT 2026-12-13)
     assert found.note == "**Secret in the code**\n\nIt is in the Git history."
     assert found.replies == ("@dev: This is a fake generated test key.",)
     (summary_only,) = open_findings(
@@ -263,6 +265,7 @@ def test_a_secret_becomes_a_critical_finding_without_its_value() -> None:
     )
     assert finding.evidence == "AWS access token in app/config.py line 3, commit abcdef123456"
     assert "AKIA" not in finding.model_dump_json()
+    assert finding.commit == "abcdef1234567890"  # the code is the commit's that added it (UAT 2026-12-13)
 
 
 async def test_prepare_keeps_secret_values_in_the_redactor_only(repo: Path) -> None:

@@ -109,6 +109,7 @@ def thread_body(finding: FindingData, *, placed: bool) -> str:
         has_thread=True,
         state_changed_sha=None,
         brief=brief_of(finding.brief or finding.explanation_md),
+        found_sha=finding.commit,
     )
     parts.append(f"{finding_marker(FindingId(finding.id))}\n{encode_finding_details(tracked)}")
     return "\n\n".join(parts)
