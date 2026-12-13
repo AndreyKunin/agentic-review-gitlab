@@ -764,8 +764,9 @@ they hold no token or key.
    problem of the reviewer or the service ends it with a warning, never a failure. **`ai-review: review now`**
    is a manual job for an extra review at any time; it never fails the pipeline.
 
-3. If `projects.enabled_by_default` is `false` (step 6), add `ai-review-rules.yaml` to the repository root of the
-   project's default branch:
+3. Enable the project: add `ai-review-rules.yaml` with the mandatory flag `enabled: true` to the repository root
+   of the project's default branch (only an installation that changed `projects.enabled_by_default` to `true` in
+   step 6 reviews projects without it):
 
    ```yaml
    version: 1
@@ -1179,6 +1180,11 @@ the Tier 1 job and the Tier 2 service read it from the MR's **target branch**, s
 review. Two settings only matter in Tier 2, which has comment commands and reviews forks: `triggers.forks` and
 `review.questions`. Every setting is optional; a setting that is not
 in the file keeps the installation's value. Check a file with `ai-review config validate ai-review-rules.yaml`.
+
+**To enable a project, set the flag `enabled: true` in its `ai-review-rules.yaml`** on the target branch of its
+MRs (usually the default branch). In Tier 2 the flag is mandatory: the settings template has
+`projects.enabled_by_default: false`, and without the flag every job passes with "AI review is not enabled for
+this project". In Tier 1 the AI review jobs alone enable the project, and the flag does no harm.
 
 An example:
 
