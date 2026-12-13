@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AI review service",
-    "description": "Tier 2 Review Service: gate checks, reviews, GitLab events, configuration and reports.",
+    "description": "Tier 2 Review Service: gate checks, reviews and GitLab events.",
     "version": "1.0.0rc1"
   },
   "paths": {
@@ -120,7 +120,7 @@
             }
           }
         },
-        "x-authentication": "A CI job's ID token for that MR, or an administrator's GitLab token."
+        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
       }
     },
     "/v1/projects/{project_id}/merge-requests/{mr_iid}/gate": {
@@ -172,7 +172,7 @@
             }
           }
         },
-        "x-authentication": "A CI job's ID token for that MR, or an administrator's GitLab token."
+        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
       }
     },
     "/v1/reviews": {
@@ -181,14 +181,14 @@
         "description": "On-demand review: never blocks, never changes the gate.",
         "operationId": "create_review_v1_reviews_post",
         "requestBody": {
-          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ReviewBody"
               }
             }
-          }
+          },
+          "required": true
         },
         "responses": {
           "202": {
@@ -196,8 +196,8 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
                   "additionalProperties": true,
+                  "type": "object",
                   "title": "Response Create Review V1 Reviews Post"
                 }
               }
@@ -214,117 +214,7 @@
             }
           }
         },
-        "x-authentication": "A CI job's ID token for that MR, or an administrator's GitLab token."
-      },
-      "get": {
-        "summary": "List Reviews",
-        "description": "List reviews, newest first.",
-        "operationId": "list_reviews_v1_reviews_get",
-        "parameters": [
-          {
-            "name": "project_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Project Id"
-            }
-          },
-          {
-            "name": "merge_request_iid",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "minimum": 1
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Merge Request Iid"
-            }
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/ReviewStatus"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Status"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "default": 20,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Cursor"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response List Reviews V1 Reviews Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in AI_REVIEW_ADMINS."
+        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
       }
     },
     "/v1/reviews/{review_id}": {
@@ -379,50 +269,7 @@
             }
           }
         },
-        "x-authentication": "A CI job's ID token for that MR, or an administrator's GitLab token."
-      }
-    },
-    "/v1/reviews/{review_id}/attempts": {
-      "post": {
-        "summary": "Retry Review",
-        "description": "Retry: a new attempt resumes at the first unfinished step.",
-        "operationId": "retry_review_v1_reviews__review_id__attempts_post",
-        "parameters": [
-          {
-            "name": "review_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Review Id"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Retry Review V1 Reviews  Review Id  Attempts Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in AI_REVIEW_ADMINS."
+        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
       }
     },
     "/v1/gitlab-events": {
@@ -441,195 +288,6 @@
           }
         },
         "x-authentication": "GitLab's `X-Gitlab-Token` header: the webhook secret, GITLAB_WEBHOOK_SECRET."
-      }
-    },
-    "/v1/configuration": {
-      "get": {
-        "summary": "Get Configuration",
-        "description": "The active defaults.yaml, with its ETag.",
-        "operationId": "get_configuration_v1_configuration_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              },
-              "application/yaml": {}
-            }
-          }
-        },
-        "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in AI_REVIEW_ADMINS."
-      },
-      "put": {
-        "summary": "Put Configuration",
-        "description": "Replace defaults.yaml; the service restarts with it.",
-        "operationId": "put_configuration_v1_configuration_put",
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Put Configuration V1 Configuration Put"
-                }
-              }
-            }
-          }
-        },
-        "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in AI_REVIEW_ADMINS."
-      }
-    },
-    "/v1/configuration/revisions": {
-      "get": {
-        "summary": "List Revisions",
-        "description": "Every revision, the newest first.",
-        "operationId": "list_revisions_v1_configuration_revisions_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response List Revisions V1 Configuration Revisions Get"
-                }
-              }
-            }
-          }
-        },
-        "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in AI_REVIEW_ADMINS."
-      }
-    },
-    "/v1/configuration/revisions/{number}": {
-      "get": {
-        "summary": "Get Revision",
-        "description": "One revision; `?wait=` until it is active or rejected.",
-        "operationId": "get_revision_v1_configuration_revisions__number__get",
-        "parameters": [
-          {
-            "name": "number",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Number"
-            }
-          },
-          {
-            "name": "wait",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 60,
-              "minimum": 0,
-              "default": 0,
-              "title": "Wait"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in AI_REVIEW_ADMINS."
-      }
-    },
-    "/v1/report": {
-      "get": {
-        "summary": "Report",
-        "description": "Reviews, gate checks, findings and tokens of a period.",
-        "operationId": "report_v1_report_get",
-        "parameters": [
-          {
-            "name": "from",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "date",
-              "description": "First day, UTC (YYYY-MM-DD).",
-              "title": "From"
-            },
-            "description": "First day, UTC (YYYY-MM-DD)."
-          },
-          {
-            "name": "to",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "date",
-              "description": "Last day, included.",
-              "title": "To"
-            },
-            "description": "Last day, included."
-          },
-          {
-            "name": "project_id",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "integer",
-                  "exclusiveMinimum": 0
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Only this project.",
-              "title": "Project Id"
-            },
-            "description": "Only this project."
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Report V1 Report Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in AI_REVIEW_ADMINS."
       }
     }
   },
@@ -724,18 +382,6 @@
           "merge_request_iid"
         ],
         "title": "ReviewBody"
-      },
-      "ReviewStatus": {
-        "type": "string",
-        "enum": [
-          "queued",
-          "running",
-          "succeeded",
-          "partial",
-          "failed",
-          "superseded"
-        ],
-        "title": "ReviewStatus"
       },
       "ValidationError": {
         "properties": {

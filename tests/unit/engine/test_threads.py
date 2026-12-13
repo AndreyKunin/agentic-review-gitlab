@@ -213,6 +213,61 @@ def test_an_objection_marker_written_by_a_person_is_not_the_reviewers() -> None:
     assert not objected(with_replies(thread(A, resolved=True), forged))
 
 
+# ── a person's reply in a thread left open (user decision 2026-12-12) ────────
+
+SAID = ThreadNote(author="dev", body="This is a fake generated test key.", by_bot=False)
+
+
+def test_a_reply_that_holds_in_an_open_thread_accepts_the_finding() -> None:
+    """UAT 2026-12-12: replying why, without resolving, got no answer; the reviewer judges the reply."""
+    result = plan(
+        state_of((A, FindingState.OPEN, True)),
+        [with_replies(thread(A), SAID)],
+        rechecked=[recheck(A, "still_present")],
+        judgments=[judgment(A, "accepted", "It is test data.")],
+    )
+    assert (result.findings[FindingId(A.id)].state, result.changes[A.id]) == (
+        FindingState.ACCEPTED,
+        "accepted",
+    )
+    assert [(r.kind, r.reason) for r in result.replies] == [("accepted", "It is test data.")]
+
+
+def test_a_reply_that_does_not_hold_in_an_open_thread_is_answered_and_stays_open() -> None:
+    result = plan(
+        state_of((A, FindingState.OPEN, True)),
+        [with_replies(thread(A), SAID)],
+        rechecked=[recheck(A, "still_present", 33)],
+        judgments=[judgment(A, "disputed", "The key is a real key format and is used.")],
+    )
+    kept = result.findings[FindingId(A.id)]
+    assert (kept.state, kept.line, result.changes[A.id]) == (FindingState.OPEN, 33, "still_open")
+    assert [(r.kind, r.reason) for r in result.replies] == [
+        ("rebutted", "The key is a real key format and is used.")
+    ]
+
+
+def test_a_reply_that_gives_no_reason_in_an_open_thread_gets_no_answer() -> None:
+    result = plan(
+        state_of((A, FindingState.OPEN, True)),
+        [with_replies(thread(A), SAID)],
+        rechecked=[recheck(A, "still_present")],
+        judgments=[judgment(A, "no_claim")],
+    )
+    assert (result.findings[FindingId(A.id)].state, result.replies) == (FindingState.OPEN, ())
+
+
+def test_a_fix_found_meanwhile_wins_over_a_rebuttal() -> None:
+    result = plan(
+        state_of((A, FindingState.OPEN, True)),
+        [with_replies(thread(A), SAID)],
+        rechecked=[recheck(A, "fixed")],
+        judgments=[judgment(A, "disputed", "r")],
+    )
+    assert result.findings[FindingId(A.id)].state is FindingState.FIXED
+    assert [r.kind for r in result.replies] == ["fixed"]
+
+
 def test_a_thread_resolved_but_not_judged_yet_stays_open_and_silent() -> None:
     result = plan(
         state_of((A, FindingState.OPEN, True)),
@@ -226,7 +281,12 @@ def test_a_thread_resolved_but_not_judged_yet_stays_open_and_silent() -> None:
 def test_needs_judgment() -> None:
     open_a = tracked_of(A)
     assert needs_judgment(open_a, thread(A, resolved=True))
-    assert not needs_judgment(open_a, thread(A))  # not resolved
+    assert not needs_judgment(open_a, thread(A))  # not resolved, nobody replied
+    said = ThreadNote(author="dev", body="This is a fake key.", by_bot=False)
+    answered = ThreadNote(author="ai-review-bot", body="↩️ The reason given does not hold.", by_bot=True)
+    assert needs_judgment(open_a, with_replies(thread(A), said))  # open, a person's reply unanswered
+    assert not needs_judgment(open_a, with_replies(thread(A), said, answered))  # the reviewer answered it
+    assert needs_judgment(open_a, with_replies(thread(A), said, answered, said))  # a person replied again
     assert not needs_judgment(open_a, thread(A, resolved=True, by_bot=True))  # the reviewer resolved it
     assert not needs_judgment(open_a, None)  # deleted: accepted, nothing to judge
     assert not needs_judgment(tracked_of(A, FindingState.ACCEPTED), thread(A, resolved=True))

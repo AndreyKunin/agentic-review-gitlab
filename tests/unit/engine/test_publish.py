@@ -147,6 +147,14 @@ def test_a_thread_body_carries_marker_details_and_safe_text() -> None:
 def test_reply_texts() -> None:
     sha = "4e5f6a7b8c9d"
     assert reply_body("fixed", sha) == "✅ Fixed in `4e5f6a7`."
+    rebutted = reply_body("rebutted", sha, "The key is used in production.")
+    assert rebutted.startswith("↩️ The reason given does not hold. The key is used in production.")
+    assert "resolve the thread: the finding is then accepted" in rebutted and OBJECTION_MARKER in rebutted
+    from ai_review.application.steps.publish import reply_item
+    from ai_review.application.threads import ThreadReply
+
+    answer = reply_item(ThreadReply("d" * 40, FindingId("F-0"), "rebutted", "r"), sha)
+    assert (answer.resolve, answer.reopen) == (False, False)  # the thread was left open: it stays so
     assert (
         reply_body("obsolete", sha).startswith("No longer applies")
         and reply_body("reappeared", sha) == "⚠️ Reappeared in `4e5f6a7`."

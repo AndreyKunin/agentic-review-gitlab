@@ -13,7 +13,7 @@ from ai_review.adapters.state.sqlite import SqliteStateStore
 from ai_review.adapters.state.summary_note import SummaryNoteStore
 from ai_review.application.supervisor import SubprocessLauncher, Supervisor, SupervisorSettings
 from ai_review.domain.secrets import SecretValue
-from ai_review.ports.state import NewConfigRevision, ReviewStatus
+from ai_review.ports.state import ReviewStatus
 from tests.emulators.llm_emu.app import Emulator
 from tests.support.gitlab_world import TOKENS, World, client_for
 from tests.unit.config.helpers import defaults_data
@@ -55,8 +55,7 @@ async def test_a_real_review_process_reviews_and_the_supervisor_publishes(
         hidden=("GITLAB_API_TOKEN", "GITLAB_READ_TOKEN"),
     )
     async with SqliteStateStore(tmp_path / "ai-review.db") as store:
-        await store.add_config_revision(NewConfigRevision(content_sha256="0" * 64, submitted_by="seed"))
-        await store.activate_config_revision(1)
+        await store.record_config("0" * 64)
         supervisor = Supervisor(
             store=store,
             gitlab=gitlab,

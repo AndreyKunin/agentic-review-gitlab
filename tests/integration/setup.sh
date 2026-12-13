@@ -94,7 +94,7 @@ until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$HOST:$SERVICE_PORT/re
     sleep 2
 done
 
-say "webhooks (ai-review admin webhooks sync)"
+say "webhooks (deploy/setup/webhooks.py, as the setup scripts make them)"
 dev python -m tests.integration.provision webhooks
 
 say "ready: GitLab $GITLAB group $GROUP, service http://$HOST:$SERVICE_PORT"

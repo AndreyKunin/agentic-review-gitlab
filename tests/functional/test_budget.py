@@ -1,4 +1,4 @@
-"""The daily budget, the admin report and the daily housekeeping, Tier 2 (test plan F-BUD, F-API-09, F-HK-01;
+"""The daily budget and the daily housekeeping, Tier 2 (test plan F-BUD, F-HK-01;
 plan step 17): the service in its container, some over a database prepared before it starts (test plan §4).
 """
 
@@ -11,11 +11,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import httpx
-
 from ai_review.adapters.state.sqlite import SqliteStateStore
-from tests.functional.harness import BOT_TOKEN, GITLAB, REPOS, SANDBOX, Harness
-from tests.support import report_data
+from tests.functional.harness import REPOS, SANDBOX, Harness
 from tests.unit.engine.test_engine_with_emu import SCENARIO
 
 RESETS = "It resets at 00:00 UTC."
@@ -123,41 +120,11 @@ def test_f_bud_04_five_reviews_at_once_with_room_for_three(env: Harness) -> None
         details = [(j.code, j.out[-300:]) for j in jobs]
         assert (len(started), len(refused)) == (3, 2), details
         assert all(r["failure"]["step"] == "triage" for r in refused)  # refused at the reservation
-        report = env.service_api("GET", "/v1/report", params={"from": today(), "to": today()}).json()
-        used = report["tokens_total"]
-        assert used["input"] <= daily[0] and used["output"] <= daily[1], used  # the day never overran
-    finally:
-        env.stop_service()
-
-
-# ── the admin report (F-API-09) ──────────────────────────────────────────────
-
-
-def test_f_api_09_the_report_matches_the_prepared_data(env: Harness) -> None:
-    first, second, other = env.mr(), env.mr(), env.mr()
-    real = {
-        (report_data.PROJECT, 1): (first.project_id, first.iid),
-        (report_data.PROJECT, 2): (second.project_id, second.iid),
-        (report_data.PROJECT, 3): (first.project_id, 999),  # published nothing: never read from GitLab
-        (report_data.OTHER, 1): (other.project_id, other.iid),
-    }
-    for key, (project_id, iid) in real.items():
-        if key in report_data.NOTE_STATES:  # the summary notes, as the reviewer left them
-            posted = httpx.post(
-                f"{GITLAB}/api/v4/projects/{project_id}/merge_requests/{iid}/notes",
-                headers={"PRIVATE-TOKEN": BOT_TOKEN},
-                json={"body": report_data.summary_body(key)},
-            )
-            assert posted.status_code == 201, posted.text
-    env.start_service(database=prepared(lambda path: report_data.insert(path, real)))
-    try:
-        answer = env.service_api("GET", "/v1/report", params={"from": "2026-10-01", "to": "2026-10-31"})
-        assert answer.status_code == 200, answer.text
-        assert answer.json() == report_data.EXPECTED
-        old = env.service_api("GET", "/v1/report", params={"from": "2020-01-01", "to": "2026-10-31"}).json()
-        assert {"findings", "reviews", "tokens_total"} <= {p["part"] for p in old["incomplete"]}
-        cli = env.admin("ai-review admin report --from 2026-10-01 --to 2026-10-31")
-        assert cli.code == 0 and '"fixed_share_critical_high": 0.67' in cli.out, cli.err
+        used = (
+            sum(r["usage"]["input_tokens"] for r in reviews),
+            sum(r["usage"]["output_tokens"] for r in reviews),
+        )
+        assert used[0] <= daily[0] and used[1] <= daily[1], used  # the day never overran
     finally:
         env.stop_service()
 

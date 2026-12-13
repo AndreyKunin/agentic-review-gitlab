@@ -14,7 +14,6 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-import yaml
 
 from tests.integration.harness import It, Mr
 from tests.integration.provision import LLM_HOST
@@ -201,52 +200,6 @@ def test_i_fail_05_a_policy_blocking_the_model_fails_only_the_review(
     assert UNAVAILABLE in (it.summary(mr) or "")  # the failure message, posted: GitLab is not affected
     assert it.service.get("/readyz").status_code == 200  # nor is the service
     assert it.llm_requests() == []
-
-
-def test_i_fail_06_a_configuration_change_during_a_review(it: It, llm: It) -> None:
-    admin = {"Authorization": f"Bearer {it.users['ops']['token']}"}
-    mr = _slow_on_demand(it, 30)
-    got = it.service.get("/v1/configuration", headers=admin)
-    assert got.status_code == 200, got.text
-    original, data = got.content, yaml.safe_load(got.content)
-    data["concurrency"]["max_questions"] = data["concurrency"].get("max_questions", 2) + 1
-    yaml_type = {"Content-Type": "application/yaml"}
-    put = it.service.put(
-        "/v1/configuration",
-        content=yaml.safe_dump(data).encode(),
-        headers={**admin, **yaml_type, "If-Match": got.headers["etag"]},
-    )
-    assert put.status_code in (200, 202), put.text
-    revision = put.json()["revision"]
-    try:
-        active = it.until(lambda: _revision(it, revision, admin), 300, "the new configuration never started")
-        assert active["status"] == "active", active
-        review = _done(it, mr)
-        assert review["status"] == "succeeded" and len(it.threads(mr)) == 2, (
-            review
-        )  # resumed after the restart
-        now = yaml.safe_load(it.service.get("/v1/configuration", headers=admin).content)
-        assert now["concurrency"]["max_questions"] == data["concurrency"]["max_questions"]
-    finally:  # the profile back as it was
-        current = it.service.get("/v1/configuration", headers=admin)
-        back = it.service.put(
-            "/v1/configuration",
-            content=original,
-            headers={**admin, **yaml_type, "If-Match": current.headers["etag"]},
-        )
-        assert back.status_code in (200, 202), back.text
-        it.until(lambda: _revision(it, back.json()["revision"], admin), 300, "the profile never came back")
-
-
-def _revision(it: It, number: int, admin: dict[str, str]) -> dict[str, Any] | None:
-    try:
-        answer = it.service.get(f"/v1/configuration/revisions/{number}", headers=admin)
-    except Exception:  # restarting
-        return None
-    if answer.status_code == 200 and answer.json()["status"] != "pending":
-        found: dict[str, Any] = answer.json()
-        return found
-    return None
 
 
 def test_i_fail_07_a_helm_upgrade_during_a_review(it: It, llm: It) -> None:

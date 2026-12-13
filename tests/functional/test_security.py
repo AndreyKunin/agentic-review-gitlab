@@ -135,8 +135,10 @@ def test_f_sec_03_tier_2_never_writes_a_secret_and_logs_json_lines(env: Harness)
         env.hook(mr, token=HOOK_MARK)
         env.command(mr, "/ai-review")
         reviews = env.wait_reviews_done(mr, count=2)
-        detail = env.service_api("GET", f"/v1/reviews/{reviews[0]['id']}").json()
-        gate = env.service_api("GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate").json()
+        detail = env.service_api("GET", f"/v1/reviews/{reviews[0]['id']}", mr=mr).json()
+        gate = env.service_api(
+            "GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate", mr=mr
+        ).json()
         logs = env.service_logs()
         assert _leaks(job.out, job.err, env.inspect(mr), _bodies(env), reviews, detail, gate, logs) == []
         lines = [line for line in logs.splitlines() if line.strip()]

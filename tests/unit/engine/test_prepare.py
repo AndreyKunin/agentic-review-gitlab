@@ -98,6 +98,46 @@ async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
     assert (prepared.kind, prepared.base_sha, prepared.changed_files) == ("recheck_only", head, ())
 
 
+def _reviewed_from(base: str | None, head: str) -> ReviewState:
+    s = review_state(head)
+    return ReviewState(
+        gate=s.gate, gate_sha=s.gate_sha, last_reviewed_sha=head, findings=s.findings, last_reviewed_base=base
+    )
+
+
+async def test_review_now_on_a_reviewed_commit_reviews_the_last_range_again(repo: Path) -> None:
+    """UAT 2026-12-12: "review now" without new commits had no diff, so the model rechecked findings blind.
+    It reviews the last review's range again (user decision 2026-12-12)."""
+    base = git_commits.sha_of(repo, "refs/heads/planted")
+    git_commits.commit(repo, "planted", {"services/pipeline/later.py": "x = 1\n"})
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    prepared = (await _prepare(repo, state=_reviewed_from(base, head), again=True)).review
+    assert (prepared.kind, prepared.base_sha) == ("repeat", base)
+    assert [f.path for f in prepared.changed_files] == ["services/pipeline/later.py"]
+
+
+async def test_review_now_without_a_known_range_reviews_the_whole_mr_again(repo: Path) -> None:
+    """A state written before the range was kept: the whole MR diff is the range."""
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    prepared = (await _prepare(repo, state=_reviewed_from(None, head), again=True)).review
+    assert (prepared.kind, prepared.base_sha) == ("repeat", prepared.merge_base)
+    assert len(prepared.changed_files) == 4
+
+
+async def test_review_now_after_a_range_that_is_gone_reviews_the_whole_mr_again(repo: Path) -> None:
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    unrelated = git_commits.sha_of(repo, "refs/heads/small")  # rebased away: not in the head's history
+    prepared = (await _prepare(repo, state=_reviewed_from(unrelated, head), again=True)).review
+    assert (prepared.kind, prepared.base_sha) == ("repeat", prepared.merge_base)
+
+
+async def test_a_pipeline_rerun_on_a_reviewed_commit_still_only_rechecks(repo: Path) -> None:
+    base = git_commits.sha_of(repo, "refs/heads/main")
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    prepared = (await _prepare(repo, state=_reviewed_from(base, head))).review
+    assert (prepared.kind, prepared.changed_files) == ("recheck_only", ())
+
+
 async def test_a_rebased_branch_gets_a_full_review(repo: Path) -> None:
     unrelated = git_commits.sha_of(repo, "refs/heads/small")  # not in planted's history
     prepared = (await _prepare(repo, state=review_state(unrelated))).review
@@ -133,6 +173,32 @@ def test_open_findings_leave_out_what_people_accepted_and_what_was_fixed() -> No
     ]
     assert {f.id for f in open_findings(state, threads)} == {ids["open"], ids["row"]}
     assert open_findings(None, threads) == []
+
+
+def test_an_open_finding_carries_its_note_and_what_people_replied() -> None:
+    """The recheck reads them (UAT 2026-12-12): hidden details and the reviewer's own replies left out."""
+    from dataclasses import replace
+
+    from ai_review.ports.gitlab import ThreadNote
+
+    finding = tracked(file="a/keys.py")
+    finding_id = fingerprint(finding.file, finding.key, finding.evidence)
+    posted = replace(
+        thread(finding_id),
+        body="**Secret in the code**\n\nIt is in the Git history. <!-- ai-review:details x -->",
+        replies=(
+            ThreadNote(author="dev", body="This is a fake generated test key.", by_bot=False),
+            ThreadNote(author="bot", body="↩️ answered", by_bot=True),
+            ThreadNote(author="ann", body="<!-- only hidden -->", by_bot=False),
+        ),
+    )
+    (found,) = open_findings(review_state("a" * 40, {finding_id: finding}), [posted])
+    assert found.note == "**Secret in the code**\n\nIt is in the Git history."
+    assert found.replies == ("@dev: This is a fake generated test key.",)
+    (summary_only,) = open_findings(
+        review_state("a" * 40, {finding_id: replace(finding, has_thread=False)}), []
+    )
+    assert (summary_only.note, summary_only.replies) == ("", ())
 
 
 # ── secrets ──────────────────────────────────────────────────────────────────

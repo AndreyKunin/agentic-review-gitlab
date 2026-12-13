@@ -22,7 +22,7 @@ HELM_IMAGES = ("alpine/helm:3.22.1", "alpine/helm:4.3.2")
 REQUIRED = {
     "gitlabUrl": "https://gitlab.example.com",
     "existingSecret": "ai-review-env",
-    "seedDefaults": "version: 1\n",  # any text: the chart only passes it on
+    "defaults": "version: 1\n",  # any text: the chart only passes it on
     "ingress": {"host": "ai-review.example.com", "tlsSecret": "ai-review-tls"},
     "networkPolicy": {"egress": {"gitlab": {"cidrs": ["10.0.0.0/24"]}}},
 }
@@ -68,7 +68,7 @@ def test_f_inst_02_the_chart_renders_one_hardened_replica(env: Harness) -> None:
         "NetworkPolicy",
         "ServiceAccount",
         "ConfigMap",
-    }  # fmt: skip  (the seed: required since 2026-12-08)
+    }  # fmt: skip  (defaults: required since 2026-12-08)
     deployment = objects["Deployment"]["spec"]
     assert deployment["replicas"] == 1 and deployment["strategy"] == {"type": "Recreate"}
     pod = deployment["template"]["spec"]
@@ -92,9 +92,9 @@ def test_f_inst_02_the_chart_renders_one_hardened_replica(env: Harness) -> None:
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["work"]["emptyDir"] == {"sizeLimit": "6Gi"}
     assert volumes["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "64Mi"}
-    # /seed: the installation's defaults.yaml, required since 2026-12-08 (no default model); read-only
-    assert {m["mountPath"] for m in container["volumeMounts"]} == {"/data", "/work", "/tmp", "/seed"}
-    assert next(m for m in container["volumeMounts"] if m["mountPath"] == "/seed")["readOnly"] is True
+    # /config: the installation's defaults.yaml, required since 2026-12-08 (no default model); read-only
+    assert {m["mountPath"] for m in container["volumeMounts"]} == {"/data", "/work", "/tmp", "/config"}
+    assert next(m for m in container["volumeMounts"] if m["mountPath"] == "/config")["readOnly"] is True
     assert {p["httpGet"]["path"] for p in (container["livenessProbe"], container["readinessProbe"])} == {
         "/healthz", "/readyz"}  # fmt: skip
     assert container["envFrom"] == [{"secretRef": {"name": "ai-review-env"}}]
@@ -126,12 +126,12 @@ def test_f_inst_03_the_network_policy_denies_everything_else(env: Harness) -> No
     assert models["ports"] == [{"protocol": "TCP", "port": 8000}]
 
 
-def test_f_inst_04_the_digest_seed_and_secret_files_options(env: Harness) -> None:
+def test_f_inst_04_the_digest_defaults_and_secret_files_options(env: Harness) -> None:
     values = {
         **REQUIRED, "existingSecret": "",
         "image": {"repository": "reg/ai-review", "digest": "sha256:" + "a" * 64},
         "secretFiles": {"enabled": True, "secretName": "ai-review-files"},
-        "seedDefaults": "version: 1\nsecrets:\n  provider: kubernetes\n", "admins": ["ops", "lead"],
+        "defaults": "version: 1\nsecrets:\n  provider: kubernetes\n",
     }  # fmt: skip
     objects = _render(env, values)
     pod = objects["Deployment"]["spec"]["template"]["spec"]
@@ -139,9 +139,8 @@ def test_f_inst_04_the_digest_seed_and_secret_files_options(env: Harness) -> Non
     assert container["image"] == "reg/ai-review@sha256:" + "a" * 64 and "envFrom" not in container
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["secrets"]["secret"] == {"secretName": "ai-review-files", "defaultMode": 0o400}
-    assert volumes["seed"]["configMap"] == {"name": "ai-review-seed"}
-    assert {"name": "AI_REVIEW_DEFAULTS_FILE", "value": "/seed/defaults.yaml"} in container["env"]
-    assert {"name": "AI_REVIEW_ADMINS", "value": "ops,lead"} in container["env"]
+    assert volumes["defaults"]["configMap"] == {"name": "ai-review-defaults"}
+    assert {"name": "AI_REVIEW_DEFAULTS_FILE", "value": "/config/defaults.yaml"} in container["env"]
     assert objects["ConfigMap"]["data"]["defaults.yaml"].startswith("version: 1\nsecrets:")
 
 
@@ -149,7 +148,7 @@ def test_f_inst_04_the_digest_seed_and_secret_files_options(env: Harness) -> Non
     ("change", "message"),
     [
         ({"gitlabUrl": ""}, "gitlabUrl is required"),
-        ({"seedDefaults": ""}, "seedDefaults is required: the service's settings file"),
+        ({"defaults": ""}, "defaults is required: the service's settings file"),
         ({"ingress": {"host": ""}}, "ingress.host is required"),
         ({"networkPolicy": {"egress": {"gitlab": {"cidrs": []}}}}, "give the CIDRs of GitLab"),
     ],
@@ -176,7 +175,7 @@ def test_f_inst_07_a_secret_store_needs_no_kubernetes_secret(env: Harness) -> No
     store, so the service could not read AWS Secrets Manager or Vault itself on Kubernetes."""
     irsa = {"annotations": {"eks.amazonaws.com/role-arn": "arn:aws:iam::1:role/r"}}
     egress = {"gitlab": {"cidrs": ["10.0.0.0/24"]}, "secretStore": {"cidrs": ["10.9.0.0/24"]}}
-    aws = _render(env, {**REQUIRED, "existingSecret": "", "seedDefaults": AWS_SEED, "serviceAccount": irsa,
+    aws = _render(env, {**REQUIRED, "existingSecret": "", "defaults": AWS_SEED, "serviceAccount": irsa,
                         "networkPolicy": {"egress": egress}})  # fmt: skip
     pod = aws["Deployment"]["spec"]["template"]["spec"]
     (container,) = pod["containers"]
@@ -185,7 +184,7 @@ def test_f_inst_07_a_secret_store_needs_no_kubernetes_secret(env: Harness) -> No
         aws["NetworkPolicy"]["spec"]["egress"]
     )
     # Vault: the service logs in with a short-lived token of its service account, for Vault's audience only
-    vault = _render(env, {**REQUIRED, "existingSecret": "", "seedDefaults": VAULT_SEED})
+    vault = _render(env, {**REQUIRED, "existingSecret": "", "defaults": VAULT_SEED})
     pod = vault["Deployment"]["spec"]["template"]["spec"]
     (container,) = pod["containers"]
     volumes = {v["name"]: v for v in pod["volumes"]}
@@ -203,12 +202,12 @@ def test_f_inst_07_a_secret_store_needs_no_kubernetes_secret(env: Harness) -> No
         # environment (the default): the Secret with the variables
         ({"existingSecret": ""}, "secrets.provider environment: set existingSecret"),
         # kubernetes: mounted files, where the settings file looks for them
-        ({"existingSecret": "", "seedDefaults": "version: 1\nsecrets:\n  provider: kubernetes\n"},
+        ({"existingSecret": "", "defaults": "version: 1\nsecrets:\n  provider: kubernetes\n"},
          "secrets.provider kubernetes: set secretFiles.enabled and secretFiles.secretName"),
         ({"existingSecret": "", "secretFiles": {"enabled": True, "secretName": "s"},
-          "seedDefaults": ELSEWHERE},
+          "defaults": ELSEWHERE},
          "secretFiles.mountPath (/var/run/secrets/ai-review) must be secrets.kubernetes.directory"),
-        ({"seedDefaults": "version: 1\nsecrets:\n  provider: vault\n  vault: {role: r}\n"},
+        ({"defaults": "version: 1\nsecrets:\n  provider: vault\n  vault: {role: r}\n"},
          "secrets.vault.token_file is required"),
     ],
 )  # fmt: skip
@@ -219,21 +218,27 @@ def test_f_inst_08_the_secrets_follow_the_settings_file(
     assert done.returncode != 0 and message in done.stderr, done.stderr
 
 
-def test_f_inst_09_the_image_ships_the_bundle_and_the_chart(env: Harness) -> None:
+def test_f_inst_09_the_image_ships_the_setup_scripts_bundle_and_chart(env: Harness) -> None:
     """defect (2026-12-11): the image had neither the Compose bundle nor the Helm chart, so whoever received
-    only the image could not install Tier 2. ``ai-review deploy-files`` writes them out."""
+    only the image could not install Tier 2. ``ai-review deploy-files`` writes them out with the setup
+    scripts, which can be run."""
     done = subprocess.run(
         ["docker", "run", "--rm", "--read-only", "--tmpfs", "/tmp", env.image, "sh", "-c",
-         "ai-review deploy-files compose --output /tmp/c >&2"
-         " && ai-review deploy-files helm --output /tmp/h >&2 && cd /tmp && find c h -type f | sort"],
+         "ai-review deploy-files --output /tmp/d >&2 && cd /tmp/d && find . -type f | sort"
+         " && stat -c %a setup/setup-compose.sh >&2 && sh setup/setup-compose.sh --help >&2"],
         capture_output=True, text=True, timeout=120,
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
-    shipped = set(done.stdout.split())
-    expected = set()
-    for prefix, folder in (("c", DEPLOY / "compose"), ("h", DEPLOY / "helm" / "ai-review")):
-        expected |= {f"{prefix}/{f.relative_to(folder).as_posix()}" for f in folder.rglob("*") if f.is_file()}
+    shipped = {f.removeprefix("./") for f in done.stdout.split()}
+    expected = {
+        f"{part}/{f.relative_to(DEPLOY / part).as_posix()}"
+        for part in ("setup", "compose", "helm/ai-review")
+        for f in (DEPLOY / part).rglob("*")
+        if f.is_file()
+    }
     assert shipped == expected
+    assert "755" in done.stderr.split()  # runnable
+    assert "./setup-compose.sh --install" in done.stderr  # its help
 
 
 # ── the Compose bundle ───────────────────────────────────────────────────────
@@ -246,13 +251,13 @@ def test_f_inst_06_the_compose_bundle_starts_hardened_and_reviews(env: Harness) 
     defaults, model_env = env.defaults()
     variables = {
         "GITLAB_URL": GITLAB, "GITLAB_API_TOKEN": BOT_TOKEN, "GITLAB_WEBHOOK_SECRET": HOOK_SECRET,
-        "AI_REVIEW_ADMINS": "ops", "AI_REVIEW_DEFAULTS_FILE": defaults, **model_env,
+        "AI_REVIEW_DEFAULTS_FILE": defaults, **model_env,
     }  # fmt: skip
     (bundle / "service.env").write_bytes("".join(f"{k}={v}\n" for k, v in variables.items()).encode())
     override = {
         "services": {"ai-review": {
             "container_name": SERVICE_NAME, "ports": [], "networks": ["functional"],
-            # the seed is read from the suite's volume, not ./defaults.yaml (a path on the Docker host)
+            # defaults.yaml is read from the suite's volume, not ./defaults.yaml (a path on the Docker host)
             "volumes": ["ai-review-data:/data", "ai-review-work:/work", "repos:/repos:ro"],
             "environment": {"AI_REVIEW_DEFAULTS_FILE": defaults},
         }},

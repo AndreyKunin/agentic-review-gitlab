@@ -31,13 +31,10 @@ endif
 IMAGE = $(call require,IMAGE_NAME IMAGE_TAG)$(IMAGE_NAME):$(IMAGE_TAG)
 REGISTRY_IMAGE = $(call require,IMAGE_REGISTRY)$(IMAGE_REGISTRY)/$(IMAGE)
 DEPLOYED = $(or $(DEPLOY_IMAGE),$(if $(IMAGE_REGISTRY),$(REGISTRY_IMAGE),$(IMAGE)))
-COMPOSE = $(call require,COMPOSE_DIR)$(IN_LINUX) env AI_REVIEW_IMAGE=$(DEPLOYED) $(if $(AI_REVIEW_HOST_PORT),AI_REVIEW_HOST_PORT=$(AI_REVIEW_HOST_PORT) )docker compose -f $(COMPOSE_DIR)/compose.yaml
-# config init's options for the adapters that need more than a model (each one only when set)
-INIT_OPTIONS = $(if $(VERIFIER_MODEL),--verifier-model $(VERIFIER_MODEL) )$(if $(MODEL_REGION),--region $(MODEL_REGION) )$(if $(MODEL_ENDPOINT_HOST),--endpoint-host $(MODEL_ENDPOINT_HOST) )$(if $(MODEL_CONTEXT_WINDOW),--context-window $(MODEL_CONTEXT_WINDOW) )
-# the chart's image from IMAGE_REGISTRY, unless DEPLOY_IMAGE pins it (then the values file holds the digest)
-HELM_SET_IMAGE = $(if $(DEPLOY_IMAGE),,$(if $(IMAGE_REGISTRY),--set image.repository=$(IMAGE_REGISTRY)/$(IMAGE_NAME) --set image.tag=$(IMAGE_TAG)))
+# Tier 2: the setup script of SETUP (compose, k8s or aws), with SETUP_ARGS; secrets never pass through make
+SETUP_SCRIPT = $(call require,SETUP)$(IN_LINUX) sh deploy/setup/setup-$(SETUP).sh
 
-.PHONY: help sync lint format test-unit test-functional test-env-check test-integration test-all test-live openapi image image-scan image-push image-ci defaults-file config-validate compose-up compose-down compose-check compose helm-deploy helm-uninstall admin
+.PHONY: help sync lint format test-unit test-functional test-env-check test-integration test-all test-live openapi image image-scan image-push image-ci service-install service-upgrade service-uninstall
 
 help:
 	@echo sync              install the locked dependencies into .venv
@@ -54,15 +51,9 @@ help:
 	@echo image-scan        scan that image with Trivy - fails on a fixable HIGH or CRITICAL vulnerability
 	@echo image-push        tag the image into IMAGE_REGISTRY and push it - after docker login
 	@echo image-ci          CI only: build without a Docker daemon - BuildKit - and scan, into image.tar
-	@echo defaults-file     Tier 2: write the service settings file DEFAULTS_FILE for MODEL_ADAPTER and MODEL_NAME
-	@echo config-validate   Tier 2: check the service settings file DEFAULTS_FILE with the image
-	@echo compose-up        Tier 2: start or update the service from COMPOSE_DIR and wait until it is healthy
-	@echo compose-down      Tier 2: stop the service - its data volume is kept
-	@echo compose-check     Tier 2: the service checks its secrets, in its container
-	@echo compose           Tier 2: any docker compose command on the service - make compose ARGS=ps
-	@echo helm-deploy       Tier 2: install or upgrade the chart as HELM_RELEASE in HELM_NAMESPACE with HELM_VALUES
-	@echo helm-uninstall    Tier 2: uninstall the chart - its volume is kept
-	@echo admin             Tier 2: the admin CLI in the image - make admin ARGS=configuration get
+	@echo service-install   Tier 2: install the service with deploy/setup/setup-SETUP.sh SETUP_ARGS
+	@echo service-upgrade   Tier 2: apply a changed image, /opt/ai-review/defaults.yaml, env or secrets, then restart
+	@echo service-uninstall Tier 2: remove the service - its data and /opt/ai-review/defaults.yaml are kept
 
 sync:
 	$(UV) sync --locked
@@ -116,31 +107,13 @@ image-push:
 image-ci:
 	$(call require,TRIVY_IMAGE)sh ci/image-ci.sh $(IMAGE) $(TRIVY_IMAGE)
 
-# Tier 2: the service's defaults.yaml, the image's template plus the chosen model (there is no default model)
-defaults-file:
-	$(call require,DEFAULTS_FILE MODEL_ADAPTER MODEL_NAME HOST_USER)$(IN_LINUX) docker run --rm --user $(HOST_USER) -v $(dir $(DEFAULTS_FILE)):/out $(DEPLOYED) ai-review config init --adapter $(MODEL_ADAPTER) --model $(MODEL_NAME) $(INIT_OPTIONS)--output /out/$(notdir $(DEFAULTS_FILE))
+# Tier 2 (README "Install Tier 2"): the image is the deployed one; the scripts ask for secrets or read them from
+# the environment
+service-install:
+	$(SETUP_SCRIPT) --install --image $(DEPLOYED) $(SETUP_ARGS)
 
-config-validate:
-	$(call require,DEFAULTS_FILE)$(IN_LINUX) docker run --rm -v $(DEFAULTS_FILE):/defaults.yaml:ro $(DEPLOYED) ai-review config validate /defaults.yaml
+service-upgrade:
+	$(SETUP_SCRIPT) --upgrade --image $(DEPLOYED) $(SETUP_ARGS)
 
-compose-up:
-	$(COMPOSE) up -d --wait
-
-compose-down:
-	$(COMPOSE) down
-
-compose-check:
-	$(COMPOSE) exec ai-review ai-review secrets check
-
-# compose.yaml needs AI_REVIEW_IMAGE for every command, not only up: this sets it
-compose:
-	$(call require,ARGS)$(COMPOSE) $(ARGS)
-
-helm-deploy:
-	$(call require,HELM HELM_RELEASE HELM_NAMESPACE HELM_VALUES)$(IN_LINUX) $(HELM) upgrade --install $(HELM_RELEASE) deploy/helm/ai-review --namespace $(HELM_NAMESPACE) --values $(HELM_VALUES) $(HELM_SET_IMAGE)
-
-helm-uninstall:
-	$(call require,HELM HELM_RELEASE HELM_NAMESPACE)$(IN_LINUX) $(HELM) uninstall $(HELM_RELEASE) --namespace $(HELM_NAMESPACE)
-
-admin:
-	$(call require,ARGS ADMIN_ENV_FILE ADMIN_WORK_DIR HOST_USER)$(IN_LINUX) docker run --rm --network host --env-file $(ADMIN_ENV_FILE) --user $(HOST_USER) -v $(ADMIN_WORK_DIR):/w -w /w $(DEPLOYED) ai-review admin $(ARGS)
+service-uninstall:
+	$(SETUP_SCRIPT) --uninstall

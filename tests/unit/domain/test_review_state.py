@@ -450,3 +450,35 @@ def test_a_brief_that_is_not_text_makes_the_block_unreadable() -> None:
     payload["findings"][ID]["brief"] = 7
     found = decode_state_block(_block(payload))
     assert isinstance(found, StateBlockUnreadable) and found.reason == f"findings.{ID}.brief: not a string"
+
+
+# ── where the last review's diff started (user decision 2026-12-12) ──────────
+
+
+def _with_base(base: str | None) -> ReviewState:
+    s = _state()
+    return ReviewState(
+        gate=s.gate, gate_sha=s.gate_sha, last_reviewed_sha=s.last_reviewed_sha, findings=s.findings,
+        last_reviewed_base=base,
+    )  # fmt: skip
+
+
+def test_the_last_reviews_base_round_trips_and_is_written_only_when_known() -> None:
+    """Review now on an already reviewed commit reviews that range again: the state keeps where it began."""
+    state = _with_base("1a2b3c4")
+    encoded = encode_state_block(state)
+    assert '"last_reviewed_base":"1a2b3c4"' in encoded
+    assert decode_state_block(encoded) == StateBlockFound(state=state)
+    assert '"last_reviewed_base"' not in encode_state_block(_state())  # an older reader still reads it
+
+
+def test_a_block_without_the_base_reads_as_unknown() -> None:
+    found = decode_state_block(encode_state_block(_state()))
+    assert isinstance(found, StateBlockFound) and found.state.last_reviewed_base is None
+
+
+def test_a_bad_base_makes_the_block_unreadable() -> None:
+    payload = json.loads(encode_state_block(_state())[len("<!-- ai-review:state ") : -len(" -->")])
+    payload["last_reviewed_base"] = "not a sha"
+    found = decode_state_block(f"<!-- ai-review:state {json.dumps(payload)} -->")
+    assert isinstance(found, StateBlockUnreadable) and found.reason.startswith("inconsistent state")

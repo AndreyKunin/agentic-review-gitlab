@@ -88,6 +88,10 @@ class OpenFinding(_Data):
     key: str
     evidence: str
     has_thread: bool
+    # the finding as the reviewer posted it, and what people replied in its thread ("@user: text"): the
+    # recheck reads them (UAT 2026-12-12: a title and a one-line evidence were not enough)
+    note: str = ""
+    replies: tuple[str, ...] = ()
 
 
 class SecretLocation(_Data):
@@ -143,7 +147,7 @@ class CompressedChange(_Data):
 
 
 class PreparedReview(_Data):
-    kind: Literal["full", "re_review", "recheck_only"]
+    kind: Literal["full", "re_review", "repeat", "recheck_only"]
     head_sha: str
     base_sha: str  # start of the review range
     merge_base: str
@@ -605,9 +609,10 @@ class ExpansionData(_Data):
 
 class ItemJudgment(_Data):
     id: Text = Field(max_length=20, description="The thread's label, e.g. R1.")
-    verdict: Literal["valid", "invalid"] = Field(
+    verdict: Literal["valid", "invalid", "no_claim"] = Field(
         description="valid: the reason shows the finding needs no fix (not a real problem, already handled, "
-        "or an accepted trade-off the team's rules allow); invalid: the problem stands."
+        "or an accepted trade-off the team's rules allow); invalid: the problem stands; no_claim: the "
+        "replies do not say the finding needs no fix (a question, a promise to fix it)."
     )
     reason: Text = Field(
         max_length=800, description="Why, in one or two sentences, for the people in the thread."
@@ -619,10 +624,12 @@ class JudgmentsSubmission(_Data):
 
 
 class ReplyJudgment(_Data):
-    """What the reviewer decided about a thread a person resolved."""
+    """What the reviewer decided about a thread a person resolved, or replied in (user decision
+    2026-12-12)."""
 
     id: str  # the finding
-    outcome: Literal["accepted", "disputed", "no_reason"]  # no_reason: resolved without a reply
+    # no_reason: resolved without a reply; no_claim: an open thread's reply gives no reason (no answer)
+    outcome: Literal["accepted", "disputed", "no_reason", "no_claim"]
     reason: str = ""
 
 

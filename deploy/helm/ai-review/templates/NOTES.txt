@@ -6,13 +6,10 @@ The AI review service is installed as {{ include "ai-review.name" . }} in namesp
      curl -fsS https://{{ .Values.ingress.host }}/readyz
 {{- end }}
 
-2. Create the projects' webhooks for /ai-review comments, with YOUR GitLab token (Maintainer), from your machine:
-     ai-review admin webhooks sync --dry-run      # then without --dry-run
-
-3. Set the group CI/CD variable AI_REVIEW_SERVICE_URL={{ if .Values.ingress.enabled }}https://{{ .Values.ingress.host }}{{ else }}<the service's URL>{{ end }}
+2. Set the group CI/CD variable AI_REVIEW_SERVICE_URL={{ if .Values.ingress.enabled }}https://{{ .Values.ingress.host }}{{ else }}<the service's URL>{{ end }}
    and remove the model and GitLab keys from CI/CD variables if Tier 1 was used before.
 
-4. Check: ai-review admin configuration get   — then open a test merge request.
+3. Check: open a test merge request.
 
 The full guide: README.md of the ai-review repository, section "Install Tier 2".
 {{- if not .Values.image.digest }}

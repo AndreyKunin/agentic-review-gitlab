@@ -164,8 +164,9 @@ def parse_note_event(payload: Mapping[str, Any]) -> NoteEvent | None:
         return None
 
 
-def _effective(settings: MrSettings, *, full: bool) -> dict[str, Any]:
-    review = replace(settings.review, full=True) if full else settings.review
+def _effective(settings: MrSettings, *, full: bool, again: bool = False) -> dict[str, Any]:
+    """``again``: a review on request — on a commit already reviewed, the last range is reviewed again."""
+    review = replace(settings.review, full=full or settings.review.full, again=again)
     return EffectiveConfig(review=review, gate=settings.gate).to_json()
 
 
@@ -334,7 +335,7 @@ class ReviewService:
                 adapter=settings.model.adapter,
                 model=settings.model.model,
                 config_revision=settings.config_revision,
-                effective_config=_effective(settings, full=full),
+                effective_config=_effective(settings, full=full, again=True),
                 pipeline=request.pipeline or snapshot.head_pipeline,
             )
         )

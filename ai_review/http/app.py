@@ -14,13 +14,10 @@ from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
 from ai_review import __version__
-from ai_review.application.reconfigure import Reconfiguration
 from ai_review.application.service import ReviewService
-from ai_review.http import configuration, gitlab_events, problem, reviews
-from ai_review.http import report as report_api
+from ai_review.http import gitlab_events, problem, reviews
 from ai_review.http.auth import Authenticator
 from ai_review.http.gitlab_events import Background
-from ai_review.http.report import ReportSources
 from ai_review.ports.state import StateStore
 
 
@@ -37,13 +34,11 @@ def create_app(
     auth: Authenticator,
     ready: Callable[[], bool] = lambda: True,
     draining: Callable[[], bool] = lambda: False,  # long polls answer at once: a restart is not held up
-    reconfiguration: Reconfiguration | None = None,
-    report: ReportSources | None = None,
 ) -> ServiceApp:
     app = FastAPI(
         title="AI review service",
         version=__version__,
-        description="Tier 2 Review Service: gate checks, reviews, GitLab events, configuration and reports.",
+        description="Tier 2 Review Service: gate checks, reviews and GitLab events.",
         openapi_url="/v1/openapi.json",
         docs_url=None,
         redoc_url=None,
@@ -52,10 +47,6 @@ def create_app(
     background = Background()
     app.include_router(reviews.router(service, store, auth, draining))
     app.include_router(gitlab_events.router(service, store, auth, background))
-    if reconfiguration is not None:
-        app.include_router(configuration.router(reconfiguration, auth, draining))
-    if report is not None:
-        app.include_router(report_api.router(store=store, sources=report, auth=auth))
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
@@ -74,12 +65,10 @@ def openapi_document() -> dict[str, Any]:
     """The service's OpenAPI document without a running service (``make openapi`` writes ``openapi.json``).
 
     The routers only describe their endpoints here; no handler is called, so stand-ins take the services'
-    place. Every router is included, the optional ones too.
+    place.
     """
     stand_in = cast(Any, object())
-    app = create_app(
-        service=stand_in, store=stand_in, auth=stand_in, reconfiguration=stand_in, report=stand_in
-    )
+    app = create_app(service=stand_in, store=stand_in, auth=stand_in)
     return app.app.openapi()
 
 

@@ -65,7 +65,9 @@ def prepare_line(prepared: PreparedReview) -> str:
     files = prepared.changed_files
     added = sum(f.added_lines for f in files)
     removed = sum(f.removed_lines for f in files)
-    since = " since the last review" if prepared.kind == "re_review" else ""
+    since = {"re_review": " since the last review", "repeat": " of the last review's range, again"}.get(
+        prepared.kind, ""
+    )
     ignored = f", {len(prepared.ignored_files)} ignored" if prepared.ignored_files else ""
     if prepared.from_target:
         ignored += f", {len(prepared.from_target)} only from the target branch left out"
@@ -118,7 +120,7 @@ def verify_line(verified: VerifyResult) -> str:
 
 
 def replies_line(judged: RepliesResult) -> str:
-    """Threads people resolved: whether their reasons hold (only when there were some)."""
+    """Threads people resolved or replied in: whether their reasons hold (only when there were some)."""
     outcomes: Counter[str] = Counter(j.outcome for j in judged.judgments)
     parts = [
         f"{outcomes[o]} {text}"
@@ -126,11 +128,12 @@ def replies_line(judged: RepliesResult) -> str:
             ("accepted", "accepted"),
             ("disputed", "disputed"),
             ("no_reason", "resolved without a reason"),
+            ("no_claim", "no reason given"),
         )
         if outcomes[o]
     ]
     spent = _spent(judged.usage) if judged.calls else ""
-    return f"replies — {_plural(len(judged.judgments), 'resolved thread')}: {', '.join(parts)}{spent}"
+    return f"replies — {_plural(len(judged.judgments), 'thread')} judged: {', '.join(parts)}{spent}"
 
 
 _REPLY_WORDS = {
@@ -141,6 +144,7 @@ _REPLY_WORDS = {
     "accepted": "accepted",
     "disputed": "reopened (reason disputed)",
     "ask_reason": "reopened (reason asked)",
+    "rebutted": "answered (reason does not hold)",
 }
 
 

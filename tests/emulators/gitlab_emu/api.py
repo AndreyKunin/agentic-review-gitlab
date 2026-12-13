@@ -368,6 +368,17 @@ async def hooks(call: Call) -> Response:
             raise EmuError(403, "403 Forbidden")
         hook = call.state.add_hook(p, call.body if isinstance(call.body, dict) else {})
         return JSONResponse(_hook_json(hook, p), status_code=201)
+    if "hook" in call.params:  # PUT or DELETE one webhook (the setup scripts' webhooks.py)
+        found = next((h for h in p.hooks if h.id == int(call.params["hook"])), None)
+        if found is None:
+            raise EmuError(404, "404 Not found")
+        if call.request.method == "DELETE":
+            p.hooks.remove(found)
+            return Response(status_code=204)
+        body = call.body if isinstance(call.body, dict) else {}
+        found.url = str(body.get("url", found.url))
+        found.token = body.get("token", found.token)
+        return JSONResponse(_hook_json(found, p))
     return JSONResponse([_hook_json(h, p) for h in p.hooks])
 
 
@@ -418,6 +429,8 @@ ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         ("PUT", "/projects/" + _MR + r"/draft_notes/(?P<draft>\d+)", draft_note),
         ("GET", "/projects/" + _P + "/hooks", hooks),
         ("POST", "/projects/" + _P + "/hooks", hooks),
+        ("PUT", "/projects/" + _P + r"/hooks/(?P<hook>\d+)", hooks),
+        ("DELETE", "/projects/" + _P + r"/hooks/(?P<hook>\d+)", hooks),
     ]
 ]
 

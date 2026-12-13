@@ -33,7 +33,7 @@ LLM = "http://llm-emu:8080"
 LLM_CONTROL = "http://llm-emu:8081"
 BOT_TOKEN = "bot-token"
 DEV_TOKEN = "dev-token"
-OPS_TOKEN = "ops-token"  # the AI review administrator (AI_REVIEW_ADMINS) and the projects' maintainer
+OPS_TOKEN = "ops-token"  # the projects' maintainer
 USERS = {
     "ai-review-bot": BOT_TOKEN,
     "dev": DEV_TOKEN,
@@ -492,7 +492,6 @@ class Harness:
         variables = {
             "GITLAB_URL": GITLAB,
             **(secrets if secrets_in_environment else {}),
-            "AI_REVIEW_ADMINS": "ops",
             "AI_REVIEW_DEFAULTS_FILE": path,
             "AI_REVIEW_DATA_DIR": "/data",
             **model_env,
@@ -572,47 +571,17 @@ class Harness:
         return self.service_logs()
 
     def service_api(
-        self, method: str, path: str, token: str | None = OPS_TOKEN, **kwargs: Any
+        self, method: str, path: str, token: str | None = None, mr: Mr | None = None, **kwargs: Any
     ) -> httpx.Response:
+        """A call to the service; with ``mr``, as that MR's CI job (its ID token), the API's only caller."""
+        token = token or (self.id_token(mr) if mr is not None else None)
         headers = dict(kwargs.pop("headers", {}))
         if token is not None:
             headers.setdefault("Authorization", f"Bearer {token}")
         return httpx.request(method, f"{SERVICE}{path}", headers=headers, timeout=90, **kwargs)
 
-    def admin(self, script: str, env: dict[str, str] | None = None, timeout: float = 300) -> Job:
-        """``ai-review admin …`` on an operator's machine: a product container under the baseline, with the
-        operator's token (never the bot's); ``script`` is a shell line, e.g. get, edit, set."""
-        variables = {
-            "AI_REVIEW_SERVICE_URL": SERVICE,
-            "GITLAB_TOKEN": OPS_TOKEN,
-            "GITLAB_URL": GITLAB,
-            "GITLAB_WEBHOOK_SECRET": HOOK_SECRET,
-            **(env or {}),
-        }
-        command = ["docker", "run", "--rm", *SANDBOX, "--network", self.network]
-        for key, value in variables.items():
-            command += ["-e", f"{key}={value}"]
-        command += ["--entrypoint", "sh", self.image, "-c", script]
-        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-        return Job(done.returncode, done.stdout, done.stderr)
-
-    def wait_revision(self, number: int, timeout_s: float = 120) -> dict[str, Any]:
-        """Until configuration revision ``number`` is no longer pending — across the service's restart."""
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            try:
-                answer = self.service_api("GET", f"/v1/configuration/revisions/{number}?wait=30")
-            except httpx.HTTPError:
-                time.sleep(0.5)  # restarting
-                continue
-            if answer.status_code == 200 and answer.json()["status"] != "pending":
-                found: dict[str, Any] = answer.json()
-                return found
-            time.sleep(0.5)
-        raise AssertionError(f"revision {number} still pending\n{self.service_logs()[-3000:]}")
-
     def hook(self, mr: Mr, token: str = HOOK_SECRET) -> None:
-        """The project's webhook to the service — as ``ai-review admin webhooks sync`` will create it."""
+        """The project's webhook to the service — as the setup scripts' --webhook-group creates it."""
         httpx.post(
             f"{GITLAB}/api/v4/projects/{mr.project_id}/hooks",
             headers={"PRIVATE-TOKEN": OPS_TOKEN},
@@ -708,10 +677,15 @@ class Harness:
         return int(created["id"])
 
     def reviews(self, mr: Mr) -> list[dict[str, Any]]:
-        found: list[dict[str, Any]] = self.service_api(
-            "GET", f"/v1/reviews?project_id={mr.project_id}&merge_request_iid={mr.iid}&limit=100"
-        ).json()["items"]
-        return found
+        """The MR's reviews, newest first: their ids from the service's database, each as the API shows it."""
+        query = (
+            "import sqlite3; db = sqlite3.connect('/data/ai-review.db'); "
+            "print(' '.join(r[0] for r in db.execute('SELECT id FROM reviews WHERE project_id = "
+            f"{mr.project_id} AND mr_iid = {mr.iid} ORDER BY created_at DESC, id DESC')))"
+        )
+        command = ["docker", "exec", SERVICE_NAME, "python", "-c", query]
+        ids = subprocess.run(command, capture_output=True, text=True, timeout=60).stdout.split()
+        return [self.service_api("GET", f"/v1/reviews/{i}", mr=mr).json() for i in ids]
 
     def wait_reviews_done(
         self, mr: Mr, count: int = 1, timeout_s: float = 120, attempts: int = 1

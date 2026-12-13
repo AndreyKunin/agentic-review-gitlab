@@ -17,7 +17,7 @@ with the provider (see [Licensing](#licensing)).
   - [Install Tier 1](#install-tier-1)
   - [Install Tier 2](#install-tier-2)
   - [Upgrade from Tier 1 to Tier 2](#upgrade-from-tier-1-to-tier-2)
-  - [Upgrade the reviewer, back up, uninstall](#upgrade-the-reviewer-back-up-uninstall)
+  - [Upgrade, reconfigure, uninstall](#upgrade-reconfigure-uninstall)
 - [Configuration](#configuration)
   - [Tier 1: CI/CD variables](#tier-1-cicd-variables)
   - [Tier 2: the service](#tier-2-the-service)
@@ -109,14 +109,14 @@ flowchart LR
   gl -->|"webhook: comments"| svc
   svc -->|"reads the MR, its code and reports;<br/>posts threads and the summary note"| gl
   svc -->|"the change to review"| model["Model provider"]
-  admin["Administrator<br/>ai-review admin"] -->|"settings, reports"| svc
+  setup["Setup script<br/>--install, --upgrade"] -->|"settings, secrets, restart"| svc
 ```
 
 | | Tier 1 | Tier 2 |
 |---|---|---|
 | What you run | Only GitLab runners | GitLab runners, and one container with one volume, behind HTTPS |
 | Where the model key and bot token are | CI/CD variables (masked) of the group | Inside the service only. CI jobs prove who they are with short-lived GitLab ID tokens |
-| Where the installation's settings are (model, limits) | CI/CD variables | The service's settings file, changed through the service's API without redeploying |
+| Where the installation's settings are (model, limits) | CI/CD variables | The service's settings file `/opt/ai-review/defaults.yaml`, applied by the setup script's `--upgrade` |
 | Where a project's settings are (strictness, team rules) | `ai-review-rules.yaml` in the project | `ai-review-rules.yaml` in the project |
 | Review in the pipeline, gate, threads, summary note | ✅ | ✅ |
 | All model providers | ✅ | ✅ |
@@ -165,8 +165,8 @@ flowchart LR
   end
   subgraph service["Review Service"]
     secrets["Secrets: GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET,<br/>GITLAB_READ_TOKEN, AI_REVIEW_MODEL_API_KEY<br/>from service.env, a Kubernetes Secret,<br/>Vault or AWS Secrets Manager"]
-    env["Environment variables:<br/>GITLAB_URL, AI_REVIEW_ADMINS, …<br/>from service.env or Helm values"]
-    file["Settings file defaults.yaml:<br/>model, budgets, project defaults, secret store;<br/>later changed with ai-review admin"]
+    env["Environment variables:<br/>GITLAB_URL, …<br/>from the setup script's options"]
+    file["Settings file /opt/ai-review/defaults.yaml:<br/>model, budgets, project defaults, secret store;<br/>applied with the setup script's --upgrade"]
   end
   toml["Runner: config.toml"]
   url --> job["CI job"]
@@ -366,7 +366,7 @@ What you may change in the pasted jobs; leave everything else as printed:
 
 | Key (in `.ai-review`) | As printed | Meaning |
 |---|---|---|
-| `image: name:` | `<reviewer image>:<image tag>` | The reviewer image. To upgrade the reviewer, change the image tag here |
+| `image: name:` | `<reviewer image>:<image tag>` | The reviewer image. To upgrade the reviewer, change the image tag here, or take it from a CI/CD variable ([Upgrade, reconfigure, uninstall](#upgrade-reconfigure-uninstall)) |
 | `stage` | `test` | The pipeline stage of the review jobs. The stage must exist in your pipeline |
 | `timeout` | `35m` | Time limit of the review job. The review stops 3 minutes earlier and posts what it has |
 | `tags` | `[ai-review]` | The runner tags of the runners that run the review jobs |
@@ -401,11 +401,12 @@ wrong](#when-something-goes-wrong)). To see the settings an MR gets, run
 
 ### Install Tier 2
 
-Tier 2 runs the Review Service. You prepare GitLab and the runner as for any installation, make the
-**deployment folder** that holds every file of the service, write the service's settings file into it, put the
-service's secrets where your platform keeps secrets, start the service, and then point the CI jobs and the
-comment webhooks at it. Steps 5 and 9 differ between Docker Compose, Kubernetes and AWS; the others are the same
-for every platform. Do the steps in order: each one uses what the steps before it made.
+Tier 2 runs the Review Service. You prepare GitLab and the runner as for any installation, then **one setup
+script** does the rest: it writes the service's settings file, stores the secrets where your platform keeps
+them, starts the service, and creates the projects' webhooks for comment commands. There is one script per
+platform: `setup-compose.sh` (one machine with Docker Compose), `setup-k8s.sh` (Kubernetes with Helm) and
+`setup-aws.sh` (Amazon EKS). The same script later upgrades the service (`--upgrade`) and removes it
+(`--uninstall`). Do the steps in order: each one uses what the steps before it made.
 
 #### Tier 2, step 1: check the requirements
 
@@ -415,15 +416,16 @@ for every platform. Do the steps in order: each one uses what the steps before i
 - **GitLab runners** that can run Docker images (the Docker or Kubernetes executor), for the AI review jobs.
   Privileged mode is not needed.
 - **A place for the service**, one of:
+  - one Linux machine with Docker Engine and the Compose plugin, about 4 CPUs, 7 GiB of memory and 10 GiB of
+    disk (see [Sizing](#sizing)), also an EC2 instance;
   - a Kubernetes cluster with Helm 3 or 4, an ingress controller and a storage class for block storage
     (`ReadWriteOnce`, not NFS);
-  - one Linux machine with Docker Engine and the Compose plugin, about 4 CPUs, 7 GiB of memory and 10 GiB of
-    disk (see [Sizing](#sizing));
-  - on AWS: either of them (EKS, or EC2). ECS and Fargate are not supported: their persistent storage is a
-    network file system, and the service's database needs block storage.
-- **A machine to deploy from**, with Docker: the reviewer image's commands (`config init`, `deploy-files`) run
-  in a container there. With Docker Compose it is the service's machine itself; with Kubernetes it is the
-  machine where you run `kubectl` and `helm`.
+  - an Amazon EKS cluster with the AWS Load Balancer Controller and the EBS CSI driver. ECS and Fargate are not
+    supported: their persistent storage is a network file system, and the service's database needs block
+    storage.
+- **A Linux machine to run the setup script on**, with Docker and `sudo` (once, to create `/opt/ai-review`).
+  With Docker Compose it is the service's machine itself. With Kubernetes it is a machine where `kubectl` and
+  `helm` reach the cluster; on EKS also the `aws` CLI with access to the account.
 - **A host name for the service** with a TLS certificate, for example `ai-review.example.com`.
 - **Network:**
   - from the runners to the service (HTTPS), for the CI jobs;
@@ -470,15 +472,9 @@ docker inspect --format '{{index .RepoDigests 0}}' <reviewer image>:<image tag>
 ```
 
 It prints one line, `<reviewer image>@sha256:<digest>`, for example
-`registry.example.com/platform/ai-review@sha256:3e74…4c21`. Keep the whole line for step 9:
-
-- Docker Compose: the whole line is the value of `AI_REVIEW_IMAGE`.
-- Helm: the part before `@` is `image.repository`, the part after it (`sha256:…`) is `image.digest`.
-
-The line begins with your registry's address when you inspect the image by its name in your registry. If it
-begins with a bare name (`ai-review@sha256:…`), you inspected an image that exists only on this machine. That
-works only for Docker Compose on this same machine; anywhere else the service cannot pull it. Push the image and
-inspect it by its name in your registry, `<reviewer image>:<image tag>`.
+`registry.example.com/platform/ai-review@sha256:3e74…4c21`: the `--image` of step 6. It begins with your
+registry's address when you inspect the image by its name in your registry. A bare name (`ai-review@sha256:…`)
+is an image that exists only on this machine: that works only for Docker Compose on this same machine.
 
 #### Tier 2, step 4: register a runner for the AI review jobs
 
@@ -511,61 +507,48 @@ a runner for them with the runner tag **`ai-review`**:
 Use a separate runner, not one that runs your other jobs: with these settings it refuses every other image and
 every command that needs root rights.
 
-#### Tier 2, step 5: make the deployment folder
+#### Tier 2, step 5: get the setup scripts
 
-Every file of the service lives in one folder, the **deployment folder**: first the deployment files that come
-with the reviewer image, then the settings file (step 7) and, with Docker Compose, the secrets file (step 9).
-Make it now, before the settings file: `deploy-files` writes only into a new or empty folder. Run every later
-command of this installation in this folder.
-
-**Docker Compose** (also on EC2): the folder is on the service's machine, for example `/opt/ai-review`. Write the
-Compose bundle into it:
-
-```sh
-sudo mkdir /opt/ai-review && sudo chown "$(id -u):$(id -g)" /opt/ai-review && cd /opt/ai-review
-docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
-  ai-review deploy-files compose --output /out
-```
-
-The folder now has `compose.yaml`, `service.env.example`, `Caddyfile.example` and `README.md`.
-
-**Kubernetes with Helm** (also on EKS): the folder is on the machine where you run `kubectl` and `helm`, for
-example `~/ai-review`. Write the Helm chart into its subfolder `chart`:
-
-```sh
-mkdir ~/ai-review && cd ~/ai-review
-docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
-  ai-review deploy-files helm --output /out/chart
-```
-
-The folder now has the subfolder `chart`, the chart that `helm install` installs in step 9.
-
-#### Tier 2, step 6: prepare the secrets
-
-The service needs these values. Collect them now; step 9 says where each platform keeps them.
-
-| Name | Required | Value | Where it comes from |
-|---|---|---|---|
-| `GITLAB_API_TOKEN` | yes | The bot user's token, scope `api` | Step 2 |
-| `GITLAB_WEBHOOK_SECRET` | yes | A long random string. GitLab sends it with every comment it forwards to the service, and the service checks it | Generate it: `openssl rand -hex 32` |
-| `GITLAB_READ_TOKEN` | no | The bot user's token, scope `read_repository` | Step 2 |
-| `AI_REVIEW_MODEL_API_KEY` | depends on the provider | The provider's API key. Not needed for Bedrock, Vertex AI, or Azure OpenAI with Microsoft Entra ID | The provider's console |
-
-Bedrock, Vertex AI, and Azure OpenAI without a key sign in with the cloud's own identity instead of a key: an
-IAM role, a Google service account or workload identity, or a Microsoft Entra ID application. Step 9 shows how
-the service gets it on each platform.
-
-Never put these values into the settings file, a values file or version control.
-
-#### Tier 2, step 7: write the settings file
-
-The service's settings are one YAML file, `defaults.yaml`. It chooses the model; there is no default model.
-`ai-review config init` writes it from the template in the image. Run it in the deployment folder of step 5:
+The scripts come with the reviewer image. On the machine of step 1, write them into a new folder:
 
 ```sh
 docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
-  ai-review config init --adapter <adapter> --model <model id> --output /out/defaults.yaml
+  ai-review deploy-files --output /out/ai-review-setup
+cd ai-review-setup/setup
 ```
+
+The folder has `setup/` with the scripts, and `compose/` and `helm/ai-review/`, which the scripts use. With the
+reviewer's source code, the same scripts are in its `deploy/setup` folder. `./setup-compose.sh --help` (or
+`setup-k8s.sh`, `setup-aws.sh`) lists every option.
+
+#### Tier 2, step 6: run the setup script
+
+**What it does with `--install`:**
+
+1. creates `/opt/ai-review` (asking for `sudo` once) — the folder that holds the service's files on this
+   machine, always this one;
+2. writes the settings file `/opt/ai-review/defaults.yaml` from the image's template, for the model you name,
+   and checks it. If the file is already there, it asks whether to replace it; without a terminal to ask, it
+   keeps it. The scripts never delete this file;
+3. stores the secrets where the platform keeps them: `/opt/ai-review/service.env` (mode 0600) with Docker
+   Compose, the Kubernetes Secret `ai-review-env` with Helm, AWS Secrets Manager on EKS;
+4. starts the service, waits until it is ready and checks that it can read every secret;
+5. with `--webhook-group`, creates the projects' webhooks for comment commands (step 10);
+6. remembers the options it was given in `/opt/ai-review/setup.env` (no secrets), so `--upgrade` and
+   `--uninstall` need none of them again.
+
+**The secrets** are read from environment variables; one that is not set is asked for, typed without being
+shown. They are never given as command-line options (anyone on the machine could read those).
+
+| Variable | Required | Value |
+|---|---|---|
+| `GITLAB_API_TOKEN` | yes | The bot user's token of step 2, scope `api` |
+| `AI_REVIEW_MODEL_API_KEY` | depends on the provider | The provider's API key. Not needed for Bedrock, Vertex AI, or Azure OpenAI with Microsoft Entra ID |
+| `GITLAB_READ_TOKEN` | no | The bot user's token with scope `read_repository` of step 2 |
+| `GITLAB_WEBHOOK_SECRET` | no | The secret GitLab sends with every comment it forwards. Generated when not set |
+| `GITLAB_MAINTAINER_TOKEN` | with `--webhook-group` | Your own token, scope `api`, Maintainer of the projects: only to create the webhooks, never stored |
+
+**The settings file** is written from these options (only at install; afterwards you edit the file itself):
 
 | Option | Required | Value |
 |---|---|---|
@@ -576,384 +559,156 @@ docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<imag
 | `--endpoint-host` | `azure_openai`, `openai_compatible` | The host name of the endpoint, e.g. `myresource.openai.azure.com` |
 | `--context-window` | `openai_compatible` | The served model's context window, in tokens |
 
-Then open `defaults.yaml` and decide two settings:
-
-1. **Which projects are reviewed:** `projects.enabled_by_default`. The template says `false`: a project is
-   reviewed only after it sets `enabled: true` in its `ai-review-rules.yaml`. Set `true` to review every project
-   that has the AI review jobs, unless it sets `enabled: false`.
-2. **Where the service reads its secrets:** the `secrets:` lines near the end of the file. Choose now where
-   your platform keeps the secrets of step 6; step 9 shows how to put them there. Then write the lines of your
-   choice:
-
-   | The secrets are in | Platform | The `secrets:` lines |
-   |---|---|---|
-   | `service.env`, or a Kubernetes Secret given as environment variables | Docker Compose, Kubernetes | Keep the template's `provider: environment` |
-   | A Kubernetes Secret mounted as files | Kubernetes | `provider: kubernetes`, and delete the `#` before the `kubernetes:` line |
-   | Vault or OpenBao | Kubernetes | `provider: vault`, delete the `#` before the two `vault:` lines, and write your Vault's address |
-   | AWS Secrets Manager | EKS, EC2 | `provider: aws`, delete the `#` before the `aws:` line, and write your region |
-
-   For example, for AWS Secrets Manager:
-
-   ```yaml
-   secrets:
-     provider: aws
-     aws: { region: <region>, secret_id: ai-review/production }
-   ```
-
-Every other setting (budgets, limits, project defaults) is described in [The settings
-file](#the-settings-file). Check the file:
-
-```sh
-docker run --rm -v "$PWD:/w" -w /w <reviewer image>:<image tag> ai-review config validate defaults.yaml
-```
-
-The deployment folder now has `defaults.yaml` next to the files of step 5. Leave it there: step 9 gives it to
-the service. With Docker Compose, `compose.yaml` mounts `./defaults.yaml` of the folder into the service's
-container; with Helm, `helm install … --set-file seedDefaults=defaults.yaml` puts it into the cluster. The service
-reads it at its first start and whenever it changes. Keep the file afterwards: it is your installation's
-settings ([Change settings without redeploying](#change-settings-without-redeploying)).
-
-#### Tier 2, step 8: write down the service's environment
-
-Besides its secrets, the service reads a few plain environment variables. Step 9 says where each platform keeps
-them.
-
-| Variable | Required | Value |
-|---|---|---|
-| `GITLAB_URL` | yes | The address at which the service reaches your GitLab, for example `https://gitlab.example.com`. On a test machine it may be an IP address, for example `http://172.20.223.204` for a GitLab in WSL |
-| `AI_REVIEW_OIDC_ISSUER` | when `GITLAB_URL` is not GitLab's own address | GitLab's own address, its `external_url`. GitLab signs the CI jobs' ID tokens with it, and the service refuses tokens from another address. To see it: `curl <GITLAB_URL>/.well-known/openid-configuration` prints it as `issuer`, for example `http://localhost` |
-| `AI_REVIEW_ADMINS` | yes | GitLab usernames, comma-separated, of the service's administrators. Only they may run `ai-review admin`: change the service's settings, create the comment webhooks, list and retry reviews, and read the usage report (`ai-review admin report`: the number of reviews, blocked pipelines, findings and tokens of a period) |
-| `AI_REVIEW_MODEL_BASE_URL` | `azure_openai`, `openai_compatible` | The endpoint's URL, for example `https://myresource.openai.azure.com` |
-| `AI_REVIEW_MODEL_PROJECT` | `vertex` | The Google Cloud project id |
-
-The other variables are optional; [Environment variables](#environment-variables) lists them.
-
-#### Tier 2, step 9: start the service
-
-Choose your platform.
+Plain environment variables of the service are given with `--env NAME=value`, once per variable, for example
+`--env AI_REVIEW_MODEL_BASE_URL=https://myresource.openai.azure.com` (`azure_openai`, `openai_compatible`) or
+`--env AI_REVIEW_MODEL_PROJECT=<project id>` (`vertex`); [Environment variables](#environment-variables) lists
+them all.
 
 ##### On one machine with Docker Compose
 
-It suits one virtual machine, on your premises or in a cloud. Work in the deployment folder of step 5, for
-example `/opt/ai-review`: it has `compose.yaml` and the settings file `defaults.yaml` of step 7.
+Run it on the service's machine:
 
-1. **Secrets and environment:** create `service.env` from its template and fill it in with the values of steps 6
-   and 8, one `NAME=value` per line:
+```sh
+export GITLAB_API_TOKEN=<the bot's api token>          # or leave these out and type them when asked
+export AI_REVIEW_MODEL_API_KEY=<the provider's key>
+./setup-compose.sh --install --image <reviewer image>@sha256:<digest> \
+  --gitlab-url https://gitlab.example.com --adapter <adapter> --model <model id> \
+  --service-url https://ai-review.example.com --webhook-group <group>
+```
 
-   ```sh
-   cp service.env.example service.env
-   nano service.env              # or any editor
-   chmod 0400 service.env        # only you can read it
-   ```
+`/opt/ai-review` then has `compose.yaml`, `.env` (the image, port and address, which `docker compose` reads by
+itself), `service.env` (GitLab's address and the secrets) and `defaults.yaml`. The service listens on
+`127.0.0.1:8080`; `--port` and `--listen` change that. To look at it: `cd /opt/ai-review`, then
+`docker compose ps` or `docker compose logs -f ai-review`.
 
-   ```sh
-   GITLAB_URL=https://gitlab.example.com
-   # AI_REVIEW_OIDC_ISSUER=<GitLab's own address, only if GITLAB_URL is another one (step 8)>
-   GITLAB_API_TOKEN=<the bot's api token>
-   GITLAB_WEBHOOK_SECRET=<the random string of step 6>
-   AI_REVIEW_ADMINS=<GitLab username>,<GitLab username>
-   AI_REVIEW_MODEL_API_KEY=<the provider's key>
-   ```
+**HTTPS with Caddy.** Only a local reverse proxy reaches the service, so put one with TLS in front of it.
+Caddy, a web server, receives HTTPS on port 443 of the machine and passes each request on; with a public name
+it gets and renews the certificate itself.
 
-   The service reads its secrets from these environment variables: `secrets.provider: environment` in
-   `defaults.yaml`. Never commit `service.env` or copy it elsewhere.
-2. **Start** with the image pinned by digest (step 3). `AI_REVIEW_IMAGE` tells `compose.yaml` which image to run;
-   every `docker compose` command in this folder needs it, so keep it exported:
-
-   ```sh
-   export AI_REVIEW_IMAGE=<reviewer image>@sha256:<digest>
-   docker compose up -d
-   docker compose ps                               # "healthy" after the first start
-   docker compose exec ai-review ai-review secrets check   # "ok" for every secret
-   ```
-
-3. **HTTPS:** the service listens on `127.0.0.1:8080` only, in plain HTTP. Put Caddy in front of it, as the
-   next section describes step by step. If port 8080 is taken, set `AI_REVIEW_HOST_PORT` to another port before
-   `docker compose up` and give Caddy that port.
-4. **Outbound traffic:** allow only DNS, GitLab and the model endpoint, with the host firewall or an egress
-   proxy.
-
-##### HTTPS for Docker Compose with Caddy
-
-**Why.** The service answers only on `127.0.0.1:8080` of its machine (or the port in `AI_REVIEW_HOST_PORT`), in
-plain HTTP, so nothing outside the machine can reach it. The CI jobs on the runners and GitLab's comment webhooks
-must reach it over the network, encrypted, because their requests carry tokens. **Caddy**, a web server, does
-that: it receives HTTPS on port 443 of the machine and passes each request on to the service. The bundle's
-`Caddyfile.example` is its configuration.
-
-1. **Choose the certificate.** It must name the service's host name, for example `ai-review.example.com`:
+1. **Choose the certificate.** It must name the service's host name:
 
    | Your situation | Certificate | Line in the Caddyfile |
    |---|---|---|
-   | The host name is in public DNS, points at the machine, and ports 80 and 443 of the machine are reachable from the internet | Caddy gets one from Let's Encrypt or ZeroSSL and renews it itself | none |
-   | An internal host name, or the machine is not reachable from the internet | Your company's certificate for the host name: a certificate file (with its chain) and its key file | `tls /etc/caddy/cert.pem /etc/caddy/key.pem` |
+   | The host name is in public DNS, points at the machine, and ports 80 and 443 are reachable from the internet | Caddy gets one from Let's Encrypt or ZeroSSL and renews it | none |
+   | An internal host name, or the machine is not reachable from the internet | Your company's certificate: a certificate file (with its chain) and its key file | `tls /etc/caddy/cert.pem /etc/caddy/key.pem` |
 
-   Caddy can also make certificates itself (`tls internal`), but clients trust them only after Caddy's root
-   certificate is installed on them; the CI jobs refuse them. For a test on one machine use plain HTTP instead
-   (see [Test on one machine without HTTPS](#test-on-one-machine-without-https)).
-2. **Write the Caddyfile** in a subfolder `caddy` of the deployment folder:
+2. **Write the Caddyfile** from the example the script copied:
 
    ```sh
-   mkdir caddy && cp Caddyfile.example caddy/Caddyfile
-   nano caddy/Caddyfile          # or any editor
+   mkdir /opt/ai-review/caddy && cp /opt/ai-review/Caddyfile.example /opt/ai-review/caddy/Caddyfile
    ```
 
    ```text
    ai-review.example.com {                     # the service's host name
-   	reverse_proxy 127.0.0.1:8080            # the service's port: AI_REVIEW_HOST_PORT if you set it
+   	reverse_proxy 127.0.0.1:8080            # the service's port (--port)
    	# tls /etc/caddy/cert.pem /etc/caddy/key.pem   # only with your company's certificate
    }
    ```
 
-   With your company's certificate, copy its two files into `caddy` as `cert.pem` and `key.pem`, and
-   `chmod 0400 caddy/key.pem`.
-3. **Check the Caddyfile:**
+   With your company's certificate, copy its two files into `/opt/ai-review/caddy` as `cert.pem` and `key.pem`.
+3. **Check it and run Caddy** as a container on the machine's network:
 
    ```sh
-   docker run --rm -v "$PWD/caddy:/etc/caddy" caddy:2 caddy validate --config /etc/caddy/Caddyfile
-   ```
-
-4. **Run Caddy** as a container next to the service:
-
-   ```sh
+   docker run --rm -v /opt/ai-review/caddy:/etc/caddy caddy:2 caddy validate --config /etc/caddy/Caddyfile
    docker run -d --name caddy --restart unless-stopped --network host \
-     -v "$PWD/caddy:/etc/caddy" -v caddy-data:/data -v caddy-config:/config caddy:2
+     -v /opt/ai-review/caddy:/etc/caddy -v caddy-data:/data -v caddy-config:/config caddy:2
    ```
 
-   - `--network host`: Caddy uses the machine's own network, so it listens on the machine's ports 80 and 443
-     and reaches the service at `127.0.0.1`.
-   - `-v "$PWD/caddy:/etc/caddy"`: the folder, not the single file, so a changed Caddyfile is seen.
-   - `caddy-data`: Caddy keeps its certificates and their keys there. Keep this volume; without it Caddy asks for
-     new certificates at every start.
+   `caddy-data` keeps the certificates and their keys: keep that volume. After a change of the Caddyfile:
+   `docker exec -w /etc/caddy caddy caddy reload`.
+4. **Open the firewall** for port 443 from the runners and GitLab (and port 80 from the internet for a public
+   certificate), and allow outbound traffic only to DNS, GitLab and the model endpoint.
 
-   Instead of the container you can install Caddy on the machine from its package repository
-   ([Install Caddy](https://caddyserver.com/docs/install)): it runs as the system service `caddy` and reads
-   `/etc/caddy/Caddyfile`. Put the lines of point 2 there and run `sudo systemctl reload caddy`.
-5. **Open the firewall** of the machine for port 443 from the runners and from GitLab, and for port 80 from the
-   internet if Caddy gets a public certificate.
-6. **Check** from another machine, for example a runner:
+**Test on one machine without HTTPS** (for example GitLab in WSL): let the service listen on the machine's own
+address, so CI job containers and GitLab reach it, and use plain HTTP. Never do this in production: the requests
+carry tokens unencrypted.
 
-   ```sh
-   curl -fsS https://ai-review.example.com/readyz     # {"status":"ready"}
-   ```
+```sh
+./setup-compose.sh --install ... --listen 172.20.223.204 --port 8090 \
+  --gitlab-url http://172.20.223.204 --service-url http://172.20.223.204:8090 \
+  --env AI_REVIEW_OIDC_ISSUER=http://localhost
+```
 
-   If it fails, `docker logs caddy` says why, for example that the certificate could not be obtained.
-
-After a change of the Caddyfile: `docker exec -w /etc/caddy caddy caddy reload`.
-
-##### Test on one machine without HTTPS
-
-To try Tier 2 on one machine where GitLab, the runner and the service all run (for example GitLab in WSL), you
-can leave Caddy out and use the service's plain HTTP port. Never do this in production: the requests carry
-tokens unencrypted.
-
-The service publishes its port on `127.0.0.1` only. A CI job runs in its own container, where `127.0.0.1` is the
-job's container itself, so the job cannot reach the service there. Publish the port on the machine's own address
-as well, and use that one address everywhere: for the CI jobs, the webhooks, the admin command and `GITLAB_URL`.
-
-1. **The machine's address.** In WSL, `ip -4 addr show eth0` prints it, for example `172.20.223.204`. Below it is
-   `<machine address>`.
-2. **Publish the port on it.** In the deployment folder, create `compose.override.yaml`. Docker Compose reads it
-   together with `compose.yaml` and adds its port to the one of `compose.yaml`, so the bundle's file stays as it
-   came:
-
-   ```yaml
-   services:
-     ai-review:
-       ports:
-         - "<machine address>:${AI_REVIEW_HOST_PORT:-8080}:8080"
-   ```
-
-3. **`service.env`:** `GITLAB_URL=http://<machine address>`, the address at which the service's container reaches
-   GitLab (`localhost` in the container is the container itself). GitLab's own address (`external_url`) is
-   usually another one, for example `http://localhost`: then also set `AI_REVIEW_OIDC_ISSUER` to it (step 8).
-   `curl http://<machine address>/.well-known/openid-configuration` prints GitLab's own address as `issuer`.
-4. **Start and check:**
-
-   ```sh
-   docker compose up -d
-   curl -fsS http://<machine address>:8080/readyz     # {"status":"ready"}; the port in AI_REVIEW_HOST_PORT if set
-   ```
-
-5. **The CI jobs:** `AI_REVIEW_SERVICE_URL` is `http://<machine address>:8080` (step 11).
-6. **GitLab's comment webhooks** go to the same address. GitLab calls addresses of the local network only when an
-   administrator allows it: **Admin → Settings → Network → Outbound requests → Allow requests to the local network
-   from webhooks and integrations**. In `admin.env` of step 13, `GITLAB_URL=http://<machine address>` and
-   `AI_REVIEW_SERVICE_URL=http://<machine address>:8080`.
-
-If the runner gives its jobs the machine's own network (`network_mode = "host"` in the runner's
-`[runners.docker]` section of `config.toml`), the jobs reach `http://127.0.0.1:8080` as well, but the address of
-point 1 works with every runner.
-
-The machine's address can change, for example when WSL restarts. Then change it in `compose.override.yaml`, in
-`GITLAB_URL` of `service.env` and in the CI/CD variable `AI_REVIEW_SERVICE_URL`, run `docker compose up -d`,
-delete the projects' webhooks to the old address and run `ai-review admin webhooks sync` again.
+`ip -4 addr show eth0` prints the WSL address. `AI_REVIEW_OIDC_ISSUER` is GitLab's own address
+(`external_url`), when the service reaches GitLab at another one: `curl <GITLAB_URL>/.well-known/openid-configuration`
+prints it as `issuer`. GitLab calls addresses of the local network only when an administrator allows it in
+**Admin → Settings → Network → Outbound requests**.
 
 ##### On Kubernetes with Helm
 
-The chart (Helm 3 or 4) runs exactly one replica, keeps the database on a `ReadWriteOnce` volume and comes
-with a network policy that blocks all traffic you do not allow. Work in the deployment folder of step 5, for
-example `~/ai-review`: it has the chart in `chart` and the settings file `defaults.yaml` of step 7.
+Run it where `kubectl` and `helm` reach the cluster:
 
-1. **Namespace** that refuses privileged containers:
+```sh
+export GITLAB_API_TOKEN=<the bot's api token>
+export AI_REVIEW_MODEL_API_KEY=<the provider's key>
+./setup-k8s.sh --install --image <reviewer image>@sha256:<digest> \
+  --gitlab-url https://gitlab.example.com --adapter <adapter> --model <model id> \
+  --host ai-review.example.com --ingress-class nginx --tls-secret ai-review-tls \
+  --values my-values.yaml --webhook-group <group>
+```
 
-   ```sh
-   kubectl create namespace ai-review
-   kubectl label namespace ai-review pod-security.kubernetes.io/enforce=restricted
-   ```
+The script creates the namespace (`--namespace`, default `ai-review`) with the restricted pod security level,
+the Secret `ai-review-env`, and `/opt/ai-review/values.yaml` with what its options give the chart, and installs
+the chart with `/opt/ai-review/defaults.yaml`. The TLS Secret for the host is yours, or cert-manager's.
 
-2. **Secrets:** put the values of step 6 where you chose in step 7. The chart follows `secrets.provider` in
-   `defaults.yaml`:
+`my-values.yaml` is your own values file on top: the chart's network policy blocks all traffic you do not allow,
+and it knows addresses, not host names, so give it GitLab's addresses and the model's (or an egress proxy's):
 
-   - **As environment variables** (`provider: environment` in `defaults.yaml`, step 7):
+```yaml
+networkPolicy:
+  ingressFrom:                                # the namespace of your ingress controller
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
+  egress:
+    gitlab: { cidrs: [10.20.0.0/24] }         # GitLab's addresses
+    proxy:  { cidrs: [10.40.0.5/32], ports: [3128] }   # an egress proxy to the model's public API, or:
+    models: { cidrs: [10.30.0.0/16] }         # your own model server's addresses
+```
 
-     ```sh
-     kubectl -n ai-review create secret generic ai-review-env \
-       --from-literal=GITLAB_API_TOKEN=<the bot's api token> \
-       --from-literal=GITLAB_WEBHOOK_SECRET=<the random string of step 6> \
-       --from-literal=AI_REVIEW_MODEL_API_KEY=<the provider's key>
-     ```
-
-     In the values file of point 4: `existingSecret: ai-review-env`.
-
-   - **As files** mounted into the container, so the secrets never appear in the process environment
-     (`provider: kubernetes` in `defaults.yaml`, step 7). Create the Secret the same way, named for example
-     `ai-review-secrets`. In the values file: `secretFiles: { enabled: true, secretName: ai-review-secrets }`.
-     The chart mounts the files where `secrets.kubernetes.directory` says.
-
-   - **From Vault or OpenBao**, read by the service itself: put the values into a KV version 2 secret, one field
-     per name (`vault kv put secret/ai-review GITLAB_API_TOKEN=… GITLAB_WEBHOOK_SECRET=… …`). In Vault, enable the
-     Kubernetes auth method and a role bound to the service account `ai-review` in the namespace `ai-review`,
-     with the audience `vault`, and a policy that reads that secret. `defaults.yaml` has `provider: vault` and
-     the `vault:` lines of step 7: role `ai-review`, mount `secret`, path `ai-review`.
-
-     No Kubernetes Secret is needed: the chart mounts a short-lived token of the service account, valid only for
-     the audience `vault` (`vault.tokenAudience` in the values file), at `token_file`. Allow Vault's addresses in
-     `networkPolicy.egress.secretStore` (with `ports: [8200]` if Vault listens there).
-
-   - **From AWS Secrets Manager**, read by the service itself: see [On AWS](#on-aws). No Kubernetes Secret is
-     needed.
-
-   A store's own operator (for example the External Secrets Operator) can also write the values into a
-   Kubernetes Secret for the first two ways. Typing a secret on the command line puts it in your shell history:
-   clear it, or create the Secret from files (`--from-file=GITLAB_API_TOKEN=./token`).
-
-3. **TLS certificate** for the service's host name, as a Secret, for example
-   `kubectl -n ai-review create secret tls ai-review-tls --cert=<certificate file> --key=<key file>`, or made by
-   cert-manager.
-4. **Values file:** create `values.yaml` in the deployment folder (not `chart/values.yaml`, which holds the
-   chart's defaults), with the environment of step 8 and your cluster's details:
-
-   ```yaml
-   gitlabUrl: <your GitLab address>              # GITLAB_URL, for example https://gitlab.example.com
-   admins: [<GitLab username>, …]                # AI_REVIEW_ADMINS
-   existingSecret: ai-review-env                 # as in point 2: or secretFiles, or nothing for Vault or AWS
-   extraEnv:                                     # only what step 8 requires for your adapter, for example:
-     - { name: AI_REVIEW_MODEL_BASE_URL, value: "https://myresource.openai.azure.com" }
-   image:
-     repository: <reviewer image>
-     digest: sha256:<digest>                     # step 3
-   ingress:
-     className: <your ingress class>             # for example nginx
-     host: <the service's host name>             # for example ai-review.example.com
-     tlsSecret: ai-review-tls                    # point 3
-   networkPolicy:
-     ingressFrom:                                # the namespace of your ingress controller
-       namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
-     egress:
-       gitlab: { cidrs: [10.20.0.0/24] }         # GitLab's addresses
-       proxy:  { cidrs: [10.40.0.5/32], ports: [3128] }   # an egress proxy to the model's public API, or:
-       models: { cidrs: [10.30.0.0/16] }         # your own model server's addresses
-       secretStore: { cidrs: [10.50.0.0/24] }    # Vault or AWS Secrets Manager, if the service reads one
-   ```
-
-   A network policy works with addresses, not host names. Allow GitLab's addresses and either your model
-   server's addresses or an egress proxy that reaches the provider. Every value of the chart is described in
-   `chart/values.yaml`. If the registry needs a login, add `imagePullSecrets`.
-5. **Install**, giving the settings file of step 7:
-
-   ```sh
-   helm install ai-review ./chart -n ai-review -f values.yaml --set-file seedDefaults=defaults.yaml
-   kubectl -n ai-review rollout status deployment/ai-review
-   kubectl -n ai-review exec deploy/ai-review -- ai-review secrets check     # "ok" for every secret
-   ```
-
-For a keyless cloud model (Bedrock, Vertex AI, Azure OpenAI with Entra ID), give the pod a cloud identity through
-its service account: `serviceAccount.annotations` in the values file, for example
-`eks.amazonaws.com/role-arn: <role ARN>` on EKS. The next section shows it for AWS.
+Every value of the chart is described in `helm/ai-review/values.yaml` (for example `imagePullSecrets` when the
+registry needs a login). For a keyless cloud model (Vertex AI, Azure OpenAI with Entra ID), give the pod a cloud
+identity in your values file with `serviceAccount.annotations`.
 
 ##### On AWS
 
-| Option | When |
-|---|---|
-| EKS with the Helm chart | You have an EKS cluster. Recommended |
-| EC2 with Docker Compose | No Kubernetes |
-| ECS or Fargate | Not supported: Fargate's persistent storage is a network file system, and the database needs block storage |
+On an existing EKS cluster, run `setup-aws.sh`: it is `setup-k8s.sh` with AWS's parts. The secrets go to AWS
+Secrets Manager and the service reads them itself with the pod's IAM role (IRSA); the settings file gets
+`secrets.provider: aws`; the ingress class is `alb` and the storage class `gp3` unless given.
 
-**On EKS**, follow [On Kubernetes with Helm](#on-kubernetes-with-helm) with these choices:
+```sh
+export GITLAB_API_TOKEN=<the bot's api token>
+./setup-aws.sh --install --image <reviewer image>@sha256:<digest> \
+  --gitlab-url https://gitlab.example.com --adapter bedrock --model <model id> --region eu-central-1 \
+  --host ai-review.example.com --aws-region eu-central-1 --role-arn <role ARN> \
+  --values my-values.yaml --webhook-group <group>
+```
 
-1. **Secrets in AWS Secrets Manager.** Store the values of step 6 as one secret whose value is a JSON object, one
-   key per name. Write the JSON into a file, for example `ai-review-secrets.json`:
+Before running it:
 
-   ```json
-   {"GITLAB_API_TOKEN": "<the bot's api token>", "GITLAB_WEBHOOK_SECRET": "<the random string of step 6>"}
-   ```
+- **The pod's IAM role** (`--role-arn`): trusted by the service account `ai-review` in the namespace
+  `ai-review` (IRSA), allowed `secretsmanager:GetSecretValue` on the secret (`--secret-id`, default
+  `ai-review/production`; and `kms:Decrypt` with your own key), and for Bedrock without keys
+  `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on your models.
+- **The network policy** needs the VPC CNI's network policy feature or Calico. In `my-values.yaml`, give
+  `networkPolicy.egress` the addresses of GitLab, of a VPC interface endpoint for Bedrock (`bedrock-runtime`)
+  and for Secrets Manager (`secretStore`).
+- **The ingress** of the AWS Load Balancer Controller needs an ACM certificate in its annotations
+  (`ingress.annotations` in `my-values.yaml`).
+- **Instance metadata** of the nodes: IMDSv2 only, hop limit 1, so pods cannot use the node's role.
 
-   ```sh
-   aws secretsmanager create-secret --name ai-review/production --secret-string file://ai-review-secrets.json
-   rm ai-review-secrets.json
-   ```
+On EC2 without Kubernetes, use `setup-compose.sh` on the instance; Bedrock without keys then uses the
+instance's role (set the instance's IMDSv2 hop limit to 2: the service runs one network hop further, in a
+container).
 
-   The service reads it itself: `defaults.yaml` has `provider: aws` and the `aws:` line of step 7, with this
-   secret's name as `secret_id`. Leave `existingSecret` and `secretFiles` out of the values file. The pod's IAM
-   role (point 2) must allow `secretsmanager:GetSecretValue` on that secret (and `kms:Decrypt` if it is
-   encrypted with your own key). Allow
-   Secrets Manager's addresses, for example of a VPC interface endpoint (`secretsmanager`), in
-   `networkPolicy.egress.secretStore`.
-2. **The pod's IAM role:** create an IAM role that trusts the cluster's service account `ai-review` in the
-   namespace `ai-review` (IRSA or EKS Pod Identity). It allows what the service reads with it: the secret of
-   point 1, and for Bedrock without keys only `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream`
-   on your models. With IRSA, in the values file:
-   `serviceAccount: { annotations: { eks.amazonaws.com/role-arn: <role ARN> } }`.
-3. **Storage:** `persistence.storageClass`: an encrypted `gp3` class of the EBS CSI driver.
-4. **Ingress:** the AWS Load Balancer Controller, `ingress.className: alb`, with an ACM certificate in its
-   annotations.
-5. **Network policy:** needs the VPC CNI's network policy feature or Calico. Reach Bedrock through an egress proxy
-   or a VPC interface endpoint (`bedrock-runtime`), whose addresses you can list in `networkPolicy.egress`.
-6. **Instance metadata** of the nodes: IMDSv2 only, hop limit 1, so pods cannot use the node's role.
-
-**On EC2**, follow [On one machine with Docker Compose](#on-one-machine-with-docker-compose) with these choices:
-
-1. One instance in a private subnet, with an encrypted EBS volume for Docker's data. Administer it through SSM
-   Session Manager, without an SSH port.
-2. **Secrets**, one of:
-   - `service.env` as in point 1 of Docker Compose;
-   - **AWS Secrets Manager, read by the service itself** (`provider: aws` in `defaults.yaml`, step 7). Store the
-     secret as on EKS (point 1 above), and leave the secrets out of `service.env`. The instance's role must
-     allow `secretsmanager:GetSecretValue` on that secret (and `kms:Decrypt` if it is encrypted with your own
-     key). Add `secretsmanager.<region>.amazonaws.com` to the allowed outbound hosts.
-3. **Bedrock without keys:** give the instance a role (instance profile) that allows only `bedrock:InvokeModel`
-   and `bedrock:InvokeModelWithResponseStream` on your models.
-4. **Instance metadata:** IMDSv2 only. If the service uses the instance's role (Bedrock without keys, or
-   Secrets Manager), set the hop limit to 2: the service runs in a container, one network hop further than the
-   instance, and the default hop limit of 1 stops the answer before it reaches the container. AWS notes that
-   container services may need a bigger hop limit ([how IMDSv2
-   works](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-v2-how-it-works.html)).
-5. **HTTPS:** an Application Load Balancer with an ACM certificate in front of the instance's reverse proxy.
-6. **Backups:** EBS snapshots of the Docker volume `ai-review-data` (AWS Backup or Data Lifecycle Manager).
-
-#### Tier 2, step 10: check the service
-
-From your machine:
+#### Tier 2, step 7: check the service
 
 ```sh
 curl -fsS https://<the service's host name>/readyz        # {"status":"ready"}
 ```
 
-If it does not answer `ready`, read the service's log (`docker compose logs ai-review`, or
+If it does not answer `ready`, read the service's log (`cd /opt/ai-review && docker compose logs ai-review`, or
 `kubectl -n ai-review logs deploy/ai-review`) and see [Installation problems](#installation-problems).
 
-#### Tier 2, step 11: point the CI jobs at the service
+#### Tier 2, step 8: point the CI jobs at the service
 
 In **Settings → CI/CD → Variables** of the group that contains your projects, add:
 
@@ -964,7 +719,7 @@ In **Settings → CI/CD → Variables** of the group that contains your projects
 It is the only CI/CD variable Tier 2 needs. The CI jobs prove who they are to the service with GitLab ID tokens;
 they hold no token or key.
 
-#### Tier 2, step 12: add the AI review jobs to your project
+#### Tier 2, step 9: add the AI review jobs to your project
 
 1. Print the two AI review jobs with your image filled in:
 
@@ -999,7 +754,7 @@ they hold no token or key.
 
    | Key (in `.ai-review`) | As printed | Meaning |
    |---|---|---|
-   | `image: name:` | `<reviewer image>:<image tag>` | The reviewer image. To upgrade the reviewer, change the image tag here |
+   | `image: name:` | `<reviewer image>:<image tag>` | The reviewer image. To upgrade the reviewer, change the image tag here, or take it from a CI/CD variable ([Upgrade, reconfigure, uninstall](#upgrade-reconfigure-uninstall)) |
    | `stage` | `test` | The pipeline stage of the review jobs. The stage must exist in your pipeline |
    | `timeout` | `35m` | Time limit of the job. If the review is still running when it ends, the review goes on in the service; Retry the job to get its outcome |
    | `tags` | `[ai-review]` | The runner tags of the runners that run the review jobs |
@@ -1009,7 +764,7 @@ they hold no token or key.
    problem of the reviewer or the service ends it with a warning, never a failure. **`ai-review: review now`**
    is a manual job for an extra review at any time; it never fails the pipeline.
 
-3. If `projects.enabled_by_default` is `false` (step 7), add `ai-review-rules.yaml` to the repository root of the
+3. If `projects.enabled_by_default` is `false` (step 6), add `ai-review-rules.yaml` to the repository root of the
    project's default branch:
 
    ```yaml
@@ -1020,43 +775,21 @@ they hold no token or key.
    Without it the job passes with "AI review is not enabled for this project". The file can also change how
    strict the review is and add team rules (see [Project settings](#project-settings-ai-review-rulesyaml)).
 
-#### Tier 2, step 13: forward comments to the service
+#### Tier 2, step 10: comment commands
 
 The service learns about `/ai-review` comments through a webhook in each project (GitLab Free has no group
-webhooks for comments). The admin command creates the missing ones. Run it from your machine:
-
-1. Create a personal access token for yourself with the scopes `api` and `read_user`. You need the Maintainer
-   role in the projects. Your GitLab username must be in `AI_REVIEW_ADMINS` (step 8).
-2. Put the admin command's variables into a private file, for example `admin.env`:
-
-   ```sh
-   GITLAB_URL=https://gitlab.example.com
-   GITLAB_TOKEN=<your own token>
-   AI_REVIEW_SERVICE_URL=https://<the service's host name>
-   GITLAB_WEBHOOK_SECRET=<the random string of step 6>
-   ```
-
-3. Run it, first without changing anything:
-
-   ```sh
-   docker run --rm --env-file admin.env <reviewer image>:<image tag> ai-review admin webhooks sync --dry-run
-   docker run --rm --env-file admin.env <reviewer image>:<image tag> ai-review admin webhooks sync
-   ```
-
-   Add `--group <group>` to limit it to one group. It adds the webhook to every project that is enabled, and
-   skips projects that forbid external processing. Run it again when projects are enabled, by hand or from a
-   scheduled pipeline. Without a webhook a project still gets reviews in its pipelines; only the comment
-   commands do nothing.
+webhooks for comments). `--webhook-group <group>` creates them: in every active project of the group and its
+subgroups, with your own token in `GITLAB_MAINTAINER_TOKEN`. `--upgrade` creates the ones that are missing (for
+projects added since) and gives every webhook the current secret; `--uninstall` deletes them. Without a webhook a
+project still gets reviews in its pipelines; only the comment commands do nothing.
 
 If the service has a private address, a GitLab administrator must allow it in **Admin → Settings → Network →
 Outbound requests → Allow requests to the local network from webhooks and integrations**.
 
-#### Tier 2, step 14: check it works
+#### Tier 2, step 11: check it works
 
 - [ ] `curl -fsS https://<the service's host name>/readyz` answers `{"status":"ready"}`.
-- [ ] `ai-review secrets check`, run in the service's container, prints `ok` for every secret.
-- [ ] `docker run --rm --env-file admin.env <reviewer image>:<image tag> ai-review admin configuration get`
-  prints the settings file.
+- [ ] The script ended with `secrets (…): … ok` for every secret.
 - [ ] An MR in an enabled project runs the `ai-review` job; its log ends with the verdict, and the MR gets threads
   and the **AI review** comment if anything is open.
 - [ ] The comment `/ai-review` on that MR reviews it again.
@@ -1064,374 +797,104 @@ Outbound requests → Allow requests to the local network from webhooks and inte
 ### Upgrade from Tier 1 to Tier 2
 
 **What changes.** In Tier 1 every setting is a CI/CD variable of your group, and the review job reads them. In
-Tier 2 the Review Service does the reviews, so the same settings move to the service. Each Tier 1 variable goes
-to one of three places:
-
-- **the service's secrets**: the bot's tokens and the model key;
-- **the service's settings file**, `defaults.yaml`: which model, and the limits;
-- **the service's environment variables**: a few addresses and ids.
-
-**What stays.** The bot user and its tokens, the reviewer image in your registry, the runner with the runner tag
-`ai-review`, and your projects: their AI review jobs and their `ai-review-rules.yaml`. Every MR keeps its review,
-because the state of each MR is in GitLab (its summary note, or a draft note of the bot user), and the service
-carries on from it.
-
-Your group ends with only one CI/CD variable, `AI_REVIEW_SERVICE_URL`. Tier 1 keeps reviewing until step 9, so
-your MRs are reviewed all the way through.
+Tier 2 the Review Service does the reviews, so the settings move to the service: the bot's tokens and the model
+key become its secrets, the model and the limits its settings file, a few addresses its environment. Your group
+ends with one CI/CD variable, `AI_REVIEW_SERVICE_URL`. The bot user, the reviewer image, the runner and your
+projects' AI review jobs and `ai-review-rules.yaml` stay. Every MR keeps its review: its state is in GitLab, and
+the service carries on from it. Tier 1 keeps reviewing until step 5.
 
 #### 1. Check the requirements of the service
 
-- **A place for the service**, one of:
-  - a Kubernetes cluster with Helm 3 or 4, an ingress controller and a storage class for block storage
-    (`ReadWriteOnce`, not NFS);
-  - one Linux machine with Docker Engine and the Compose plugin, about 4 CPUs, 7 GiB of memory and 10 GiB of
-    disk (see [Sizing](#sizing));
-  - on AWS: EKS or EC2 (see [On AWS](#on-aws)). ECS and Fargate are not supported.
-- **A machine to deploy from**, with Docker: the reviewer image's commands run in a container there. With
-  Docker Compose it is the service's machine itself; with Kubernetes it is the machine where you run `kubectl`
-  and `helm`.
-- **A host name for the service** with a TLS certificate, for example `ai-review.example.com`.
-- **Network:** from the runners and from GitLab to the service (HTTPS); from the service to GitLab and to the
-  model provider's endpoint (see [Network](#network)).
+As in [Tier 2, step 1](#tier-2-step-1-check-the-requirements): a place for the service, a Linux machine for the
+setup script with Docker, a host name with a TLS certificate, and the network between the runners, GitLab and
+the service.
 
 #### 2. Write down your Tier 1 values
 
-Open **Settings → CI/CD → Variables** of the group that contains your projects. Write down the value of each
-variable you set, in a safe place. GitLab does not show the value of a masked variable: take those from your
-password store, or create new ones (a new token for the bot user, a new key at the model provider).
-
-| Tier 1 variable | Where its value goes in Tier 2 | Step |
-|---|---|---|
-| `GITLAB_API_TOKEN` | A secret of the service, same name | 6 |
-| `GITLAB_READ_TOKEN` | A secret of the service, same name | 6 |
-| `AI_REVIEW_MODEL_API_KEY` | A secret of the service, same name | 6 |
-| `AI_REVIEW_MODEL_ADAPTER` | The settings file: `--adapter` of `config init` | 5 |
-| `AI_REVIEW_MODEL` | The settings file: `--model` | 5 |
-| `AI_REVIEW_VERIFIER_MODEL` | The settings file: `--verifier-model` | 5 |
-| `AI_REVIEW_MODEL_REGION` | The settings file: `--region` | 5 |
-| `AI_REVIEW_MODEL_CONTEXT_WINDOW` | The settings file: `--context-window` | 5 |
-| `AI_REVIEW_MODEL_BASE_URL` | Azure OpenAI and `openai_compatible`: its host goes to `--endpoint-host`, and the whole URL becomes an environment variable of the service, same name. Other providers: `model.connection.base_url` in the settings file | 5, 6 |
-| `AI_REVIEW_MODEL_PROJECT` | An environment variable of the service, same name | 6 |
-| `AI_REVIEW_TRIAGE_MODEL` | The settings file: `model.triage_model` | 5 |
-| `AI_REVIEW_MAX_INPUT_TOKENS` | The settings file: `budget.per_review.max_input_tokens` | 5 |
-| `AI_REVIEW_MAX_OUTPUT_TOKENS` | The settings file: `budget.per_review.max_output_tokens` | 5 |
-| `AI_REVIEW_MAX_CONCURRENCY` | The settings file: `model.max_concurrency_per_review` | 5 |
-| `AI_REVIEW_MAX_WORKSPACE_MB` | The settings file: `review_process.max_workspace_mb` | 5 |
-| `AI_REVIEW_PROJECT_FILE`, `LOG_LEVEL` | Environment variables of the service, same names | 6 |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_*` | The service's own cloud identity instead: an IAM role, a service account | 6 |
-
-A variable you never set had its default; you need not write it down.
-
-#### 3. Print the image's digest
-
-The service runs the reviewer image **pinned by its digest**, so exactly the image you scanned runs. Take the image
-your projects' AI review jobs use (`image: name:` in their `.gitlab-ci.yml`) and print its digest:
-
-```sh
-docker pull <reviewer image>:<image tag>
-docker inspect --format '{{index .RepoDigests 0}}' <reviewer image>:<image tag>
-```
-
-It prints one line, `<reviewer image>@sha256:<digest>`, for example
-`registry.example.com/platform/ai-review@sha256:3e74…4c21`. Keep the whole line for step 6:
-
-- Docker Compose: the whole line is the value of `AI_REVIEW_IMAGE`.
-- Helm: the part before `@` is `image.repository`, the part after it (`sha256:…`) is `image.digest`.
-
-The line begins with your registry's address when you inspect the image by its name in your registry. If it
-begins with a bare name (`ai-review@sha256:…`), you inspected an image that exists only on this machine. That
-works only for Docker Compose on this same machine; anywhere else the service cannot pull it. Push the image and
-inspect it by its name in your registry, `<reviewer image>:<image tag>`.
-
-#### 4. Make the deployment folder
-
-Every file of the service lives in one folder, the **deployment folder**: first the deployment files that come
-with the reviewer image, then the settings file (step 5) and, with Docker Compose, the secrets file (step 6).
-Make it now, before the settings file: `deploy-files` writes only into a new or empty folder. Run every later
-command of this upgrade in this folder.
-
-**Docker Compose** (also on EC2): the folder is on the service's machine, for example `/opt/ai-review`:
-
-```sh
-sudo mkdir /opt/ai-review && sudo chown "$(id -u):$(id -g)" /opt/ai-review && cd /opt/ai-review
-docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
-  ai-review deploy-files compose --output /out
-```
-
-The folder now has `compose.yaml`, `service.env.example`, `Caddyfile.example` and `README.md`.
-
-**Kubernetes with Helm** (also on EKS): the folder is on the machine where you run `kubectl` and `helm`, for
-example `~/ai-review`, with the Helm chart in its subfolder `chart`:
-
-```sh
-mkdir ~/ai-review && cd ~/ai-review
-docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
-  ai-review deploy-files helm --output /out/chart
-```
-
-#### 5. Write the settings file
-
-In the deployment folder, run `ai-review config init` with the values of step 2. Leave out an option whose
-variable you did not set:
-
-```sh
-docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
-  ai-review config init --output /out/defaults.yaml \
-    --adapter <AI_REVIEW_MODEL_ADAPTER> \
-    --model <AI_REVIEW_MODEL> \
-    --verifier-model <AI_REVIEW_VERIFIER_MODEL> \
-    --region <AI_REVIEW_MODEL_REGION> \
-    --endpoint-host <the host of AI_REVIEW_MODEL_BASE_URL, Azure OpenAI and openai_compatible only> \
-    --context-window <AI_REVIEW_MODEL_CONTEXT_WINDOW>
-```
-
-For example, Tier 1 with only `AI_REVIEW_MODEL_ADAPTER=openai` and `AI_REVIEW_MODEL=<model id>` set becomes
-`config init --output /out/defaults.yaml --adapter openai --model <model id>`. The command writes
-`defaults.yaml` into the deployment folder.
-
-Then open `defaults.yaml` in an editor and change these lines:
-
-1. **Keep every project reviewed.** Tier 1 reviewed every project that has the AI review jobs. The template
-   reviews only projects that switch themselves on, so set:
-
-   ```yaml
-   projects:
-     enabled_by_default: true
-   ```
-
-2. **The limits you set in Tier 1**, each only if you set it. The file already has these lines with the
-   defaults; change the number in place:
-
-   | Tier 1 variable | The line in `defaults.yaml` | Change |
-   |---|---|---|
-   | `AI_REVIEW_MAX_CONCURRENCY` | `max_concurrency_per_review: 4`, under `model:` | `4` |
-   | `AI_REVIEW_MAX_INPUT_TOKENS` | `per_review: { max_input_tokens: 300000, …`, under `budget:` | `300000` |
-   | `AI_REVIEW_MAX_OUTPUT_TOKENS` | the same line: `max_output_tokens: 30000` | `30000` |
-   | `AI_REVIEW_MAX_WORKSPACE_MB` | `max_workspace_mb: 1024`, under `review_process:` | `1024` |
-
-   `AI_REVIEW_TRIAGE_MODEL` has no line yet: add `triage_model: <AI_REVIEW_TRIAGE_MODEL>` under `model:`, with the
-   same indent as `max_concurrency_per_review`.
-3. **An endpoint override** (`AI_REVIEW_MODEL_BASE_URL` with Anthropic, OpenAI, Gemini, Bedrock or Vertex AI):
-   add `base_url: <AI_REVIEW_MODEL_BASE_URL>` under `model.connection`, and add its host to
-   `network.allowed_hosts`.
-4. **Where the service reads its secrets:** keep `provider: environment` under `secrets:`. Step 6 puts the
-   secrets into the service's environment, as Tier 1 had them in CI/CD variables. To read them from Vault or AWS
-   Secrets Manager instead, write the lines that [Tier 2, step 7](#tier-2-step-7-write-the-settings-file) shows.
-
-Check the file:
-
-```sh
-docker run --rm -v "$PWD:/w" -w /w <reviewer image>:<image tag> ai-review config validate defaults.yaml
-```
-
-**What happens to this file.** Leave `defaults.yaml` in the deployment folder; step 6 gives it to the service.
-With Docker Compose, `compose.yaml` mounts `./defaults.yaml` of the folder into the service's container. With
-Helm, `helm install … --set-file seedDefaults=defaults.yaml` puts it into the cluster. The service reads it at
-its first start and whenever it changes. Keep the file afterwards: it is your installation's settings, and
-[Change settings without redeploying](#change-settings-without-redeploying) says how to change them later.
-
-The settings file has more settings that Tier 1 did not have, such as a daily token budget (`budget.daily`);
-[The settings file](#the-settings-file) describes them all.
-
-#### 6. Give the service its secrets and environment, and start it
-
-The values of step 2 that go to secrets and environment variables keep their Tier 1 names. Two values are new:
-
-- `GITLAB_WEBHOOK_SECRET`: a secret that GitLab sends with every comment it forwards to the service. Create it
-  with `openssl rand -hex 32` and keep it for step 11.
-- `AI_REVIEW_ADMINS`: the GitLab usernames, comma-separated, of the service's administrators. Only they may run
-  `ai-review admin`: change the service's settings, create the comment webhooks (step 11), list and retry
-  reviews, and read the usage report (`ai-review admin report`: the number of reviews, blocked pipelines,
-  findings and tokens of a period).
-
-**Cloud credentials.** In Tier 1 the job may have signed in to Bedrock, Vertex AI or Azure with keys in CI/CD
-variables (`AWS_ACCESS_KEY_ID`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_CLIENT_SECRET`, …). The service uses its
-own identity instead: an IAM role for the machine or the pod on AWS ([On AWS](#on-aws)), a workload identity on
-Google Cloud or Azure (`serviceAccount.annotations` in the values file below).
-
-##### Docker Compose
-
-In the deployment folder, for example `/opt/ai-review`, which has `compose.yaml` and `defaults.yaml`:
-
-1. Create `service.env` from its template:
-
-   ```sh
-   cp service.env.example service.env
-   nano service.env              # or any editor
-   ```
-
-   Write these lines into it, one `NAME=value` per line, then make it readable only by you with
-   `chmod 0400 service.env`:
-
-   ```sh
-   GITLAB_URL=<the address at which the service reaches GitLab, for example https://gitlab.example.com>
-   AI_REVIEW_OIDC_ISSUER=<GitLab's own address, only if GITLAB_URL is another one>
-   GITLAB_API_TOKEN=<GITLAB_API_TOKEN of step 2>
-   GITLAB_READ_TOKEN=<GITLAB_READ_TOKEN of step 2, if you had one>
-   GITLAB_WEBHOOK_SECRET=<the random string>
-   AI_REVIEW_ADMINS=<GitLab username>,<GitLab username>
-   AI_REVIEW_MODEL_API_KEY=<AI_REVIEW_MODEL_API_KEY of step 2>
-   # only if you had them in Tier 1:
-   AI_REVIEW_MODEL_BASE_URL=<AI_REVIEW_MODEL_BASE_URL, Azure OpenAI and openai_compatible>
-   AI_REVIEW_MODEL_PROJECT=<AI_REVIEW_MODEL_PROJECT>
-   LOG_LEVEL=<LOG_LEVEL>
-   ```
-
-   Never commit `service.env` or copy it elsewhere.
-2. Start the service with the digest of step 3. `AI_REVIEW_IMAGE` tells `compose.yaml` which image to run;
-   every `docker compose` command in this folder needs it, so keep it exported:
-
-   ```sh
-   export AI_REVIEW_IMAGE=<reviewer image>@sha256:<digest>
-   docker compose up -d
-   docker compose ps                               # "healthy" after the first start
-   docker compose exec ai-review ai-review secrets check   # "ok" for every secret
-   ```
-
-3. **HTTPS:** the service listens on `127.0.0.1:8080` only, in plain HTTP. Put Caddy in front of it:
-   [HTTPS for Docker Compose with Caddy](#https-for-docker-compose-with-caddy) describes it step by step, and
-   [Test on one machine without HTTPS](#test-on-one-machine-without-https) a test without it. If port 8080 is
-   taken, set `AI_REVIEW_HOST_PORT` to another port before `docker compose up` and give Caddy that port (see
-   [Installation problems](#installation-problems)).
-4. **Outbound traffic:** allow only DNS, GitLab and the model endpoint, with the host firewall or an egress
-   proxy.
-
-##### Kubernetes with Helm
-
-In the deployment folder, for example `~/ai-review`, which has `chart` and `defaults.yaml`:
-
-1. Create the namespace, refusing privileged containers:
-
-   ```sh
-   kubectl create namespace ai-review
-   kubectl label namespace ai-review pod-security.kubernetes.io/enforce=restricted
-   ```
-
-2. Put the secrets into a Kubernetes Secret:
-
-   ```sh
-   kubectl -n ai-review create secret generic ai-review-env \
-     --from-literal=GITLAB_API_TOKEN=<GITLAB_API_TOKEN of step 2> \
-     --from-literal=GITLAB_WEBHOOK_SECRET=<the random string> \
-     --from-literal=AI_REVIEW_MODEL_API_KEY=<AI_REVIEW_MODEL_API_KEY of step 2>
-   ```
-
-   Add `--from-literal=GITLAB_READ_TOKEN=<GITLAB_READ_TOKEN of step 2>` if you had it. Typing a secret on the
-   command line puts it in your shell history: clear it, or create the Secret from files
-   (`--from-file=GITLAB_API_TOKEN=./token`).
-3. Put the service's TLS certificate into a Secret, for example
-   `kubectl -n ai-review create secret tls ai-review-tls --cert=<certificate file> --key=<key file>`, or let
-   cert-manager make it.
-4. Create `values.yaml` in the deployment folder (not `chart/values.yaml`, which holds the chart's defaults):
-
-   ```yaml
-   gitlabUrl: https://gitlab.example.com
-   admins: [<GitLab username>, …]                # AI_REVIEW_ADMINS
-   existingSecret: ai-review-env                 # point 2
-   logLevel: <LOG_LEVEL>                         # only if you had it
-   extraEnv:                                     # only those you had in Tier 1
-     - { name: AI_REVIEW_MODEL_BASE_URL, value: "<AI_REVIEW_MODEL_BASE_URL>" }
-     - { name: AI_REVIEW_MODEL_PROJECT, value: "<AI_REVIEW_MODEL_PROJECT>" }
-   image:
-     repository: <reviewer image>
-     digest: sha256:<digest>                     # step 3
-   ingress:
-     className: <your ingress class>             # for example nginx
-     host: <the service's host name>             # for example ai-review.example.com
-     tlsSecret: ai-review-tls                    # point 3
-   networkPolicy:
-     ingressFrom:                                # the namespace of your ingress controller
-       namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } }
-     egress:
-       gitlab: { cidrs: [10.20.0.0/24] }         # GitLab's addresses
-       proxy:  { cidrs: [10.40.0.5/32], ports: [3128] }   # an egress proxy to the model's public API, or:
-       models: { cidrs: [10.30.0.0/16] }         # your own model server's addresses
-   ```
-
-   A network policy works with addresses, not host names. Every value of the chart is described in
-   `chart/values.yaml`. If the registry needs a login, add `imagePullSecrets`.
-5. Install the chart with the settings file of step 5:
-
-   ```sh
-   helm install ai-review ./chart -n ai-review -f values.yaml --set-file seedDefaults=defaults.yaml
-   kubectl -n ai-review rollout status deployment/ai-review
-   kubectl -n ai-review exec deploy/ai-review -- ai-review secrets check     # "ok" for every secret
-   ```
-
-On AWS, also make the choices of [On AWS](#on-aws): storage, ingress, network policy and instance metadata.
-
-#### 7. Check the service
-
-From your machine:
-
-```sh
-curl -fsS https://<the service's host name>/readyz        # {"status":"ready"}
-```
-
-If it does not answer `ready`, read the service's log (`docker compose logs ai-review`, or
-`kubectl -n ai-review logs deploy/ai-review`) and see [Installation problems](#installation-problems).
-
-#### 8. Keep the runner
-
-The AI review jobs still run on the runner with the runner tag `ai-review`. Nothing changes there. You may raise
-its `limit` in `config.toml`: in Tier 2 the jobs only wait for the service.
-
-#### 9. Switch the CI jobs to the service
-
-In **Settings → CI/CD → Variables** of the group, add `AI_REVIEW_SERVICE_URL` with the value
-`https://<the service's host name>`, not masked, not protected. From the next pipeline on, the AI review jobs ask
-the service instead of reviewing themselves. Push a commit to an open MR to see the first review through the
-service.
-
-#### 10. Delete the Tier 1 variables
-
-In the same page, delete every variable of step 2: `GITLAB_API_TOKEN`, `GITLAB_READ_TOKEN`, every
-`AI_REVIEW_MODEL_*`, `AI_REVIEW_VERIFIER_MODEL`, `AI_REVIEW_TRIAGE_MODEL`, every `AI_REVIEW_MAX_*`,
-`AI_REVIEW_PROJECT_FILE`, `LOG_LEVEL` and the cloud credentials. Keep `AI_REVIEW_SERVICE_URL`. While
-`AI_REVIEW_SERVICE_URL` is set the jobs ignore the others, but a token left there can still be read by anyone
-who can change a pipeline.
-
-#### 11. Switch on the comment commands
-
-Tier 1 had no comment commands. The service learns about `/ai-review` comments through a webhook in each project.
-The admin command creates the missing ones; run it from your machine:
-
-1. Create a personal access token for yourself with the scopes `api` and `read_user`. You need the Maintainer
-   role in the projects, and your GitLab username must be in `AI_REVIEW_ADMINS` (step 6).
-2. Put the admin command's variables into a private file, for example `admin.env`:
-
-   ```sh
-   GITLAB_URL=https://gitlab.example.com
-   GITLAB_TOKEN=<your own token>
-   AI_REVIEW_SERVICE_URL=https://<the service's host name>
-   GITLAB_WEBHOOK_SECRET=<the random string of step 6>
-   ```
-
-3. Run it, first without changing anything:
-
-   ```sh
-   docker run --rm --env-file admin.env <reviewer image>:<image tag> ai-review admin webhooks sync --dry-run
-   docker run --rm --env-file admin.env <reviewer image>:<image tag> ai-review admin webhooks sync
-   ```
-
-If the service has a private address, a GitLab administrator must allow it in **Admin → Settings → Network →
-Outbound requests → Allow requests to the local network from webhooks and integrations**. Without a webhook a
-project still gets reviews in its pipelines; only the comment commands do nothing.
+Open **Settings → CI/CD → Variables** of the group. GitLab does not show a masked value: take those from your
+password store, or create new ones. Each value goes to the setup script of step 3:
+
+| Tier 1 variable | In Tier 2 |
+|---|---|
+| `GITLAB_API_TOKEN`, `GITLAB_READ_TOKEN`, `AI_REVIEW_MODEL_API_KEY` | Environment variables of the same name when you run the script: secrets of the service |
+| `AI_REVIEW_MODEL_ADAPTER`, `AI_REVIEW_MODEL`, `AI_REVIEW_VERIFIER_MODEL`, `AI_REVIEW_MODEL_REGION`, `AI_REVIEW_MODEL_CONTEXT_WINDOW` | The script's `--adapter`, `--model`, `--verifier-model`, `--region`, `--context-window` |
+| `AI_REVIEW_MODEL_BASE_URL` | Azure OpenAI and `openai_compatible`: `--endpoint-host <its host>` and `--env AI_REVIEW_MODEL_BASE_URL=<it>`. Other providers: `model.connection.base_url` in the settings file, and its host in `network.allowed_hosts` |
+| `AI_REVIEW_MODEL_PROJECT`, `AI_REVIEW_PROJECT_FILE`, `LOG_LEVEL` | `--env NAME=value` |
+| `AI_REVIEW_TRIAGE_MODEL`, `AI_REVIEW_MAX_INPUT_TOKENS`, `AI_REVIEW_MAX_OUTPUT_TOKENS`, `AI_REVIEW_MAX_CONCURRENCY`, `AI_REVIEW_MAX_WORKSPACE_MB` | Lines of the settings file: `model.triage_model`, `budget.per_review.max_input_tokens`, `budget.per_review.max_output_tokens`, `model.max_concurrency_per_review`, `review_process.max_workspace_mb` (step 4) |
+| `AWS_*`, `GOOGLE_APPLICATION_CREDENTIALS`, `AZURE_*` | None: the service uses its own identity (an IAM role, a workload identity) |
+
+#### 3. Install the service
+
+Do [Tier 2, step 5 and step 6](#tier-2-step-5-get-the-setup-scripts) with the values of step 2: the image your
+projects' jobs use, pinned by its digest (`docker inspect --format '{{index .RepoDigests 0}}' <reviewer
+image>:<image tag>`), and `--webhook-group` with your group, for the comment commands Tier 1 did not have.
+
+#### 4. Bring the settings file in line with Tier 1
+
+Tier 1 reviewed every project that has the AI review jobs; the template reviews only projects that switch
+themselves on. Open `/opt/ai-review/defaults.yaml` on the machine of the script and change these lines, each only
+if you set it in Tier 1:
+
+| Line | Change |
+|---|---|
+| `enabled_by_default: false`, under `projects:` | `true` |
+| `max_concurrency_per_review: 4`, under `model:` | `AI_REVIEW_MAX_CONCURRENCY` |
+| `per_review: { max_input_tokens: 300000, max_output_tokens: 30000, …`, under `budget:` | `AI_REVIEW_MAX_INPUT_TOKENS`, `AI_REVIEW_MAX_OUTPUT_TOKENS` |
+| `max_workspace_mb: 1024`, under `review_process:` | `AI_REVIEW_MAX_WORKSPACE_MB` |
+| a new line `triage_model: <AI_REVIEW_TRIAGE_MODEL>` under `model:` | — |
+
+Then apply it: `./setup-compose.sh --upgrade` (or `setup-k8s.sh`, `setup-aws.sh`). The file has more settings
+than Tier 1 had, such as a daily token budget; [The settings file](#the-settings-file) describes them all.
+
+#### 5. Switch the CI jobs to the service
+
+Check the service as in [Tier 2, step 7](#tier-2-step-7-check-the-service). Then add the group's CI/CD variable
+`AI_REVIEW_SERVICE_URL` = `https://<the service's host name>`, not masked, not protected. From the next pipeline
+on, the AI review jobs ask the service instead of reviewing themselves. The runner stays as it is.
+
+#### 6. Delete the Tier 1 variables
+
+In the same page, delete every variable of step 2 and keep `AI_REVIEW_SERVICE_URL`. While it is set the jobs
+ignore the others, but a token left there can still be read by anyone who can change a pipeline.
 
 #### Back to Tier 1
 
 Delete `AI_REVIEW_SERVICE_URL` and set the variables of step 2 again. The MRs keep their reviews.
 
-### Upgrade the reviewer, back up, uninstall
+### Upgrade, reconfigure, uninstall
 
-| | Tier 1 | Tier 2 with Helm | Tier 2 with Docker Compose |
-|---|---|---|---|
-| Upgrade | A new image tag in `image: name:` of the AI review jobs in your projects | `helm upgrade` with the new image digest. The old pod stops first; a running review finishes its current step and resumes after the start. Also change the image tag in your projects' AI review jobs | Export the new `AI_REVIEW_IMAGE`, then `docker compose up -d`. Also change the image tag in your projects' AI review jobs |
-| Back up | Nothing to back up: each MR's state is in its summary note, or in a draft note of the bot while nothing is open | Snapshots of the volume | Snapshots of the `ai-review-data` volume |
-| Uninstall | Remove the AI review jobs from your projects | `helm uninstall ai-review -n ai-review`. The volume is kept; delete its PersistentVolumeClaim to delete the data | `docker compose down`; `docker compose down -v` also deletes the data |
+**Tier 1.** The AI review jobs run the image in `image: name:` of their `.gitlab-ci.yml`.
 
-After uninstalling the service, delete the group variable `AI_REVIEW_SERVICE_URL` and the projects' webhooks to
-`/v1/gitlab-events`. The review state of every MR stays in GitLab, so a new service can carry on.
+- **Upgrade:** change the image tag there. Or let the jobs read it from a CI/CD variable: print them with
+  `ai-review ci-template --image '$AI_REVIEW_IMAGE'` and set the group's CI/CD variable `AI_REVIEW_IMAGE` to
+  `<reviewer image>:<image tag>`; an upgrade is then a new value of that variable, for every project at once.
+  The runner's `allowed_images` must allow the new image.
+- **Reconfigure:** the group's CI/CD variables ([Tier 1: CI/CD variables](#tier-1-cicd-variables)) or a
+  project's `ai-review-rules.yaml`; the next pipeline uses them.
+- **Uninstall:** remove the AI review jobs from your projects and delete the CI/CD variables.
+
+**Tier 2.** Everything the service runs with is in `/opt/ai-review` on the machine of the setup script and in the
+secrets store. Change it, then run the same script with `--upgrade`: it checks `defaults.yaml`, applies what
+changed and restarts the service. A review that runs is interrupted and resumes after the start, at its last
+finished step.
+
+| To change | Do, then `--upgrade` |
+|---|---|
+| The settings (model, budgets, project defaults) | Edit `/opt/ai-review/defaults.yaml` |
+| The image | `--image <reviewer image>@sha256:<new digest>` |
+| A secret | Set its environment variable (e.g. `GITLAB_API_TOKEN=<new token>`) for the run |
+| An environment variable | `--env NAME=value` |
+| Another option of `--install` | Give it again (`--port`, `--host`, `--values`, …) |
+
+The CI jobs run the image named in your projects (`image: name:` or `AI_REVIEW_IMAGE`), not the service's: change
+it there as well, to the same version. `--upgrade` cannot do that for you.
+
+**Back up:** the database is on the volume `ai-review-data` (Docker Compose) or the PersistentVolumeClaim
+`ai-review` (Helm): snapshot it. Each MR's review state is in GitLab, so a new service can carry on without it.
+
+**Uninstall:** `./setup-compose.sh --uninstall` (or `setup-k8s.sh`, `setup-aws.sh`) deletes the webhooks it
+made, stops and removes the service and its secrets, and keeps `/opt/ai-review/defaults.yaml` and the data
+volume (the script prints how to delete it). Then delete the group's CI/CD variable `AI_REVIEW_SERVICE_URL`.
 
 ## Configuration
 
@@ -1554,14 +1017,15 @@ only the verdict, set `LOG_LEVEL` to `WARNING`. In Tier 2 the service's log has 
 ### Tier 2: the service
 
 The service is configured in four places: its **secrets**, its **environment variables**, its **folders**, and
-its **settings file**. Administrators change the settings file later through the service, without redeploying.
+its **settings file**. The setup scripts put each in place (see [Install Tier 2](#install-tier-2)); to change
+one, change it and run the script with `--upgrade`, which restarts the service with it.
 
 #### Secrets
 
 | Name | Required | Value |
 |---|---|---|
 | `GITLAB_API_TOKEN` | yes | The bot user's token, scope `api` |
-| `GITLAB_WEBHOOK_SECRET` | yes | A long random string (`openssl rand -hex 32`). The projects' webhooks send it with every comment, and the service checks it. `ai-review admin webhooks sync` writes it into the webhooks |
+| `GITLAB_WEBHOOK_SECRET` | yes | A long random string; the setup script makes one when it is not set. The projects' webhooks send it with every comment, and the service checks it. The script's `--webhook-group` writes it into the webhooks |
 | `GITLAB_READ_TOKEN` | no | The bot user's token with scope `read_repository`, used only for cloning |
 | `AI_REVIEW_MODEL_API_KEY` | depends on the provider | The provider's API key. Not for Bedrock, Vertex AI, or Azure OpenAI with Entra ID. The name is the one `model.connection.api_key_env` names in the settings file |
 
@@ -1571,22 +1035,22 @@ problem, never a value.
 
 | `secrets.provider` | Where each secret is read | How you put it there | Settings |
 |---|---|---|---|
-| `environment` | The environment variable of that name | Docker Compose: `service.env`. Helm: a Secret named in `existingSecret` | — |
+| `environment` | The environment variable of that name | `setup-compose.sh`: `/opt/ai-review/service.env`. `setup-k8s.sh`: the Secret `ai-review-env` (`existingSecret`) | — |
 | `kubernetes` | The file `<directory>/<name>` of a Kubernetes Secret mounted as a volume | Helm: a Secret named in `secretFiles.secretName`, mounted at `directory` | `directory`: where it is mounted, e.g. `/var/run/secrets/ai-review` |
 | `vault` | The field `<name>` of a KV version 2 secret in Vault or OpenBao. Helm mounts the service account's token for Vault at `token_file` | `vault kv put <mount>/<path> GITLAB_API_TOKEN=… …` | `address`, `auth_method` (`kubernetes` or `jwt`), `auth_mount`, `role`, `token_file` (the pod's projected token), `mount`, `path`; optional `namespace`, `ca_file` |
-| `aws` | The key `<name>` of the JSON object stored in an AWS Secrets Manager secret, read with the pod's or the instance's IAM role | `aws secretsmanager create-secret --secret-string file://<file>.json` | `region`, `secret_id`; optional `endpoint` (e.g. a VPC endpoint) |
+| `aws` | The key `<name>` of the JSON object stored in an AWS Secrets Manager secret, read with the pod's or the instance's IAM role | `setup-aws.sh` | `region`, `secret_id`; optional `endpoint` (e.g. a VPC endpoint) |
 
 With a store other than `environment`, a secret that is also set as an environment variable is refused, so
 there is only ever one source. A store that does not answer is asked three times within about ten seconds;
-then the service does not start. To use a rotated secret, change it in the store and restart the service.
+then the service does not start. To use a rotated secret, run the setup script with `--upgrade` and the new value
+in its environment variable; with Vault, change it there and run `--upgrade`.
 
 #### Environment variables
 
 | Variable | Required | Value | Default |
 |---|---|---|---|
 | `GITLAB_URL` | yes | Your GitLab's address, for example `https://gitlab.example.com` | — |
-| `AI_REVIEW_ADMINS` | yes | GitLab usernames, comma-separated, of the service's administrators. Only they may run `ai-review admin`: change the service's settings, create the comment webhooks, list and retry reviews, and read the usage report (`ai-review admin report`: the number of reviews, blocked pipelines, findings and tokens of a period) | — |
-| `AI_REVIEW_DEFAULTS_FILE` | yes | The path of the settings file inside the container. The Helm chart and the Compose bundle set it to `/seed/defaults.yaml` | — |
+| `AI_REVIEW_DEFAULTS_FILE` | yes | The path of the settings file inside the container. The Helm chart and the Compose bundle set it to `/config/defaults.yaml` | — |
 | `AI_REVIEW_MODEL_BASE_URL` | `azure_openai`, `openai_compatible` | The endpoint's URL | — |
 | `AI_REVIEW_MODEL_PROJECT` | `vertex` | The Google Cloud project id | — |
 | `AI_REVIEW_OIDC_ISSUER` | no | GitLab's external address, if the service reaches GitLab at a different one. CI jobs sign their ID tokens with the external address | `GITLAB_URL` |
@@ -1597,17 +1061,16 @@ then the service does not start. To use a rotated secret, change it in the store
 | `LOG_LEVEL` | no | `DEBUG`, `INFO`, `WARNING` or `ERROR`. The log is one JSON object per line. `INFO` includes a line per review step and per model call, with the tokens spent; `DEBUG` adds every HTTP request to GitLab and the model | `INFO` |
 | `PORT` | no | The port the service listens on inside the container | `8080` |
 
-Docker Compose: in `service.env`. Helm: `gitlabUrl`, `admins` and `logLevel` in the values file; any other
-variable in `extraEnv`.
+The setup scripts set `GITLAB_URL` from `--gitlab-url` and every other one from `--env NAME=value`.
 
 #### Folders
 
 | Path | What is there | Kind |
 |---|---|---|
-| `/data` | The database (`ai-review.db`), the settings revisions (`config/revisions/<number>.yaml`) and daily backups (`backups/`) | Persistent volume, block storage (not NFS), about 2 GiB |
+| `/data` | The database (`ai-review.db`) and daily backups (`backups/`) | Persistent volume, block storage (not NFS), about 2 GiB |
 | `/work` | One folder per running review with its copy of the repository; deleted when the review ends | Scratch, about 6 GiB |
 | `/tmp` | Temporary files | Small, in memory |
-| `/seed/defaults.yaml` | The settings file you give the service | Read-only |
+| `/config/defaults.yaml` | The settings file, from `/opt/ai-review/defaults.yaml` | Read-only |
 
 The root filesystem is read-only; only these folders are writable. The Helm chart and the Compose bundle set
 them up.
@@ -1620,34 +1083,22 @@ installation.
 
 ##### Write the file
 
-`ai-review config init` writes the file from the template in the image. It adds the model section for the
-adapter you name and the hosts that adapter needs in `network.allowed_hosts`, checks the result, and never
-overwrites an existing file:
+The setup script writes it at install, to `/opt/ai-review/defaults.yaml` on the machine it runs on: the one
+copy you edit. It uses `ai-review config init`, which writes the image's template with the model section for
+the adapter you name and the hosts that adapter needs in `network.allowed_hosts`, checks the result, and never
+overwrites a file. To write one by hand, for example to compare with yours after an upgrade:
 
 ```sh
-docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
-  ai-review config init --adapter <adapter> --model <model id> --output /out/defaults.yaml
+docker run --rm <reviewer image>:<image tag> ai-review config init --adapter <adapter> --model <model id>
 ```
 
-| Option | Required | Value |
-|---|---|---|
-| `--adapter` | yes | `anthropic`, `openai`, `gemini`, `bedrock`, `azure_openai`, `vertex` or `openai_compatible` |
-| `--model` | yes | The model id, as the provider names it |
-| `--verifier-model` | no | The model that double-checks findings. Default: `--model` |
-| `--region` | `bedrock`, `vertex` | Bedrock: the AWS region. Vertex AI: the location, e.g. `europe-west4` or `global` |
-| `--endpoint-host` | `azure_openai`, `openai_compatible` | The host name of the endpoint, e.g. `myresource.openai.azure.com` |
-| `--context-window` | `openai_compatible` | The served model's context window, in tokens |
-| `--output` | no | The file to write. Without it the file is printed |
+It prints the file; `--output <file>` writes it instead. Its options are those of the script (Tier 2, step 6).
 
-Then change any value you like and check the file:
+##### Change the settings
 
-```sh
-docker run --rm -v "$PWD:/w" -w /w <reviewer image>:<image tag> ai-review config validate defaults.yaml
-```
-
-The service reads the file from `AI_REVIEW_DEFAULTS_FILE` (Helm: `seedDefaults`; Compose: `defaults.yaml` next to
-`compose.yaml`) at its first start and whenever the file changes. Between those, change settings with
-[`ai-review admin configuration set`](#change-settings-without-redeploying).
+Edit `/opt/ai-review/defaults.yaml`, then run the setup script with `--upgrade`. It checks the file first
+(`ai-review config validate`; a file with a problem changes nothing and the script names the problem), then
+restarts the service, which reads the file at start. A review that runs resumes after the start.
 
 ##### Every setting
 
@@ -1720,49 +1171,6 @@ in its `ai-review-rules.yaml`; their meaning is described there (see [Every proj
 setting](#every-project-setting)).
 
 **`secrets`**: where the service reads its secrets (see [Secrets](#secrets)).
-
-#### Change settings without redeploying
-
-The service keeps every version of its settings as a numbered **revision**. Administrators change them with the
-admin command (see [Administer the service](#administer-the-service)):
-
-```sh
-ai-review admin configuration get --output defaults.yaml    # the first line names the revision
-# edit defaults.yaml
-ai-review config validate defaults.yaml
-ai-review admin configuration set defaults.yaml --wait      # checked, then the service restarts with it
-ai-review admin configuration revisions                     # the history
-```
-
-`set` refuses the file if someone changed the settings after your `get`, so no change is lost. The service
-checks the new settings, including its secrets and the model's variables, and restarts with them. Reviews that
-are running finish their current step and continue after the restart. If the service cannot start with the new
-settings, it goes back to the previous revision, and `set --wait` says why.
-
-Choose one way to change settings. With Helm, changing `defaults.yaml` and running `helm upgrade` with
-`--set-file seedDefaults=defaults.yaml` also works; with Docker Compose, so does changing `defaults.yaml` next to
-`compose.yaml` and running `docker compose up -d`. A changed file replaces whatever was set through the admin
-command.
-
-#### Administer the service
-
-Administrators run `ai-review admin` from their own machine, with the image or a local install. It needs:
-
-| Variable | Value |
-|---|---|
-| `GITLAB_URL` | Your GitLab's address |
-| `GITLAB_TOKEN` | The administrator's own personal access token: scope `read_user`; scope `api` and the Maintainer role for `webhooks sync` |
-| `AI_REVIEW_SERVICE_URL` | The service's address |
-| `GITLAB_WEBHOOK_SECRET` | Only for `webhooks sync`: the same secret the service has |
-
-The administrator's GitLab username must be in the service's `AI_REVIEW_ADMINS`. For example, with the image:
-
-```sh
-docker run --rm --env-file admin.env -v "$PWD:/w" -w /w --user "$(id -u):$(id -g)" \
-  <reviewer image>:<image tag> ai-review admin configuration get --output defaults.yaml
-```
-
-`admin.env` holds the variables above, one `NAME=value` per line; keep it private.
 
 ### Project settings: `ai-review-rules.yaml`
 
@@ -1860,8 +1268,8 @@ For operators:
 
 | Task | Tier 1 | Tier 2 |
 |---|---|---|
-| Use another model of the same provider | Change `AI_REVIEW_MODEL` | `model.model`, then `ai-review admin configuration set` |
-| Use another provider | Change `AI_REVIEW_MODEL_ADAPTER`, `AI_REVIEW_MODEL` and the provider's variables | Add the new key to the secrets and restart; then change `model` and `network.allowed_hosts` and `configuration set` |
+| Use another model of the same provider | Change `AI_REVIEW_MODEL` | `model.model` in `/opt/ai-review/defaults.yaml`, then the setup script's `--upgrade` |
+| Use another provider | Change `AI_REVIEW_MODEL_ADAPTER`, `AI_REVIEW_MODEL` and the provider's variables | Change `model` and `network.allowed_hosts` in `/opt/ai-review/defaults.yaml`, then `--upgrade` with the new key in `AI_REVIEW_MODEL_API_KEY` |
 | Allow larger reviews | `AI_REVIEW_MAX_INPUT_TOKENS`. A review takes at most 30 minutes; a `timeout` of the AI review jobs below 33 minutes shortens it | `budget.per_review` |
 | Limit the spending per day | The provider's spend limit | `budget.daily` |
 | More reviews at the same time | The runner's `limit` | `concurrency.max_reviews`, with more memory for the container |
@@ -1878,7 +1286,9 @@ for each open finding, the MR's change around it; the model fetches any other co
 changed only because the target branch was merged into the MR are left out. After a rebase or force-push the
 last reviewed commit is gone, so the MR gets a full review. When a review is partial because the MR is too
 large to read whole, the files it could not read closely are remembered in the review's state, and the next
-review reads them with their whole change — also a rerun or "review now" without new commits.
+review reads them with their whole change — also a rerun or "review now" without new commits. "Review now"
+on a commit that was already reviewed reviews the last review's changes again; a pipeline rerun on it only
+checks the open findings.
 
 **What blocks.** A finding at or above `gate.fail_on` (default `high`) that is open. A finding stops
 blocking when the reviewer sees the problem is gone and resolves its thread ("✅ Fixed in …"), when the
@@ -1900,22 +1310,26 @@ author, so nobody else sees it, and the next pipeline still reviews only what is
 
 #### Disputing a finding
 
-If a finding is wrong, or a risk your team accepts, reply in its thread why it needs no fix, then resolve the
-thread and rerun the pipeline. The next review reads your reply, the finding and the code around it, together
-with your team rules:
+If a finding is wrong, or a risk your team accepts, reply in its thread why it needs no fix. You may also
+resolve the thread. The next review (the next pipeline, or **review now**) reads your reply, the finding and the
+code around it, together with your team rules:
 
 - **The reason holds:** the finding is accepted and never raised again in this MR. The reviewer replies
-  "👍 Accepted: …" and the thread stays resolved.
-- **The reason does not hold:** the reviewer reopens the thread once and replies why ("↩️ Reopened: the reason
-  given does not hold. …"). The finding stays open. If you still disagree, resolve the thread again: the
-  finding is then accepted, and the reviewer does not argue a second time.
-- **No reply:** the reviewer reopens the thread and asks for the reason. This happens each time the thread is
-  resolved without a reply.
+  "👍 Accepted: …" and resolves the thread.
+- **The reason does not hold:** the reviewer replies why ("↩️ The reason given does not hold. …"); a thread
+  you had resolved is reopened ("↩️ Reopened: …"). The finding stays open. If you still disagree, resolve the
+  thread: the finding is then accepted, and the reviewer does not argue a second time.
+- **Your reply gives no reason** (a question, "will fix"): an open thread gets no answer, and the finding stays
+  open.
+- **Resolved without a reply:** the reviewer reopens the thread and asks for the reason. This happens each time
+  the thread is resolved without a reply.
+
+The reviewer answers a reply once: it judges a thread again only after someone replies there again.
 
 A reason that holds says why the problem is not real (the value is test data, the path cannot be reached), where
 it is handled instead, or that it is a trade-off your team rules allow. "Later" or "not important" does not hold
 for a critical or high finding. Judging the replies is one small model call per review, made only when a
-person resolved a thread with a reply. Deleting a thread accepts its finding at once: there is nothing left to
+person replied in or resolved a thread since the reviewer's last word there. Deleting a thread accepts its finding at once: there is nothing left to
 reopen.
 
 **Secrets that are test data.** GitLab Secret Detection reports any value that has the shape of a key. The
@@ -1935,7 +1349,7 @@ never block. Tier 1 does not review fork MRs. In Tier 2 a member with the Develo
 
 | How | What it does | Tier |
 |---|---|---|
-| The manual job **ai-review: review now** | Checks the open findings and reviews the commits since the last review | 1 and 2 |
+| The manual job **ai-review: review now** | Reviews the commits since the last review and checks the open findings. Without new commits it reviews the last review's changes again, and answers new replies in the threads | 1 and 2 |
 | The comment `/ai-review` | The same | 2 |
 | The comment `/ai-review full` | Reviews the whole MR again | 2 |
 | The comment `/ai-review retry` | Continues the last failed or partial review where it stopped | 2 |
@@ -2015,7 +1429,7 @@ error in the job log (Tier 1) or the service log (Tier 2).
 | `docker compose up` fails with `failed to bind host port 127.0.0.1:8080/tcp: address already in use` | Tier 2 with Docker Compose: another program on the machine listens on port 8080, for example a GitLab installed on the same machine. Choose a free port, for example `export AI_REVIEW_HOST_PORT=8090`, run `docker compose up -d` again, and point the reverse proxy at `127.0.0.1:8090`. Keep the variable exported for every `docker compose` command in the folder. The failed start left only an empty network and volumes, which the next start reuses |
 | `/readyz` answers 503 | The service is starting or stopping; its log says which |
 | CI jobs get 401 from the service: `The ID token was not issued by …` | The service checks ID tokens against `GITLAB_URL`. If it reaches GitLab at another address than GitLab's own (`external_url`), for example an IP address in WSL, set `AI_REVIEW_OIDC_ISSUER` to GitLab's own address: `curl <GITLAB_URL>/.well-known/openid-configuration` prints it as `issuer` |
-| `/ai-review` comments do nothing | The project has no webhook (`ai-review admin webhooks sync`), or GitLab may not call private addresses (see [Tier 2, step 13](#tier-2-step-13-forward-comments-to-the-service)) |
+| `/ai-review` comments do nothing | The project has no webhook (the setup script's `--webhook-group`, then `--upgrade` for projects added since), or GitLab may not call private addresses (see [Tier 2, step 10](#tier-2-step-10-comment-commands)) |
 | `ai-review config validate` lists problems | Each line names the file, the line and the setting. A value that looks like a secret is refused: put the secret in an environment variable and name it in an `_env` setting |
 
 ## Command reference
@@ -2026,24 +1440,22 @@ for example `docker run --rm <reviewer image>:<image tag> ai-review --help`. `--
 | Command | What it does |
 |---|---|
 | `ai-review ci-template [--image <reviewer image>:<image tag>]` | Prints the AI review jobs for your project's `.gitlab-ci.yml`, with the image filled in |
-| `ai-review deploy-files compose\|helm --output <folder>` | Tier 2: writes the Docker Compose bundle or the Helm chart into a new or empty folder |
+| `ai-review deploy-files --output <folder>` | Tier 2: writes the setup scripts (`setup/`), the Docker Compose bundle (`compose/`) and the Helm chart (`helm/ai-review/`) into a new or empty folder |
 | `ai-review ci [--on-demand]` | What the AI review jobs run. Reviews in the job (Tier 1), or asks the service when `AI_REVIEW_SERVICE_URL` is set (Tier 2). `--on-demand`: a review that never blocks |
 | `ai-review run` | Tier 1: reviews an MR. In a CI job every option has its default from GitLab's variables. Options: `--project <id or path>`, `--mr <number>`, `--sha <commit>`, `--on-demand`, `--dry-run` (print the review instead of posting it), `--job-timeout <seconds>`, `--pipeline <id>` (whose Secret Detection and other analyser reports to read) |
 | `ai-review submit` | Tier 2: asks the service for a review. Options: `--project`, `--mr`, `--sha`, `--on-demand`, `--full` (with `--on-demand`: the whole MR), `--wait`, `--job-timeout` |
 | `ai-review config validate <file> [--kind defaults\|project]` | Checks a settings file or a project settings file without contacting anything |
-| `ai-review config init` | Writes the Tier 2 settings file (see [Write the file](#write-the-file)) |
+| `ai-review config init` | Writes the Tier 2 settings file; the setup scripts use it (see [Write the file](#write-the-file)) |
 | `ai-review config show` | Prints the settings a review gets. Settings come from `--defaults <file>` or `AI_REVIEW_DEFAULTS_FILE` (Tier 2), else from the Tier 1 variables. Add a project with `--project-file <file>`, or read an MR from GitLab with `--project <path> --mr <number>` (needs `GITLAB_URL` and `GITLAB_API_TOKEN`). `--label <label>` and `--full` show the effect of a label or of `/ai-review full` |
-| `ai-review admin configuration get [--output <file>]` | Tier 2: the active settings file |
-| `ai-review admin configuration set <file> [--wait]` | Tier 2: replaces the settings; `--wait` waits until the service runs with them or refused them |
-| `ai-review admin configuration revisions` | Tier 2: every revision, newest first |
-| `ai-review admin configuration revision <number>` | Tier 2: one revision |
-| `ai-review admin webhooks sync [--group <group>] [--dry-run]` | Tier 2: adds the comment webhook to every enabled project |
-| `ai-review admin report --from <YYYY-MM-DD> --to <YYYY-MM-DD> [--project <id>]` | Tier 2: reviews, gate checks, findings and tokens of a period, as JSON |
 | `ai-review serve` | Tier 2: runs the service. It refuses to start outside a hardened container |
 | `ai-review secrets check` | Tier 2: loads every secret the service needs and prints each name with `ok` or its problem |
 
-Exit codes: `0` passed or done, `1` blocked (or an invalid file, or a refused change), `2` a problem of the
-environment, the network or the reviewer itself.
+Exit codes: `0` passed or done, `1` blocked (or an invalid file), `2` a problem of the environment, the
+network or the reviewer itself.
+
+The setup scripts (`setup-compose.sh`, `setup-k8s.sh`, `setup-aws.sh`) take `--install`, `--upgrade` or
+`--uninstall` and the options of [Tier 2, step 6](#tier-2-step-6-run-the-setup-script); `--help` lists them.
+They exit `0` when done and `2` with the reason otherwise.
 
 ## API reference (Tier 2)
 
@@ -2054,22 +1466,14 @@ repository; a running service serves it at `/v1/openapi.json`. `/healthz` answer
 | Method | Path | What it does | Who may call it |
 |---|---|---|---|
 | POST | `/v1/projects/{project_id}/merge-requests/{mr_iid}/gate-checks` | A pipeline's review: pass, block, or review first | A CI job, with its ID token |
-| GET | `/v1/gate-checks/{check_id}` | The outcome of a gate check; `?wait=` waits up to 60 seconds | The CI job of that MR, or an administrator |
-| GET | `/v1/projects/{project_id}/merge-requests/{mr_iid}/gate` | The MR's gate | The CI job of that MR, or an administrator |
-| POST | `/v1/reviews` | A review on request; never blocks | The CI job of that MR, or an administrator |
-| GET | `/v1/reviews` | Reviews, newest first | An administrator |
-| GET | `/v1/reviews/{review_id}` | One review; `?wait=` waits up to 60 seconds | The CI job of that MR, or an administrator |
-| POST | `/v1/reviews/{review_id}/attempts` | Retry a review where it stopped | An administrator |
+| GET | `/v1/gate-checks/{check_id}` | The outcome of a gate check; `?wait=` waits up to 60 seconds | The CI job of that MR |
+| GET | `/v1/projects/{project_id}/merge-requests/{mr_iid}/gate` | The MR's gate | The CI job of that MR |
+| POST | `/v1/reviews` | A review on request; never blocks | The CI job of that MR |
+| GET | `/v1/reviews/{review_id}` | One review; `?wait=` waits up to 60 seconds | The CI job of that MR |
 | POST | `/v1/gitlab-events` | GitLab's webhook for comments | GitLab, with the webhook secret |
-| GET | `/v1/configuration` | The active settings file | An administrator |
-| PUT | `/v1/configuration` | Replace the settings; the service restarts with them | An administrator |
-| GET | `/v1/configuration/revisions` | Every revision, newest first | An administrator |
-| GET | `/v1/configuration/revisions/{number}` | One revision; `?wait=` until it is active or refused | An administrator |
-| GET | `/v1/report` | Reviews, gate checks, findings and tokens of a period | An administrator |
 
-A CI job authenticates with its GitLab ID token (`Authorization: Bearer`, audience `ai-review`). An
-administrator authenticates with their own GitLab token (`Authorization: Bearer`) and must be listed in
-`AI_REVIEW_ADMINS`.
+A CI job authenticates with its GitLab ID token (`Authorization: Bearer`, audience `ai-review`). The service has
+no administrator API: it is installed, configured and changed with the setup scripts.
 
 ## Security, sizing and network
 
@@ -2148,9 +1552,9 @@ reviewer from a delivered image do not need it.
 |---|---|
 | `Dockerfile` | The reviewer image. Target `runtime` is the image to deliver |
 | `ai_review/ci_jobs.yml` | The AI review jobs that `ai-review ci-template` prints |
-| `deploy/helm/ai-review/` | The Helm chart; `values.yaml` describes every value. Shipped in the image (`ai-review deploy-files helm`) |
-| `deploy/compose/` | The Docker Compose bundle: `compose.yaml`, `service.env.example`, `Caddyfile.example`. Shipped in the image (`ai-review deploy-files compose`) |
-| `deploy/aws/README.md` | Notes for AWS |
+| `deploy/setup/` | The Tier 2 setup scripts `setup-compose.sh`, `setup-k8s.sh`, `setup-aws.sh` (with `common.sh` and `webhooks.py`) |
+| `deploy/compose/` | The Docker Compose bundle: `compose.yaml`, `Caddyfile.example` |
+| `deploy/helm/ai-review/` | The Helm chart; `values.yaml` describes every value |
 | `ai-review-rules.yaml` | The source's own project settings, used when its own merge requests are reviewed |
 | `openapi.json` | The service's API description |
 | `Makefile`, `.env.example` | Build and deploy commands and their parameters (below) |
@@ -2187,7 +1591,7 @@ image tag once, give it on the command line: `make image image-scan image-push I
 
 `make help` lists the targets. Each target takes its parameters from the file `.env.local` in the root of the
 source code. Create it from the template (`cp .env.example .env.local`) and fill in what the targets you use
-need. It is ignored by Git and holds no secrets: the targets read secrets from the files it names. A value on the
+need. It is ignored by Git and holds no secrets. A value on the
 command line wins over the file (`make image IMAGE_TAG=dev`), and the file wins over environment variables. A
 target stops and names any parameter it needs that is missing. On Windows, the Docker targets run in the WSL
 distribution `WSL_DISTRO`, and paths in `.env.local` are paths in that distribution.
@@ -2198,15 +1602,9 @@ distribution `WSL_DISTRO`, and paths in `.env.local` are paths in that distribut
 | `image-scan` | Scans it with Trivy (`TRIVY_IMAGE`); fails on a HIGH or CRITICAL vulnerability that has a fix |
 | `image-push` | Tags it as `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG` and pushes it (run `docker login` first), then prints `pushed <registry>/<name>:<image tag>` |
 | `image-ci` | For the pipeline: builds with BuildKit without a Docker daemon into `image.tar`, and scans it into `trivy-report.json` |
-| `defaults-file` | Tier 2: writes the settings file `DEFAULTS_FILE` with `ai-review config init`; never overwrites. Its folder must exist |
-| `config-validate` | Tier 2: checks the settings file `DEFAULTS_FILE` |
-| `compose-up` | Tier 2: starts or updates the Compose service in `COMPOSE_DIR` and waits until it is healthy |
-| `compose-down` | Tier 2: stops it; the data volume is kept |
-| `compose-check` | Tier 2: `ai-review secrets check` in the service's container |
-| `compose` | Tier 2: any `docker compose` command, e.g. `make compose ARGS="logs -f"` |
-| `helm-deploy` | Tier 2: installs or upgrades the chart |
-| `helm-uninstall` | Tier 2: uninstalls the chart; the volume is kept |
-| `admin` | Tier 2: the admin command, e.g. `make admin ARGS="configuration get --output defaults.yaml"` |
+| `service-install` | Tier 2: `deploy/setup/setup-SETUP.sh --install --image <the deployed image> SETUP_ARGS` |
+| `service-upgrade` | Tier 2: the same with `--upgrade`: applies `/opt/ai-review/defaults.yaml`, the image, env and secrets; restarts |
+| `service-uninstall` | Tier 2: the same with `--uninstall`; the data and `/opt/ai-review/defaults.yaml` are kept |
 | `openapi` | Writes `openapi.json` from the code |
 | `sync`, `lint`, `format`, `test-unit`, `test-functional`, `test-integration`, `test-all` | Development: dependencies, checks and tests |
 
@@ -2220,18 +1618,12 @@ The parameters in `.env.local`:
 | `IMAGE_REGISTRY` | `image-push`, deploying targets | The registry path, e.g. `registry.example.com/platform`. Empty: the local image only |
 | `TRIVY_IMAGE` | `image-scan`, `image-ci` | Trivy's image, e.g. `aquasec/trivy:0.77.0` |
 | `DEPLOY_IMAGE` | deploying targets | The exact reviewer image to run, e.g. `registry.example.com/platform/ai-review@sha256:<digest>`. Empty: `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, or the local image without a registry |
-| `DEFAULTS_FILE` | `defaults-file`, `config-validate` | The path of the Tier 2 settings file, e.g. `/opt/ai-review/defaults.yaml` |
-| `MODEL_ADAPTER`, `MODEL_NAME` | `defaults-file` | `config init`'s `--adapter` and `--model` |
-| `VERIFIER_MODEL`, `MODEL_REGION`, `MODEL_ENDPOINT_HOST`, `MODEL_CONTEXT_WINDOW` | `defaults-file` | `config init`'s `--verifier-model`, `--region`, `--endpoint-host`, `--context-window`; each only when set |
-| `COMPOSE_DIR` | `compose*` | Your copy of `deploy/compose`, with `service.env` and `defaults.yaml` |
-| `AI_REVIEW_HOST_PORT` | `compose*` | The port on 127.0.0.1. Empty: `8080` |
-| `HELM`, `HELM_RELEASE`, `HELM_NAMESPACE`, `HELM_VALUES` | `helm-*` | The helm command, the release name, the namespace and your values file |
-| `ADMIN_ENV_FILE` | `admin` | The file with the [admin command's variables](#administer-the-service) |
-| `ADMIN_WORK_DIR` | `admin` | The folder the admin command reads and writes files in |
-| `HOST_USER` | `admin`, `defaults-file` | Your `uid:gid` (`id -u`, `id -g`), so the files they write are yours |
+| `SETUP` | `service-*` | The platform: `compose`, `k8s` or `aws` |
+| `SETUP_ARGS` | `service-install`, `service-upgrade` | The script's options besides `--image`, e.g. `--gitlab-url https://gitlab.example.com --adapter openai --model <model id>` |
 
-The deploying targets (`defaults-file`, `config-validate`, `compose*`, `helm-deploy`, `admin`) run
-`DEPLOY_IMAGE` if it is set, else `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, else the local `IMAGE_NAME:IMAGE_TAG`.
+The `service-*` targets deploy `DEPLOY_IMAGE` if it is set, else `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, else the
+local `IMAGE_NAME:IMAGE_TAG`. The scripts read secrets from the environment or ask for them; no secret passes
+through make or `.env.local`.
 
 ### The source's own pipeline
 

@@ -6,14 +6,47 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 
 ## Unreleased
 
+### Removed
+
+- **The admin command and the administrator API (Tier 2).** `ai-review admin` (configuration, webhooks sync,
+  report), the endpoints `/v1/configuration*`, `/v1/report`, `GET /v1/reviews` and
+  `POST /v1/reviews/{id}/attempts`, and `AI_REVIEW_ADMINS` are gone. A failed review is retried with the CI job
+  or the comment `/ai-review retry`.
+- **Changing the settings while the service runs.** The service reads `defaults.yaml` at start, and only then: no
+  revisions on the volume, no restart in place, no roll-back to a previous revision. A change is applied by the
+  setup script's `--upgrade`, which checks the file first and restarts the service.
+- **`deploy/compose/README.md`, `service.env.example` and `deploy/aws/README.md`**: the setup scripts write the
+  files, and their `--help` and the README describe them.
+
+### Added
+
+- **Setup scripts for Tier 2:** `deploy/setup/setup-compose.sh`, `setup-k8s.sh` and `setup-aws.sh`, each with
+  `--install`, `--upgrade` and `--uninstall`. They keep the settings file in `/opt/ai-review/defaults.yaml`, read
+  secrets from the environment or ask for them, start or restart the service, and create the projects' comment
+  webhooks (`--webhook-group`; active projects only, since a project scheduled for deletion refuses one, and
+  GitLab's reason is shown when one is refused). `ai-review deploy-files --output <folder>` writes them with the
+  bundle and the
+  chart; `make service-install`, `service-upgrade` and `service-uninstall` run them.
+
 ### Fixed
 
-- **`ai-review admin webhooks sync` leaves out projects scheduled for deletion.** GitLab still lists them, and
-  refused every webhook with a bare 403. The command now asks GitLab for active projects only, and a refused
-  webhook shows GitLab's reason next to the status, for example `(403: 403 Forbidden)`.
+- **"Review now" on an already reviewed commit reviews it again.** Before, it had no diff and only rechecked the
+  open findings from their title, so the model called 11 Secret Detection findings obsolete ("No longer
+  applies") at the very commit they were raised on. It now reviews the last review's range again (kept in the
+  MR's state; the whole MR diff for an MR reviewed before this version). A pipeline rerun still only rechecks.
+- **A recheck reads the whole finding and the replies.** The model gets the finding as it was posted and what
+  people replied in its thread, is no longer told that its code changed, and knows that `[REDACTED: …]` is a
+  hidden secret, not removed code.
 
 ### Changed
 
+- **Helm: `seedDefaults` is now `defaults`**, mounted at `/config/defaults.yaml`; Compose mounts it there too, and
+  reads the image, port and listen address from `.env` (`AI_REVIEW_LISTEN` is new).
+
+- **A reply in an open thread is answered.** Reply why a finding needs no fix, without resolving the thread,
+  and the next review judges it: "👍 Accepted: …" (and the thread resolved) when the reason holds, "↩️ The
+  reason given does not hold. …" when it does not. Resolving the thread afterwards still accepts the finding.
+  A reply that gives no reason, such as a question, gets no answer.
 - **The image carries the Compose bundle and the Helm chart.** `ai-review deploy-files compose|helm --output
   <folder>` writes them out, so the reviewer image is all an installation needs.
 - **Helm: the secrets follow `secrets.provider` of the settings file.** `environment` needs `existingSecret`,

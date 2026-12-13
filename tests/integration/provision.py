@@ -388,17 +388,19 @@ def remove(settings: Settings) -> None:
 
 
 def webhooks(settings: Settings) -> int:
-    """The Tier 2 projects' webhooks, made by the product's own command (design §8.4) as the administrator."""
+    """The Tier 2 projects' webhooks, made by the setup scripts' own helper (deploy/setup/webhooks.py) with
+    the maintainer's token, as an installation does."""
     state = settings.load()
     env = {
         **os.environ,
         "GITLAB_URL": settings.gitlab,
-        "GITLAB_TOKEN": state["users"]["ops"]["token"],
-        "GITLAB_WEBHOOK_SECRET": state["webhook_secret"],
-        "AI_REVIEW_SERVICE_URL": settings.service,
+        "GITLAB_MAINTAINER_TOKEN": state["users"]["ops"]["token"],
+        "GROUP": f"{settings.group}/tier2",
+        "HOOK_URL": f"{settings.service}/v1/gitlab-events",
+        "HOOK_SECRET": state["webhook_secret"],
     }
-    command = ["ai-review", "admin", "webhooks", "sync", "--group", f"{settings.group}/tier2"]
-    return subprocess.run(command, env=env).returncode
+    helper = Path(__file__).resolve().parents[2] / "deploy" / "setup" / "webhooks.py"
+    return subprocess.run([sys.executable, str(helper), "add"], env=env).returncode
 
 
 def main(argv: list[str]) -> int:

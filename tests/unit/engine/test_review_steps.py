@@ -307,6 +307,32 @@ async def test_rechecking_open_findings(make_context: MakeContext, repo: Path) -
     assert request.model == "v" and "## Earlier findings to recheck\n### O1\n" in request.messages[0].text
 
 
+async def test_a_recheck_shows_the_finding_as_posted_and_the_replies(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """UAT 2026-12-12: the model rechecked 11 Secret Detection findings from their title and a one-line
+    evidence, was told their code had changed, and called them obsolete at the commit they were raised on. It
+    now reads the finding as posted and what people replied, and no premise is stated."""
+    prepared = await _prepared(repo)
+    secret = _open(
+        "services/pipeline/db.py", "AWS Access Key ID in services/pipeline/db.py line 2, commit abc"
+    ).model_copy(
+        update={
+            "note": "GitLab Secret Detection found a secret. It is in the Git history even if a later commit "
+            "removes it.",
+            "replies": ("@dev: This is a fake generated test key.",),
+        }
+    )
+    prepared = prepared.model_copy(update={"open_findings": (secret,)})
+    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    await _verify(_with_scope(make_context(adapter), prepared), prepared, [])
+    (request,) = adapter.requests
+    sent = request.messages[0].text
+    assert "It is in the Git history even if a later commit removes it." in sent
+    assert "@dev: This is a fake generated test key." in sent
+    assert "whose code changed" not in request.system and "[REDACTED: <rule>]" in request.system
+
+
 async def test_an_open_secret_that_now_looks_like_a_placeholder_is_resolved_by_code(
     make_context: MakeContext, repo: Path
 ) -> None:

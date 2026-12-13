@@ -6,6 +6,7 @@ critical finding that names file, line, commit and rule, design §3.7) and draws
 scope step.
 """
 
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -83,9 +84,25 @@ def open_findings(state: ReviewState | None, threads: Sequence[BotThread]) -> li
                 key=tracked.key,
                 evidence=tracked.evidence,
                 has_thread=tracked.has_thread,
+                note=_visible(by_finding[finding_id].body) if finding_id in by_finding else "",
+                replies=tuple(
+                    f"@{n.author}: {_visible(n.body)}"
+                    for n in (by_finding[finding_id].replies if finding_id in by_finding else ())
+                    if not n.by_bot and _visible(n.body)
+                ),
             )
         )
     return found
+
+
+_HIDDEN = re.compile(r"<!--.*?-->", re.DOTALL)
+NOTE_CHARS = 2_000  # the finding's note and each reply, cut
+
+
+def _visible(body: str) -> str:
+    """A note as people read it: hidden markers and details left out, cut to ``NOTE_CHARS``."""
+    text = _HIDDEN.sub("", body).strip()
+    return text if len(text) <= NOTE_CHARS else text[: NOTE_CHARS - 1] + "…"
 
 
 def _object(value: Any) -> dict[str, Any]:
@@ -234,12 +251,20 @@ async def prepare(
     state: ReviewState | None,
     threads: Sequence[BotThread],
     secret_report: AnalyserReport | None,
+    again: bool = False,
 ) -> Prepared:
+    """``again``: a review on request ("review now", ``/ai-review``). On a commit already reviewed it reviews
+    the last review's range again — where that diff began, else the whole MR — instead of only rechecking
+    (user decision 2026-12-12: without a diff the model rechecked findings blind)."""
     head = workspace.head_sha
     last = state.last_reviewed_sha if state is not None else None
     unread = set(state.unread) if state is not None else set()
     if full or last is None or not await workspace.is_ancestor(last):
         kind, base = "full", workspace.merge_base
+    elif last == head and not unread and again:
+        previous = state.last_reviewed_base if state is not None else None
+        known = previous is not None and previous != head and await workspace.is_ancestor(previous)
+        kind, base = "repeat", previous if known and previous is not None else workspace.merge_base
     elif last == head and not unread:
         kind, base = "recheck_only", head
     else:  # new commits, or files a partial review left unread on this very commit
@@ -247,7 +272,7 @@ async def prepare(
     changed = [] if kind == "recheck_only" else await workspace.changed_files(base, head)
     from_target: list[str] = []
     carried: list[str] = []
-    if kind == "re_review":
+    if kind in ("re_review", "repeat") and base != workspace.merge_base:
         # since the last review, but part of the MR's own diff: a target branch merged into the MR brings
         # changes of files the MR does not change (they are not reviewed), and its merge base moves with it
         own = {f.path: f for f in await workspace.changed_files(workspace.merge_base, head)}

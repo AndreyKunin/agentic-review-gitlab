@@ -259,6 +259,7 @@ async def run_whole_review(
             state=state,
             threads=threads,
             secret_report=secret_report,
+            again=config.again,
         ),
     )
     review_data = prepared.review
@@ -546,7 +547,9 @@ async def run_gate_check(
             plan.outcome, plan.decision, gate_message(plan.message_id, outcome=plan.outcome)
         )
     changes_gate = not on_demand and plan.review != "advisory"
-    config = dataclasses.replace(review_config, full=review_config.full or plan.review == "full")
+    config = dataclasses.replace(
+        review_config, full=review_config.full or plan.review == "full", again=on_demand
+    )
     started_ms = clock.monotonic_ms()
     progress.say(
         progress.start_line(

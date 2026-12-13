@@ -39,7 +39,9 @@ def fixed(env: Harness, mr):  # type: ignore[no-untyped-def]
 def test_f_gate_01_the_first_pipeline_blocks(service: Harness) -> None:
     mr = blocked(service)
     assert len(service.threads(mr)) == 2 and BLOCKED in (service.summary(mr) or "")
-    gate = service.service_api("GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate").json()
+    gate = service.service_api(
+        "GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate", mr=mr
+    ).json()
     assert gate["state"] == "blocked" and len(gate["blocking_findings"]) == 1
     assert service.state_block(mr)["gate"] == "blocked"  # type: ignore[index]
 
@@ -124,14 +126,15 @@ def test_f_gate_13_an_outage_is_a_warning_and_the_retry_resumes(service: Harness
     mr = service.mr()
     job = service.submit(mr)
     assert job.code == 2 and "was unavailable during step 'verify'" in job.out
-    gate = service.service_api("GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate").json()
+    gate = service.service_api(
+        "GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate", mr=mr
+    ).json()
     assert gate["state"] == "none"
     reviews = sum("Review step: review" in str(r) for r in service.llm_requests())
     service.llm.post("/_emu/reset")
     service.scenario(SCENARIO)
-    (review,) = service.reviews(mr)
-    retried = service.service_api("POST", f"/v1/reviews/{review['id']}/attempts")
-    assert retried.status_code == 202
+    service.hook(mr)
+    service.command(mr, "/ai-review retry")  # the retry the failure message offers, besides the CI job
     (done,) = service.wait_reviews_done(mr)
     assert done["status"] == "succeeded" and done["attempts"] == 2
     requests = [str(r) for r in service.llm_requests()]
@@ -191,7 +194,9 @@ def test_f_cmd_01_a_comment_reviews_and_the_gate_stays(service: Harness) -> None
     (review,) = service.wait_reviews_done(mr)
     assert (review["kind"], review["status"], review["requested_by"]) == ("on_demand", "succeeded", "dev")
     assert len(service.threads(mr)) == 2
-    gate = service.service_api("GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate").json()
+    gate = service.service_api(
+        "GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate", mr=mr
+    ).json()
     assert gate["state"] == "none"
 
 
@@ -329,7 +334,7 @@ def test_f_api_contract_over_the_network(service: Harness) -> None:
     document = service.service_api("GET", "/v1/openapi.json", token=None).json()
     assert document["openapi"].startswith("3.1")
     assert "/v1/projects/{project_id}/merge-requests/{mr_iid}/gate-checks" in document["paths"]
-    assert service.service_api("GET", "/v1/reviews", token="dev-token").status_code == 403
+    assert service.service_api("GET", "/v1/reviews", token="dev-token").status_code == 405  # no admin list
     assert service.service_api("GET", "/healthz", token=None).json() == {"status": "ok"}
 
 
@@ -338,8 +343,8 @@ def test_f_sec_06_a_second_review_returns_the_active_one(service: Harness) -> No
     service.llm_faults({"kind": "slow", "delay_s": 3, "times": 1})
     mr = service.mr()
     body = {"project_id": mr.project_id, "merge_request_iid": mr.iid}
-    first = service.service_api("POST", "/v1/reviews", json=body)
-    second = service.service_api("POST", "/v1/reviews", json={**body, "full": True})
+    first = service.service_api("POST", "/v1/reviews", mr=mr, json=body)
+    second = service.service_api("POST", "/v1/reviews", mr=mr, json={**body, "full": True})
     assert (first.status_code, second.status_code) == (202, 200) and first.json()["id"] == second.json()["id"]
     service.wait_reviews_done(mr)
 
@@ -380,7 +385,9 @@ def test_f_sec_10_a_developer_of_the_target_asks_for_a_fork_review(service: Harn
     service.command(mr, "/ai-review")
     (review,) = service.wait_reviews_done(mr)
     assert review["status"] == "succeeded" and len(service.threads(mr)) == 2
-    gate = service.service_api("GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate").json()
+    gate = service.service_api(
+        "GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate", mr=mr
+    ).json()
     assert gate["state"] == "none"  # advisory
 
 
@@ -462,7 +469,7 @@ def test_f_sec_14_a_waiting_checks_review_reads_its_reports_after_a_restart(serv
     pipeline = service.pipeline(mr, head, {"secret_detection": {"secret_detection": report}})
     body = {"project_id": mr.project_id, "merge_request_iid": mr.iid}
     # a review runs first: asked without a pipeline, it reads the MR's head pipeline's reports
-    assert service.service_api("POST", "/v1/reviews", json=body).status_code == 202
+    assert service.service_api("POST", "/v1/reviews", mr=mr, json=body).status_code == 202
     path = f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate-checks"
     check = service.service_api(
         "POST",
@@ -472,10 +479,10 @@ def test_f_sec_14_a_waiting_checks_review_reads_its_reports_after_a_restart(serv
     )
     assert check.status_code == 202 and check.json()["decision"] is None  # waits for its turn
     service.kill_and_restart_service()
-    final = service.service_api("GET", f"/v1/gate-checks/{check.json()['id']}?wait=60").json()
+    final = service.service_api("GET", f"/v1/gate-checks/{check.json()['id']}?wait=60", mr=mr).json()
     for _ in range(5):
         if final["status"] == "finished":
             break
-        final = service.service_api("GET", f"/v1/gate-checks/{check.json()['id']}?wait=60").json()
+        final = service.service_api("GET", f"/v1/gate-checks/{check.json()['id']}?wait=60", mr=mr).json()
     assert final["status"] == "finished", final
     assert value not in json.dumps(service.llm_requests())

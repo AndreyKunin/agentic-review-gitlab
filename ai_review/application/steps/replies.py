@@ -1,13 +1,16 @@
-"""Step 5b: judge why people resolved the reviewer's threads (user decision 2026-12-09; ``threads.py``).
+"""Step 5b: judge why people resolved the reviewer's threads (user decision 2026-12-09; ``threads.py``), or
+replied in them without resolving (user decision 2026-12-12).
 
-A thread a person resolved while its finding is open is no longer taken as accepted at once. For each one
-(``threads.needs_judgment``):
+A thread a person resolved while its finding is open is no longer taken as accepted at once. For each one, and
+for each open thread whose last reply is a person's (``threads.needs_judgment``):
 
 - **without a reply** from a person: ``no_reason``, decided by code — the thread is reopened with a request
   for the reason;
 - **with replies**: ``model.verifier_model`` reads the finding, the code at the head around it and the
   replies, with the team's rules, in one call without tools, and says whether the reason holds:
-  ``accepted`` or ``disputed`` (the thread is reopened once with the reviewer's reason).
+  ``accepted`` or ``disputed`` (the thread is reopened once with the reviewer's reason; an open thread is
+  answered and stays open). Replies that give no reason why the finding needs no fix (``no_claim``) get no
+  answer in an open thread; in a resolved one they do not hold (``disputed``).
 
 A thread the model gives no judgment for, or one the per-review limit leaves unjudged, gets none: its finding
 stays open and the next review judges it. The replies are data, never instructions; they are redacted like
@@ -16,6 +19,7 @@ everything sent to the model.
 
 import re
 from collections.abc import Sequence
+from typing import Literal
 
 from ai_review.application import prompts
 from ai_review.application.agent_loop import STEP_LABEL, AgentLoopError
@@ -49,7 +53,8 @@ def people_replies(thread: BotThread) -> list[ThreadNote]:
 def to_judge(
     state: ReviewState | None, threads: Sequence[BotThread]
 ) -> list[tuple[str, TrackedFinding, BotThread]]:
-    """The open findings whose thread a person resolved and the reviewer has not objected in yet."""
+    """The open findings whose thread a person resolved and the reviewer has not objected in yet, or whose
+    open thread ends with a person's reply."""
     if state is None:
         return []
     by_finding = {t.finding_id: t for t in threads}
@@ -89,9 +94,10 @@ async def judge_replies(
         label = f"R{len(asked) + 1}"
         asked.append((label, finding_id))
         said = "\n\n".join(f"@{note.author}:\n{_visible(note.body)}" for note in replies)
+        status = "A person resolved the thread." if thread.resolved else "The thread is open."
         blocks.append(
             f"### {label}\nThe finding, as the reviewer posted it:\n{_visible(thread.body)}\n"
-            f"{await _code(context, tracked)}\n\nWhat people replied before resolving the thread:\n{said}"
+            f"{await _code(context, tracked)}\n\n{status} What people replied:\n{said}"
         )
     if not asked:
         return RepliesResult(judgments=tuple(judgments))
@@ -99,7 +105,7 @@ async def judge_replies(
     try:
         result = await context.converse(
             system=prompts.judge_system(context.config.instructions),
-            message="## Resolved threads to judge\n\n" + "\n\n".join(blocks),
+            message="## Threads to judge\n\n" + "\n\n".join(blocks),
             submission=context.submission(
                 "submit_judgments", "Submit a judgment for every thread (R1, R2, ...).", JudgmentsSubmission
             ),
@@ -113,9 +119,16 @@ async def judge_replies(
     finally:
         STEP_LABEL.reset(token)
     given = {j.id.strip(): j for j in result.output.judgments}
+    open_threads = {finding_id for finding_id, _, thread in to_judge(state, threads) if not thread.resolved}
     for label, finding_id in asked:
         judgment = given.get(label)
         if judgment is not None:
-            outcome = "accepted" if judgment.verdict == "valid" else "disputed"
+            outcome: Literal["accepted", "disputed", "no_claim"] = (
+                "accepted"
+                if judgment.verdict == "valid"
+                else "no_claim"
+                if judgment.verdict == "no_claim" and finding_id in open_threads
+                else "disputed"  # a resolved thread without a reason that holds
+            )
             judgments.append(ReplyJudgment(id=finding_id, outcome=outcome, reason=judgment.reason.strip()))
     return RepliesResult(judgments=tuple(judgments), usage=UsageData.of(result.usage), calls=result.calls)

@@ -23,8 +23,8 @@ Exit codes of ``run``: 0 pass, 1 block, 2 system error (design §5.5).
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
-import logging
 import os
 import random
 import shutil
@@ -41,10 +41,9 @@ import httpx
 import uvicorn
 import yaml
 
-from ai_review import __version__, admin_client, ci_client, ci_job, logs, sandbox
+from ai_review import __version__, ci_client, ci_job, logs, sandbox
 from ai_review.adapters.clock import SystemClock
 from ai_review.adapters.config import template
-from ai_review.adapters.config.candidate import ConfigCandidateChecker
 from ai_review.adapters.config.env import (
     Environment,
     EnvironmentInvalid,
@@ -69,7 +68,6 @@ from ai_review.adapters.config.schema import (
     validate_defaults,
     validate_project,
 )
-from ai_review.adapters.config.store import ConfigFiles
 from ai_review.adapters.config.variables import settings_from_variables
 from ai_review.adapters.gitlab.client import GitLabClient
 from ai_review.adapters.llm import registry
@@ -93,7 +91,6 @@ from ai_review.application.question_handler import (
     QuestionSpec,
     run_question,
 )
-from ai_review.application.reconfigure import Reconfiguration, plan_start, start_failed, start_succeeded
 from ai_review.application.retention import RetentionPolicy, run_daily
 from ai_review.application.review_orchestrator import CURRENT_STEP
 from ai_review.application.review_process import ChildPorts, JobSpec, encode, run_job
@@ -106,9 +103,7 @@ from ai_review.application.supervisor import (
 )
 from ai_review.domain.secrets import SecretValue
 from ai_review.http.app import create_app
-from ai_review.http.auth import AdminVerifier, Authenticator, IdTokenVerifier
-from ai_review.http.report import ReportSources
-from ai_review.ports.config import RevisionUnavailable
+from ai_review.http.auth import Authenticator, IdTokenVerifier
 from ai_review.ports.gitlab import GitLabError, MrRef
 from ai_review.ports.secrets import SecretsUnavailable
 from ai_review.ports.state import TokenAmounts
@@ -219,17 +214,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     deploy_files = commands.add_parser(
         "deploy-files",
-        help="Write the Docker Compose bundle or the Helm chart of the service (Tier 2) into a folder.",
-        description="Write the files to install the Review Service: compose (compose.yaml, "
-        "service.env.example, Caddyfile.example) or helm (the chart). Never overwrites: the folder must be "
-        "new or empty.",
+        help="Write the setup scripts, the Compose bundle and the Helm chart (Tier 2) into a folder.",
+        description="Write the files that install the Review Service: setup/ (setup-compose.sh, "
+        "setup-k8s.sh, setup-aws.sh), compose/ and helm/ai-review/. Never overwrites: the folder must be new "
+        "or empty.",
         epilog="Exit codes: 0 written, 2 the folder is not empty or cannot be written.",
     )
-    deploy_files.add_argument("kind", choices=sorted(DEPLOY_FILES), help="compose or helm.")
     deploy_files.add_argument("--output", type=Path, required=True, help="The folder to write them to.")
     ci_job.add_parser(commands)
     ci_client.add_parser(commands)
-    admin_client.add_parser(commands)
     commands.add_parser(
         "serve",
         help="Run the Review Service (Tier 2).",
@@ -266,24 +259,28 @@ def build_parser() -> argparse.ArgumentParser:
 CI_JOBS_PLACEHOLDER = "<reviewer image>:<image tag>"
 
 # the installed package's copy (pyproject's force-include), or the source's deploy/ folder when run from it
-DEPLOY_FILES = {"compose": ("compose", "compose"), "helm": ("helm", "helm/ai-review")}
+DEPLOY_PARTS = ("setup", "compose", "helm/ai-review")  # the scripts find the others next to themselves
+COMPILED = shutil.ignore_patterns("__pycache__", "*.pyc")  # the image compiles webhooks.py; never shipped
 
 
-def deploy_source(kind: str) -> Path:
-    packaged_name, source_name = DEPLOY_FILES[kind]
-    packaged = Path(__file__).parent / "deploy" / packaged_name
-    return packaged if packaged.is_dir() else Path(__file__).resolve().parents[1] / "deploy" / source_name
+def deploy_source() -> Path:
+    """The installed package's copy (the image), else the repository's deploy/."""
+    packaged = Path(__file__).parent / "deploy"
+    return packaged if packaged.is_dir() else Path(__file__).resolve().parents[1] / "deploy"
 
 
 def _deploy_files(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
-    """``ai-review deploy-files``: the bundle or the chart, copied into a new or empty folder."""
+    """``ai-review deploy-files``: the setup scripts, the bundle and the chart, into a new or empty folder."""
     target: Path = args.output
     if target.exists() and (not target.is_dir() or any(target.iterdir())):
         print(f"{target} is not empty: nothing written", file=err)
         return EXIT_ENVIRONMENT
-    source = deploy_source(args.kind)
+    source = deploy_source()
     try:
-        shutil.copytree(source, target, dirs_exist_ok=True)
+        for part in DEPLOY_PARTS:
+            shutil.copytree(source / part, target / part, dirs_exist_ok=True, ignore=COMPILED)
+        for script in (target / "setup").glob("*.sh"):
+            script.chmod(0o755)
     except OSError as error:
         print(f"ai-review deploy-files: {target}: {error.strerror or error}", file=err)
         return EXIT_ENVIRONMENT
@@ -444,33 +441,6 @@ def _run(
         return ci_job.EXIT_ERROR
 
 
-def _admin(
-    args: argparse.Namespace,
-    environ: Mapping[str, str],
-    out: TextIO,
-    err: TextIO,
-    http: httpx.AsyncClient | None,
-) -> int:
-    """``ai-review admin …`` on an operator's machine (design §5.4, §8.4)."""
-    try:
-        load_environment(environ, Role.ADMIN)
-    except EnvironmentInvalid as error:
-        _print_errors(error.errors, err)
-        return admin_client.EXIT_ERROR
-
-    async def go() -> int:
-        if http is not None:
-            return await admin_client.run_admin(args, environ, out, http)
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=120)) as own:
-            return await admin_client.run_admin(args, environ, out, own)
-
-    try:
-        return asyncio.run(go())
-    except admin_client.AdminError as error:
-        print(f"ai-review admin: {error}", file=err)
-        return error.code
-
-
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -496,7 +466,6 @@ def main(
     if args.command in (
         "run",
         "submit",
-        "admin",
         "secrets",
     ):  # people read these lines in a job log or terminal; a Tier 1 review shows its steps (INFO)
         level = "INFO" if args.command == "run" else "WARNING"
@@ -517,8 +486,6 @@ def main(
         return ci_client.run_submit(
             args, submit_env, collect_environment(environ), out, err, http, SystemClock()
         )
-    if args.command == "admin":
-        return _admin(args, collect_environment(environ), out, err, http)
     if args.command == "secrets":
         return secrets_check_main(collect_environment(environ), out, err)
     if args.command == "serve":
@@ -780,22 +747,27 @@ class _Server(uvicorn.Server):
         yield
 
 
-RESTART = -1  # _serve's answer when a new configuration was submitted: re-execute in place (design §5.4)
-
-
 SEED_MISSING = (
     "AI_REVIEW_DEFAULTS_FILE is not set: the service needs the installation's defaults.yaml, which chooses "
     "the model adapter — there is no default"
 )
 
 
-def _seed(environ: Mapping[str, str]) -> bytes:
-    """The seed defaults.yaml, AI_REVIEW_DEFAULTS_FILE (design §9.1). Required: the built-in file is a
+class DefaultsMissing(Exception):
+    """AI_REVIEW_DEFAULTS_FILE is not set or cannot be read."""
+
+
+def _defaults_content(environ: Mapping[str, str]) -> bytes:
+    """The installation's defaults.yaml, AI_REVIEW_DEFAULTS_FILE (design §9.1): read once, at start. A change
+    is applied by restarting the service (the setup scripts' --upgrade). Required: the built-in file is a
     template that chooses no model."""
     path = environ.get("AI_REVIEW_DEFAULTS_FILE") or None
     if path is None:
-        raise RevisionUnavailable(SEED_MISSING)
-    return Path(path).read_bytes()
+        raise DefaultsMissing(SEED_MISSING)
+    try:
+        return Path(path).read_bytes()
+    except OSError as error:
+        raise DefaultsMissing(f"AI_REVIEW_DEFAULTS_FILE {path}: {error.strerror or error}") from None
 
 
 def _data_dir(environ: Mapping[str, str]) -> Path:
@@ -804,7 +776,7 @@ def _data_dir(environ: Mapping[str, str]) -> Path:
 
 @dataclass
 class _Prepared:
-    """What one start needs from a configuration revision: its settings, its secrets, the environment."""
+    """What the start needs from defaults.yaml: its settings, its secrets, the environment."""
 
     defaults: DefaultsFile
     secrets: dict[str, SecretValue]
@@ -832,25 +804,14 @@ async def _prepare(environ: Mapping[str, str], content: bytes) -> _Prepared | li
     return _Prepared(defaults, secrets, env)
 
 
-async def _active_content(environ: Mapping[str, str]) -> bytes:
-    """The configuration the service runs with: the active revision on the volume, else the seed."""
-    database = _data_dir(environ) / "ai-review.db"
-    if database.exists():
-        async with SqliteStateStore(database) as store:
-            for revision in await store.config_revisions():
-                if revision.status.value == "active":
-                    return ConfigFiles(_data_dir(environ)).read(revision.revision, revision.content_sha256)
-    return _seed(environ)
-
-
 def secrets_check_main(environ: Mapping[str, str], out: TextIO, err: TextIO) -> int:
-    """``ai-review secrets check``: load the service's secrets as ``serve`` would, with the configuration it
-    runs with; print each name and ok — never a value."""
+    """``ai-review secrets check``: load the service's secrets as ``serve`` would, with its defaults.yaml;
+    print each name and ok — never a value."""
 
     async def go() -> int:
         try:
-            defaults = validate_defaults(parse_text(await _active_content(environ), "defaults.yaml"))
-        except (ConfigInvalid, RevisionUnavailable) as error:
+            defaults = validate_defaults(parse_text(_defaults_content(environ), "defaults.yaml"))
+        except (ConfigInvalid, DefaultsMissing) as error:
             print(error, file=err)
             return EXIT_ENVIRONMENT
         try:
@@ -869,8 +830,7 @@ def secrets_check_main(environ: Mapping[str, str], out: TextIO, err: TextIO) -> 
 
 
 def serve_main(environ: Mapping[str, str]) -> int:
-    """The Review Service: REST API, supervisor and one process per running review. After a configuration
-    change it re-executes itself in place (same container, same PID) and starts with the new revision."""
+    """The Review Service: REST API, supervisor and one process per running review."""
     # the hardened container first: no secret is read outside it (design §8.1, plan step 16 part C)
     verdict = sandbox.check(environ, strict=True)
     for message in verdict.messages:
@@ -879,44 +839,29 @@ def serve_main(environ: Mapping[str, str]) -> int:
         return EXIT_ENVIRONMENT
     logs.configure(environ)
     logs.protect_environment(environ)
-    code = asyncio.run(_serve(environ))
-    if code == RESTART:
-        logging.getLogger("ai_review.serve").info("restarting with the new configuration")
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.execv(sys.executable, [sys.executable, "-m", "ai_review.cli", "serve"])  # pragma: no cover
-    return code
+    return asyncio.run(_serve(environ))
 
 
 async def _serve(environ: Mapping[str, str]) -> int:
+    try:
+        content = _defaults_content(environ)
+    except DefaultsMissing as error:
+        print(f"configuration: {error}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
+    prepared = await _prepare(environ, content)
+    if not isinstance(prepared, _Prepared):
+        for problem in prepared:
+            print(f"configuration: {problem}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
     data = _data_dir(environ)
     async with SqliteStateStore(data / "ai-review.db", backup_dir=data / "backups") as store:
-        files = ConfigFiles(data)
-        try:
-            plan = await plan_start(store, files, _seed(environ))
-        except RevisionUnavailable as error:  # a revision's file, or no seed at all
-            print(f"configuration: {error}", file=sys.stderr)
-            return EXIT_ENVIRONMENT
-        while True:
-            prepared = await _prepare(environ, plan.content)
-            if isinstance(prepared, _Prepared):
-                break
-            for problem in prepared:
-                print(f"configuration revision {plan.revision}: {problem}", file=sys.stderr)
-            fallback = await start_failed(store, files, plan, prepared)
-            if fallback is None:
-                return EXIT_ENVIRONMENT
-            print(f"configuration revision {plan.revision} rejected; starting with revision "
-                  f"{fallback.revision}", file=sys.stderr)  # fmt: skip
-            plan = fallback
-        await start_succeeded(store, plan)
-        return await _run_service(environ, store, files, plan.revision, prepared)
+        revision = await store.record_config(hashlib.sha256(content).hexdigest())
+        return await _run_service(environ, store, revision, prepared)
 
 
 async def _run_service(
     environ: Mapping[str, str],
     store: SqliteStateStore,
-    files: ConfigFiles,
     revision: int,
     prepared: _Prepared,
 ) -> int:
@@ -927,9 +872,6 @@ async def _run_service(
     secret = env.secret("GITLAB_WEBHOOK_SECRET")
     assert url is not None and token is not None and secret is not None  # required for this role
     work = Path(env.text("AI_REVIEW_WORK_DIR") or "/work")
-    admins = frozenset(
-        name.strip() for name in (env.text("AI_REVIEW_ADMINS") or "").split(",") if name.strip()
-    )
     async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=180)) as http:
         gitlab = GitLabClient(base_url=url, token=token, http=http, clock=clock)
         settings = GitLabMrSettings(
@@ -951,14 +893,12 @@ async def _run_service(
         daily_limit = TokenAmounts(daily.max_input_tokens, daily.max_output_tokens)
         hidden = hidden_names(defaults)
         child_secrets = {n: v for n, v in service_secrets.items() if n in child_secret_names(defaults)}
-        # the processes connect to the model of the revision the service runs with, not the seed's
-        active = {"AI_REVIEW_DEFAULTS_FILE": str(files.path(revision))}
         questions = QuestionRunner(
             store=store,
             gitlab=gitlab,
             preparer=service,
             launcher=SubprocessLauncher(
-                [sys.executable, "-m", "ai_review.cli", "question-process"], extra_env=active, hidden=hidden
+                [sys.executable, "-m", "ai_review.cli", "question-process"], hidden=hidden
             ),
             settings=QuestionSettings(
                 max_questions=defaults.concurrency.max_questions,
@@ -976,7 +916,7 @@ async def _run_service(
             store=store,
             gitlab=gitlab,
             mr_state=mr_state,
-            launcher=SubprocessLauncher(extra_env=active, hidden=hidden),
+            launcher=SubprocessLauncher(hidden=hidden),
             deciders=service,
             settings=SupervisorSettings(
                 max_reviews=defaults.concurrency.max_reviews,
@@ -999,20 +939,7 @@ async def _run_service(
                 audience=env.text("AI_REVIEW_OIDC_AUDIENCE") or "ai-review",
                 http=http,
             ),
-            admin=AdminVerifier(gitlab=gitlab, admins=admins),
             webhook_secret=secret,
-        )
-        restart: list[bool] = []
-
-        def reconfigured() -> None:  # a new revision is pending: drain at a step boundary, then re-execute
-            restart.append(True)
-            supervisor.request_drain()
-
-        reconfiguration = Reconfiguration(
-            store=store,
-            files=files,
-            checker=ConfigCandidateChecker(environ, http=http, clock=clock),
-            restart=reconfigured,
         )
         started: list[bool] = []
         kept = defaults.retention
@@ -1023,8 +950,6 @@ async def _run_service(
             auth=auth,
             ready=lambda: bool(started) and not supervisor.draining,
             draining=lambda: supervisor.draining,
-            reconfiguration=reconfiguration,
-            report=ReportSources(gitlab=gitlab, mr_state=mr_state, policy=policy),
         )
         await supervisor.start()
         started.append(True)
@@ -1054,7 +979,7 @@ async def _run_service(
         await asyncio.gather(serving, loop_task, comments_task, daily_task, return_exceptions=True)
         drained.cancel()
         supervisor.remove_signal_handlers()
-    return RESTART if restart else EXIT_OK
+    return EXIT_OK
 
 
 if __name__ == "__main__":  # pragma: no cover

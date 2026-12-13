@@ -17,7 +17,7 @@ spec:
       labels:
         {{- include "ai-review.selector" . | nindent 8 }}
       annotations:
-        checksum/seed: {{ .Values.seedDefaults | sha256sum }}
+        checksum/defaults: {{ .Values.defaults | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -63,12 +63,7 @@ spec:
             - { name: AI_REVIEW_DATA_DIR, value: /data }
             - { name: AI_REVIEW_WORK_DIR, value: /work }
             - { name: LOG_LEVEL, value: {{ .Values.logLevel | quote }} }
-            {{- with .Values.admins }}
-            - { name: AI_REVIEW_ADMINS, value: {{ join "," . | quote }} }
-            {{- end }}
-            {{- if .Values.seedDefaults }}
-            - { name: AI_REVIEW_DEFAULTS_FILE, value: /seed/defaults.yaml }
-            {{- end }}
+            - { name: AI_REVIEW_DEFAULTS_FILE, value: /config/defaults.yaml }
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -94,9 +89,7 @@ spec:
             - { name: data, mountPath: /data }
             - { name: work, mountPath: /work }
             - { name: tmp, mountPath: /tmp }
-            {{- if .Values.seedDefaults }}
-            - { name: seed, mountPath: /seed, readOnly: true }
-            {{- end }}
+            - { name: defaults, mountPath: /config, readOnly: true }
             {{- if .Values.secretFiles.enabled }}
             - { name: secrets, mountPath: {{ .Values.secretFiles.mountPath }}, readOnly: true }
             {{- end }}
@@ -111,10 +104,8 @@ spec:
           emptyDir: { sizeLimit: {{ .Values.workVolume.sizeLimit }} }
         - name: tmp
           emptyDir: { medium: Memory, sizeLimit: {{ .Values.tmpVolume.sizeLimit }} }
-        {{- if .Values.seedDefaults }}
-        - name: seed
-          configMap: { name: {{ include "ai-review.name" . }}-seed }
-        {{- end }}
+        - name: defaults
+          configMap: { name: {{ include "ai-review.name" . }}-defaults }
         {{- if .Values.secretFiles.enabled }}
         - name: secrets
           secret: { secretName: {{ .Values.secretFiles.secretName }}, defaultMode: 0400 }

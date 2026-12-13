@@ -62,7 +62,7 @@ async def test_a_clear_gate_passes_at_once(api: Api) -> None:
 
 async def test_a_review_is_waited_for_and_its_block_fails_the_job(api: Api) -> None:
     async def supervisor() -> None:
-        while not await api.store.list_reviews():  # noqa: ASYNC110 — polls the database, not an event
+        while not await api.reviews():  # noqa: ASYNC110 — polls the database, not an event
             await asyncio.sleep(0.05)
         await api.finish_running(GateOutcome.BLOCK, GateState.BLOCKED)
 
@@ -93,7 +93,7 @@ async def test_the_request_names_the_pipeline_and_carries_no_report(api: Api, tm
     await submit(api)
     await api.finish_running(GateOutcome.PASS, GateState.CLEAR, verdict="passed")  # one active review per MR
     await submit(api, "--on-demand", env=environ(api, CI_JOB_ID="5521874"))
-    gate_review, on_demand = sorted(await api.store.list_reviews(), key=lambda r: r.created_at)
+    gate_review, on_demand = sorted(await api.reviews(), key=lambda r: r.created_at)
     for review in (gate_review, on_demand):
         assert review.pipeline is not None
         assert (review.pipeline.project_id, review.pipeline.pipeline_id) == (api.mr.project_id, 880123)
@@ -104,7 +104,7 @@ async def test_the_request_names_the_pipeline_and_carries_no_report(api: Api, tm
 
 async def test_an_on_demand_review_never_blocks(api: Api) -> None:
     async def supervisor() -> None:
-        while not await api.store.list_reviews():  # noqa: ASYNC110 — polls the database, not an event
+        while not await api.reviews():  # noqa: ASYNC110 — polls the database, not an event
             await asyncio.sleep(0.05)
         await api.finish_running(GateOutcome.BLOCK, GateState.BLOCKED)
 
@@ -112,7 +112,7 @@ async def test_an_on_demand_review_never_blocks(api: Api) -> None:
     code, out, _ = await submit(api, "--wait", "--on-demand")
     await worker
     assert code == 0 and out == "ai-review: on-demand review succeeded — verdict blocked\n"
-    (review,) = await api.store.list_reviews()
+    (review,) = await api.reviews()
     assert review.status is ReviewStatus.SUCCEEDED and review.requested_by == f"project:{api.mr.project_id}"
 
 

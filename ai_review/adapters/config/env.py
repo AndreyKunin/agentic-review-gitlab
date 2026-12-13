@@ -38,7 +38,6 @@ class Role(StrEnum):
     SERVE = "serve"  # Tier 2 service: ai-review serve
     CHILD = "child"  # Tier 2 review and question processes, started by the service
     READ = "read"  # ai-review config show --project --mr: reads GitLab
-    ADMIN = "admin"  # operator's admin CLI: ai-review admin …
     OFFLINE = "offline"  # ai-review config …: no network
 
 
@@ -49,7 +48,6 @@ class Kind(StrEnum):
     ADAPTER = "adapter"
     PORT = "port"
     LOG_LEVEL = "log_level"
-    USERNAMES = "usernames"
     PATH = "path"
     FILE_NAME = "file_name"
 
@@ -121,22 +119,6 @@ ENV_VARS: tuple[EnvVar, ...] = (
         required_for=frozenset({Role.SERVE}),
     ),
     EnvVar(
-        "GITLAB_TOKEN",
-        "The operator's own GitLab personal access token for the admin CLI "
-        "(read_user; api for webhooks sync).",
-        Tier.TWO,
-        Kind.TEXT,
-        secret=True,
-        required_for=frozenset({Role.ADMIN}),
-    ),
-    EnvVar(
-        "AI_REVIEW_ADMINS",
-        "Comma-separated GitLab usernames allowed to use the configuration API.",
-        Tier.TWO,
-        Kind.USERNAMES,
-        required_for=frozenset({Role.SERVE}),
-    ),
-    EnvVar(
         "AI_REVIEW_OIDC_ISSUER",
         "Issuer of CI ID tokens: GitLab's external URL, when the service reaches GitLab at another address. "
         "Default: GITLAB_URL.",
@@ -155,11 +137,11 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "URL of the Review Service; setting it in CI variables switches the AI review jobs to Tier 2.",
         Tier.TWO,
         Kind.URL,
-        required_for=frozenset({Role.SUBMIT, Role.ADMIN}),
+        required_for=frozenset({Role.SUBMIT}),
     ),
     EnvVar(
         "AI_REVIEW_DEFAULTS_FILE",
-        "Tier 2: the service's defaults.yaml, applied at first start and whenever it changes.",
+        "Tier 2: the service's defaults.yaml, read at start; a change needs a restart.",
         Tier.TWO,
         Kind.PATH,
         required_for=frozenset({Role.SERVE, Role.CHILD}),
@@ -191,7 +173,6 @@ ENV_VARS: tuple[EnvVar, ...] = (
 )
 
 _BY_NAME = {var.name: var for var in ENV_VARS}
-_USERNAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]*")
 
 
 @dataclass(frozen=True)
@@ -250,10 +231,6 @@ def _check(var: EnvVar, value: str) -> str | None:
         case Kind.LOG_LEVEL:
             if value not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
                 return "must be DEBUG, INFO, WARNING or ERROR"
-        case Kind.USERNAMES:
-            names = [name.strip() for name in value.split(",")]
-            if not all(_USERNAME.fullmatch(name) for name in names):
-                return "must be a comma-separated list of GitLab usernames"
         case Kind.FILE_NAME:
             if not is_clean_repository_path(value):
                 return "must be a relative path inside the repository"
@@ -280,10 +257,6 @@ class Environment:
         if not _BY_NAME[name].secret:
             raise TypeError(f"{name} is not a secret; use text()")
         return self._secrets.get(name)
-
-    def admins(self) -> frozenset[str]:
-        raw = self.text("AI_REVIEW_ADMINS")
-        return frozenset(name.strip() for name in raw.split(",")) if raw else frozenset()
 
 
 def load_environment(environ: Mapping[str, str], role: Role) -> Environment:

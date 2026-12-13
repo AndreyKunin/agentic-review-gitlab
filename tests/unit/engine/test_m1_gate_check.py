@@ -262,6 +262,31 @@ async def test_an_on_demand_review_never_blocks(
     assert result.published is not None and result.published.state.gate is GateState.NONE  # gate untouched
 
 
+async def test_review_now_on_a_reviewed_commit_reviews_the_same_range_again(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    """UAT 2026-12-12: "review now" right after the pipeline's review had no diff, and the model rechecked the
+    open findings blind. It reviews the range of the review before again (user decision 2026-12-12)."""
+    first = await gate_check(world, http, llm_http, served, tmp_path / "1")
+    assert first.engine is not None and first.published is not None
+    reviewed_from = first.engine.prepared.base_sha
+    assert first.published.state.last_reviewed_base == reviewed_from  # kept for the next review
+    again = await gate_check(world, http, llm_http, served, tmp_path / "2", on_demand=True)
+    assert again.engine is not None and again.published is not None
+    assert (again.engine.prepared.kind, again.engine.prepared.base_sha) == ("repeat", reviewed_from)
+    assert again.engine.prepared.changed_files == first.engine.prepared.changed_files
+    assert again.published.state.last_reviewed_base == reviewed_from
+    rerun = await gate_check(world, http, llm_http, served, tmp_path / "3")  # a pipeline rerun: nothing new
+    if rerun.engine is not None:  # a gate check may also decide from the state alone
+        assert rerun.engine.prepared.kind == "recheck_only"
+        assert rerun.published is not None and rerun.published.state.last_reviewed_base == reviewed_from
+
+
 # ── what the job does when things go wrong ───────────────────────────────────
 
 

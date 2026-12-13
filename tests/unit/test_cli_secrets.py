@@ -23,7 +23,6 @@ SERVICE = {
     "GITLAB_API_TOKEN": TOKEN,
     "GITLAB_WEBHOOK_SECRET": "hook",
     "ANTHROPIC_API_KEY": "sk-ant-" + "cli-value-abcdefghijklmnopqrstu",
-    "AI_REVIEW_ADMINS": "ops",
 }
 
 

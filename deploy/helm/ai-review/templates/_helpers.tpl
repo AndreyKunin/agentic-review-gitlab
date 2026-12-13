@@ -31,8 +31,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if not .Values.gitlabUrl -}}
 {{- fail "gitlabUrl is required (https://gitlab.example.com)" -}}
 {{- end -}}
-{{- if not .Values.seedDefaults -}}
-{{- fail "seedDefaults is required: the service's settings file, which chooses the model (write it with ai-review config init; there is no default model)" -}}
+{{- if not .Values.defaults -}}
+{{- fail "defaults is required: the service's settings file, which chooses the model (--set-file defaults=defaults.yaml; there is no default model)" -}}
 {{- end -}}
 {{- if and .Values.secretFiles.enabled (not .Values.secretFiles.secretName) -}}
 {{- fail "secretFiles.secretName is required when secretFiles.enabled" -}}
@@ -70,8 +70,8 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 
 {{- /* the settings file's secrets section, as YAML ({} without one) */ -}}
 {{- define "ai-review.secrets" -}}
-{{- $seed := fromYaml (.Values.seedDefaults | default "") -}}
-{{- toYaml ($seed.secrets | default dict) -}}
+{{- $settings := fromYaml (.Values.defaults | default "") -}}
+{{- toYaml ($settings.secrets | default dict) -}}
 {{- end -}}
 
 {{- /* Vault: where the service reads its service account's token (secrets.vault.token_file); "" otherwise */ -}}

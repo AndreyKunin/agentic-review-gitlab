@@ -1,13 +1,10 @@
-"""CI ID-token, webhook-secret and admin authentication (design §5.2).
+"""CI ID-token and webhook-secret authentication (design §5.2).
 
 **CI ID token** — issued by GitLab to the job (``id_tokens`` with audience ``ai-review``). Checked: the RS256
 signature against GitLab's published keys (``<GITLAB_URL>/oauth/discovery/keys``, cached, fetched again for an
 unknown key id), the issuer (GitLab's URL), the audience, expiry and not-before. Then the project: the token's
 ``project_id`` must be the request's project — or, for a fork MR, GitLab must report the token's project as
 the MR's source project and the token's commit as the MR's head (``authorize_project``).
-
-**Admin** — ``Authorization: Bearer <personal access token>``: GitLab says whose token it is, and the username
-must be in ``AI_REVIEW_ADMINS``.
 
 **Webhook** — ``X-Gitlab-Token`` compared in constant time with ``GITLAB_WEBHOOK_SECRET``.
 
@@ -26,15 +23,10 @@ from jwt.algorithms import RSAAlgorithm
 
 from ai_review.domain.secrets import SecretValue
 from ai_review.http.problem import Problem
-from ai_review.ports.gitlab import GitLabError, GitLabErrorKind, GitLabPort, MrSnapshot
+from ai_review.ports.gitlab import MrSnapshot
 
 # How each endpoint is authenticated, as the OpenAPI document and the README say it (x-authentication)
 CI_TOKEN = {"x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."}
-ADMIN_TOKEN = {
-    "x-authentication": "An administrator's own GitLab token (`Authorization: Bearer`); the user must be in "
-    "AI_REVIEW_ADMINS."
-}
-CI_OR_ADMIN = {"x-authentication": "A CI job's ID token for that MR, or an administrator's GitLab token."}
 WEBHOOK_SECRET = {
     "x-authentication": "GitLab's `X-Gitlab-Token` header: the webhook secret, GITLAB_WEBHOOK_SECRET."
 }
@@ -54,18 +46,6 @@ class CiCaller:
     @property
     def key(self) -> str:
         return f"project:{self.project_id}"
-
-
-@dataclass(frozen=True)
-class AdminCaller:
-    username: str
-
-    @property
-    def key(self) -> str:
-        return f"admin:{self.username}"
-
-
-Caller = CiCaller | AdminCaller
 
 
 def unauthorized(detail: str) -> Problem:
@@ -163,29 +143,9 @@ class IdTokenVerifier:
             raise unauthorized("The ID token's claims are not valid.") from error
 
 
-class AdminVerifier:
-    def __init__(self, *, gitlab: GitLabPort, admins: frozenset[str]) -> None:
-        self.gitlab = gitlab
-        self.admins = admins
-
-    async def verify(self, token: str) -> AdminCaller:
-        try:
-            user = await self.gitlab.get_user(SecretValue(token))
-        except GitLabError as error:
-            if error.kind in (GitLabErrorKind.AUTH, GitLabErrorKind.FORBIDDEN):
-                raise unauthorized("The GitLab token is not valid.") from error
-            raise Problem(
-                503, "gitlab-unavailable", "GitLab could not be asked who the caller is."
-            ) from error
-        if user.username not in self.admins:
-            raise forbidden("This GitLab user is not an administrator of AI review.")
-        return AdminCaller(username=user.username)
-
-
 @dataclass(frozen=True)
 class Authenticator:
     ci: IdTokenVerifier
-    admin: AdminVerifier
     webhook_secret: SecretValue
 
     async def ci_caller(self, headers: Mapping[str, str]) -> CiCaller:
@@ -194,26 +154,16 @@ class Authenticator:
             raise unauthorized("A GitLab CI ID token is required.")
         return await self.ci.verify(token)
 
-    async def admin_caller(self, headers: Mapping[str, str]) -> AdminCaller:
-        token = bearer(headers)
-        if looks_like_jwt(token):
-            raise forbidden("This endpoint needs an administrator's GitLab token, not a CI ID token.")
-        return await self.admin.verify(token)
-
-    async def any_caller(self, headers: Mapping[str, str]) -> Caller:
-        token = bearer(headers)
-        return await (self.ci.verify(token) if looks_like_jwt(token) else self.admin.verify(token))
-
     def check_webhook(self, headers: Mapping[str, str]) -> None:
         given = headers.get("x-gitlab-token", "")
         if not hmac.compare_digest(given.encode(), self.webhook_secret.reveal().encode()):
             raise unauthorized("X-Gitlab-Token does not match.")
 
 
-def authorize_project(caller: Caller, project_id: int, mr: MrSnapshot | None = None) -> None:
+def authorize_project(caller: CiCaller, project_id: int, mr: MrSnapshot | None = None) -> None:
     """A CI caller may act on its own project, or — for a fork MR — on the target project when its token is
-    the MR's source project at the MR's head commit (design §3.5, §5.2). Admins may act on any project."""
-    if isinstance(caller, AdminCaller) or caller.project_id == project_id:
+    the MR's source project at the MR's head commit (design §3.5, §5.2)."""
+    if caller.project_id == project_id:
         return
     if (
         mr is not None

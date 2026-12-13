@@ -18,16 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from ai_review.application.service import GateCheckRequest, ReviewRequest, ReviewService
 from ai_review.application.user_messages import failure_message, gate_message
 from ai_review.domain.failures import Failure, FailureKind
-from ai_review.http.auth import (
-    ADMIN_TOKEN,
-    CI_OR_ADMIN,
-    CI_TOKEN,
-    AdminCaller,
-    Authenticator,
-    Caller,
-    CiCaller,
-    authorize_project,
-)
+from ai_review.http.auth import CI_TOKEN, Authenticator, CiCaller, authorize_project
 from ai_review.http.problem import Problem
 from ai_review.ports.gitlab import MrRef, PipelineRef
 from ai_review.ports.state import (
@@ -233,7 +224,10 @@ def router(
             )
 
     async def idempotent(
-        request: Request, caller: Caller, resource_type: str, create: Callable[[], Awaitable[tuple[str, int]]]
+        request: Request,
+        caller: CiCaller,
+        resource_type: str,
+        create: Callable[[], Awaitable[tuple[str, int]]],
     ) -> tuple[str, int]:
         """(resource id, status code): the first result for a repeated ``Idempotency-Key``."""
         key = request.headers.get("idempotency-key")
@@ -262,9 +256,9 @@ def router(
             )
         return found.resource_id, found.status_code
 
-    async def check_access(caller: Caller, mr: MrRef) -> None:
-        """Admins, the MR's project, or — for a fork MR — its source project at its head."""
-        if isinstance(caller, AdminCaller) or caller.project_id == mr.project_id:
+    async def check_access(caller: CiCaller, mr: MrRef) -> None:
+        """The MR's project, or — for a fork MR — its source project at its head."""
+        if caller.project_id == mr.project_id:
             return
         authorize_project(caller, mr.project_id, await service.gitlab.get_merge_request(mr))
 
@@ -303,12 +297,12 @@ def router(
         response.headers["Location"] = f"/v1/gate-checks/{check_id}"
         return await views.gate_check(await service.get_gate_check(check_id))
 
-    @api.get("/gate-checks/{check_id}", openapi_extra=CI_OR_ADMIN)
+    @api.get("/gate-checks/{check_id}", openapi_extra=CI_TOKEN)
     async def get_gate_check(
         check_id: str, request: Request, wait: Annotated[int, Query(ge=0, le=MAX_WAIT_S)] = 0
     ) -> dict[str, Any]:
         """Outcome of a gate check; `?wait=` long-polls (max 60 s)."""
-        caller = await auth.any_caller(request.headers)
+        caller = await auth.ci_caller(request.headers)
         check = await service.get_gate_check(check_id)
         await check_access(caller, check.mr)
         check = await _wait(
@@ -316,10 +310,10 @@ def router(
         )
         return await views.gate_check(check)
 
-    @api.get("/projects/{project_id}/merge-requests/{mr_iid}/gate", openapi_extra=CI_OR_ADMIN)
+    @api.get("/projects/{project_id}/merge-requests/{mr_iid}/gate", openapi_extra=CI_TOKEN)
     async def get_gate(project_id: int, mr_iid: int, request: Request) -> dict[str, Any]:
         """The MR's current gate state."""
-        caller = await auth.any_caller(request.headers)
+        caller = await auth.ci_caller(request.headers)
         mr = MrRef(project_id=project_id, mr_iid=mr_iid)
         await check_access(caller, mr)
         last = await store.latest_review(mr)
@@ -331,19 +325,17 @@ def router(
             "last_review": last.id if last else None,
         }
 
-    @api.post("/reviews", status_code=202, dependencies=[Depends(body_size)], openapi_extra=CI_OR_ADMIN)
+    @api.post("/reviews", status_code=202, dependencies=[Depends(body_size)], openapi_extra=CI_TOKEN)
     async def create_review(
         body: Annotated[ReviewBody, Body()], request: Request, response: Response
     ) -> dict[str, Any]:
         """On-demand review: never blocks, never changes the gate."""
-        caller = await auth.any_caller(request.headers)
+        caller = await auth.ci_caller(request.headers)
         mr = MrRef(project_id=body.project_id, mr_iid=body.merge_request_iid)
         await check_access(caller, mr)
-        trigger = Trigger.MANUAL_JOB if isinstance(caller, CiCaller) else Trigger.ADMIN
-        by = caller.key if isinstance(caller, CiCaller) else caller.username
         pipeline = (
             PipelineRef(project_id=caller.project_id, pipeline_id=body.pipeline_id)
-            if isinstance(caller, CiCaller) and body.pipeline_id is not None
+            if body.pipeline_id is not None
             else None
         )
 
@@ -353,8 +345,8 @@ def router(
                     mr=mr,
                     head_sha=body.head_sha,
                     full=body.full,
-                    trigger=trigger,
-                    requested_by=by,
+                    trigger=Trigger.MANUAL_JOB,
+                    requested_by=caller.key,
                     pipeline=pipeline,
                 )
             )
@@ -365,44 +357,18 @@ def router(
         response.headers["Location"] = f"/v1/reviews/{review_id}"
         return await views.review(await service.get_review(review_id))
 
-    @api.get("/reviews/{review_id}", openapi_extra=CI_OR_ADMIN)
+    @api.get("/reviews/{review_id}", openapi_extra=CI_TOKEN)
     async def get_review(
         review_id: str, request: Request, wait: Annotated[int, Query(ge=0, le=MAX_WAIT_S)] = 0
     ) -> dict[str, Any]:
         """Status and result of a review; `?wait=` long-polls (max 60 s)."""
-        caller = await auth.any_caller(request.headers)
+        caller = await auth.ci_caller(request.headers)
         review = await service.get_review(review_id)
         await check_access(caller, review.mr)
         active = (ReviewStatus.QUEUED, ReviewStatus.RUNNING)
         review = await _wait(
             lambda: service.get_review(review_id), lambda r: r.status not in active, wait, draining
         )
-        return await views.review(review)
-
-    @api.get("/reviews", openapi_extra=ADMIN_TOKEN)
-    async def list_reviews(
-        request: Request,
-        project_id: Annotated[int | None, Query(ge=1)] = None,
-        merge_request_iid: Annotated[int | None, Query(ge=1)] = None,
-        status: ReviewStatus | None = None,
-        limit: Annotated[int, Query(ge=1, le=100)] = 20,
-        cursor: str | None = None,
-    ) -> dict[str, Any]:
-        """List reviews, newest first."""
-        await auth.admin_caller(request.headers)
-        page = await store.list_reviews(
-            project_id=project_id, mr_iid=merge_request_iid, status=status, before=cursor, limit=limit + 1
-        )
-        more = len(page) > limit
-        items = [await views.review(r) for r in page[:limit]]
-        return {"items": items, "next_cursor": page[limit - 1].id if more else None}
-
-    @api.post("/reviews/{review_id}/attempts", status_code=202, openapi_extra=ADMIN_TOKEN)
-    async def retry_review(review_id: str, request: Request, response: Response) -> dict[str, Any]:
-        """Retry: a new attempt resumes at the first unfinished step."""
-        caller = await auth.admin_caller(request.headers)
-        review = await service.retry(review_id, Trigger.ADMIN, caller.username)
-        response.headers["Location"] = f"/v1/reviews/{review.id}"
         return await views.review(review)
 
     return api

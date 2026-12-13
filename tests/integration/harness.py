@@ -308,31 +308,33 @@ class It:
                 return str(note["body"])
         return None
 
-    # ── the service (Tier 2), as the AI review administrator ────────────────
+    # ── the service (Tier 2): its reviews, read from its database in the pod ───────
+
+    def _reviews_where(self, where: str) -> list[dict[str, Any]]:
+        """Reviews as the tests look at them, newest first (the service has no list of its own)."""
+        query = (
+            "import json, sqlite3\n"
+            "db = sqlite3.connect('/data/ai-review.db')\n"
+            "db.row_factory = sqlite3.Row\n"
+            'rows = db.execute("SELECT r.*, COALESCE((SELECT SUM(u.input_tokens) FROM llm_usage u '
+            "WHERE u.job_kind = 'review' AND u.job_id = r.id), 0) AS used FROM reviews r "
+            f'WHERE {where} ORDER BY r.created_at DESC").fetchall()\n'
+            "print(json.dumps([dict(r) for r in rows]))\n"
+        )
+        out = self.kubectl("-n", "ai-review", "exec", "deploy/ai-review", "--", "python", "-c", query)
+        rows = json.loads(out)
+        return [
+            {"id": r["id"], "merge_request_iid": r["mr_iid"], "status": r["status"], "kind": r["kind"],
+             "attempts": r["attempt_count"], "usage": {"input_tokens": r["used"]},
+             "failure": json.loads(r["failure_json"]) if r["failure_json"] else None}
+            for r in rows
+        ]  # fmt: skip
 
     def reviews(self, mr: Mr) -> list[dict[str, Any]]:
-        response = self.service.get(
-            "/v1/reviews",
-            params={"project_id": mr.project_id, "merge_request_iid": mr.iid, "limit": 100},
-            headers={"Authorization": f"Bearer {self.users['ops']['token']}"},
-        )
-        found: list[dict[str, Any]] = self._ok(response)["items"]
-        return found
-
-    def _admin(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.users['ops']['token']}"}
+        return self._reviews_where(f"r.project_id = {int(mr.project_id)} AND r.mr_iid = {int(mr.iid)}")
 
     def running_reviews(self) -> list[dict[str, Any]]:
-        response = self.service.get(
-            "/v1/reviews", params={"status": "running", "limit": 100}, headers=self._admin()
-        )
-        found: list[dict[str, Any]] = self._ok(response)["items"]
-        return found
-
-    def gate(self, mr: Mr) -> dict[str, Any]:
-        path = f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate"
-        found: dict[str, Any] = self._ok(self.service.get(path, headers=self._admin()))
-        return found
+        return self._reviews_where("r.status = 'running'")
 
     def state_block(self, mr: Mr) -> dict[str, Any]:
         """The state the summary note carries (``<!-- ai-review:state {...} -->``)."""

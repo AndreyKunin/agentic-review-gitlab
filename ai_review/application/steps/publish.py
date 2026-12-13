@@ -115,6 +115,7 @@ def thread_body(finding: FindingData, *, placed: bool) -> str:
 
 
 AGAIN = "If you still disagree, resolve the thread again: the finding is then accepted."
+DISAGREE = "If you still disagree, resolve the thread: the finding is then accepted."
 ASK_REASON = (
     "↩️ Reopened: please reply why this finding needs no fix, then resolve the thread. The reviewer checks "
     "the "
@@ -132,6 +133,7 @@ def reply_body(kind: str, head_sha: str, reason: str = "") -> str:
         "placeholder": f"✅ Not raised any more: {said}.",
         "accepted": f"👍 Accepted: {said}\n\n{ACCEPTED_MARKER}",
         "disputed": f"↩️ Reopened: the reason given does not hold. {said}\n\n{AGAIN}\n\n{OBJECTION_MARKER}",
+        "rebutted": f"↩️ The reason given does not hold. {said}\n\n{DISAGREE}\n\n{OBJECTION_MARKER}",
         "ask_reason": f"{ASK_REASON}\n\n{ASKED_MARKER}",
     }[kind]
 
@@ -141,6 +143,8 @@ def reply_item(reply: ThreadReply, head_sha: str) -> Reply:
     body = reply_body(reply.kind, head_sha, reply.reason)
     if reply.kind in ("reappeared", "disputed", "ask_reason"):
         return Reply(reply.discussion_id, body, reopen=True)
+    if reply.kind == "rebutted":  # the person left the thread open: it stays so
+        return Reply(reply.discussion_id, body)
     # accepted too: GitLab unresolves a thread when a reply without "resolve" is published, which reopened
     # threads people had resolved (UAT, 2026-12-10); resolved again, GitLab names the bot as the resolver
     return Reply(reply.discussion_id, body, resolve=True)
@@ -317,6 +321,12 @@ async def publish(
         last_reviewed_sha=prepared.head_sha,
         findings=plan.findings,
         unread=result.unread,  # read by the next review (user decision 2026-12-09)
+        # where this review's diff began; a recheck read no diff and keeps the one before
+        last_reviewed_base=(
+            prepared.base_sha
+            if prepared.kind != "recheck_only"
+            else (loaded.state.last_reviewed_base if loaded.state is not None else None)
+        ),
     )
     notes = extras.notes
     if loaded.origin == "rebuilt":

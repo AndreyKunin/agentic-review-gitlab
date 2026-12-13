@@ -305,3 +305,18 @@ def test_a_secret_in_a_step_line_is_redacted(plain: io.StringIO) -> None:
     finally:
         logs.forget_secrets()
     assert plain.getvalue() == "ai-review: reviewing with [REDACTED]\n"
+
+
+def test_the_replies_line_counts_every_judged_thread() -> None:
+    """Threads people resolved or replied in (user decision 2026-12-12)."""
+    from ai_review.application.steps.model import RepliesResult, ReplyJudgment
+
+    judged = RepliesResult(
+        judgments=tuple(
+            ReplyJudgment(id=f"F-{n}", outcome=o)
+            for n, o in enumerate(("accepted", "disputed", "no_reason", "no_claim", "no_claim"))
+        )
+    )
+    assert progress.replies_line(judged) == (
+        "replies — 5 threads judged: 1 accepted, 1 disputed, 1 resolved without a reason, 2 no reason given"
+    )

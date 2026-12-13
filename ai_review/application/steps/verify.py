@@ -130,10 +130,15 @@ def _describe(finding: FindingData) -> str:
 
 def _describe_open(finding: OpenFinding) -> str:
     where = finding.file + (f" line {finding.line} (at the earlier review)" if finding.line else "")
-    return (
+    text = (
         f"Severity: {finding.severity}\nWhere: {where}\nTitle: {finding.title}\n\n"
         f"Evidence:\n{finding.evidence}"
     )
+    if finding.note:
+        text += f"\n\nThe finding, as the reviewer posted it:\n{finding.note}"
+    if finding.replies:
+        text += "\n\nWhat people replied in its thread:\n" + "\n".join(finding.replies)
+    return text
 
 
 async def verify(

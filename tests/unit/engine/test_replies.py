@@ -90,6 +90,44 @@ def test_only_open_findings_a_person_resolved_without_an_objection_are_judged() 
     assert to_judge(None, threads) == []
 
 
+def test_an_open_thread_is_judged_when_a_persons_reply_is_unanswered() -> None:
+    """User decision 2026-12-12: a reply without resolving is judged too; the reviewer's answer ends it."""
+    threads = [
+        thread("a", note("dev", "It is test data."), resolved=False),
+        thread(
+            "b", note("dev", "It is test data."), note("bot", "↩️ The reason does not hold."), resolved=False
+        ),
+        thread("c", resolved=False),  # no reply: an ordinary open finding
+    ]
+    assert [i for i, _, _ in to_judge(state("a", "b", "c"), threads)] == [finding_id("a")]
+
+
+async def test_an_open_threads_reply_is_judged_and_may_give_no_reason(make_context: MakeContext) -> None:
+    adapter = ScriptedAdapter(
+        judgments(
+            (label("a", "a", "b"), "valid", "It is test data."),
+            (label("b", "a", "b"), "no_claim", "The reply asks a question."),
+        )
+    )
+    threads = [
+        thread("a", note("dev", "This is a fake generated test key."), resolved=False),
+        thread("b", note("dev", "Which line do you mean?"), resolved=False),
+    ]
+    judged = await judge_replies(make_context(adapter), state("a", "b"), threads)
+    assert {j.id: j.outcome for j in judged.judgments} == {
+        finding_id("a"): "accepted",
+        finding_id("b"): "no_claim",
+    }
+    sent = adapter.requests[0].messages[0].parts[0].text  # type: ignore[union-attr]
+    assert "The thread is open." in sent and "resolving" not in sent
+
+
+async def test_no_claim_on_a_resolved_thread_does_not_accept_it(make_context: MakeContext) -> None:
+    adapter = ScriptedAdapter(judgments((label("a", "a"), "no_claim", "No reason given.")))
+    judged = await judge_replies(make_context(adapter), state("a"), [thread("a", note("dev", "ok"))])
+    assert [(j.outcome, j.reason) for j in judged.judgments] == [("disputed", "No reason given.")]
+
+
 def test_people_replies_leave_out_the_reviewer_and_empty_notes() -> None:
     t = thread("a", note("dev", "It is test data."), note("bot", "↩️ asked"), note("ann", "<!-- x -->"))
     assert [n.author for n in people_replies(t)] == ["dev"]

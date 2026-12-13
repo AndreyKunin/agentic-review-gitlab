@@ -16,7 +16,6 @@ from ai_review.ports.gitlab import MrRef, PipelineRef
 from ai_review.ports.state import (
     AttemptOutcome,
     CandidateState,
-    ConfigStatus,
     DatabaseVersionError,
     EventOutcome,
     GateDecided,
@@ -27,7 +26,6 @@ from ai_review.ports.state import (
     IdempotentRequest,
     JobKind,
     JobRef,
-    NewConfigRevision,
     NewGateCheck,
     NewQuestion,
     QuestionStatus,
@@ -170,23 +168,23 @@ async def test_a_new_file_gets_the_latest_schema_and_no_backup(tmp_path: Path) -
 async def test_reopening_a_current_file_changes_nothing(tmp_path: Path) -> None:
     path = tmp_path / "ai-review.db"
     async with SqliteStateStore(path) as store:
-        await store.add_config_revision(NewConfigRevision(content_sha256="a" * 64, submitted_by="seed"))
+        await store.record_config("a" * 64)
     async with SqliteStateStore(path) as store:
-        assert [r.revision for r in await store.config_revisions()] == [1]
+        assert await store.record_config("a" * 64) == 1
     assert not (tmp_path / "backups").exists()
 
 
 async def test_a_migration_is_applied_after_a_backup_copy(tmp_path: Path) -> None:
     path = tmp_path / "ai-review.db"
     async with SqliteStateStore(path) as store:
-        await store.add_config_revision(NewConfigRevision(content_sha256="a" * 64, submitted_by="seed"))
+        await store.record_config("a" * 64)
     following = LATEST_VERSION + 1
     added = Migration(
         following,
         "ALTER TABLE config_revisions ADD COLUMN note TEXT;\nCREATE INDEX x ON config_revisions (note);",
     )
     async with SqliteStateStore(path, migrations=(*MIGRATIONS, added)) as store:
-        assert [r.revision for r in await store.config_revisions()] == [1]  # data kept
+        assert await store.record_config("a" * 64) == 1  # data kept
     db = sqlite3.connect(path)
     assert db.execute("PRAGMA user_version").fetchone()[0] == following
     assert "note" in [c[1] for c in db.execute("PRAGMA table_info(config_revisions)")]
@@ -647,7 +645,7 @@ async def test_a_failed_review_is_not_resumed_for_a_different_review(
 ) -> None:
     failed = await _failed_check(store)
     if "config_revision" in changes:
-        await store.add_config_revision(NewConfigRevision(content_sha256="2" * 64, submitted_by="ops"))
+        await store.record_config("2" * 64)
     retry = await store.create_gate_check(gate_check(job=2), _review_with(**changes))
     assert retry.review_id is not None and retry.review_id != failed
 
@@ -834,25 +832,16 @@ async def test_the_same_comment_asks_once(store: SqliteStateStore) -> None:
 # ── configuration, deduplication, idempotency ────────────────────────────────
 
 
-async def test_configuration_revisions(store: SqliteStateStore) -> None:
-    second = await store.add_config_revision(
-        NewConfigRevision(content_sha256="b" * 64, submitted_by="ops", summary="max_reviews 5 → 3")
-    )
-    with pytest.raises(StateStoreError, match="another configuration revision is still being applied"):
-        await store.add_config_revision(NewConfigRevision(content_sha256="c" * 64, submitted_by="ops"))
-    await store.activate_config_revision(second)
-    third = await store.add_config_revision(NewConfigRevision(content_sha256="c" * 64, submitted_by="ops"))
-    await store.reject_config_revision(third, {"detail": "the service did not start"})
-    statuses = {r.revision: r.status for r in await store.config_revisions()}
-    assert statuses == {1: ConfigStatus.SUPERSEDED, 2: ConfigStatus.ACTIVE, 3: ConfigStatus.REJECTED}
-    revisions = await store.config_revisions()
-    assert revisions[1].applied_at is not None and revisions[2].error == {
-        "detail": "the service did not start"
-    }
-    with pytest.raises(StateStoreError, match="revision 3 is rejected, not pending"):
-        await store.activate_config_revision(third)
-    with pytest.raises(StateStoreError, match="revision 9 is missing, not pending"):
-        await store.reject_config_revision(9, {})
+async def test_the_defaults_file_the_service_starts_with_is_recorded(store: SqliteStateStore) -> None:
+    """Reviews name the settings they ran with: the same file keeps its revision, another one is a new active
+    revision; the one before is superseded."""
+    assert await store.record_config("0" * 64) == 1  # the fixture's file, started again
+    assert await store.record_config("b" * 64) == 2
+    assert await store.record_config("0" * 64) == 3  # back to the first content: a start of its own
+    db = sqlite3.connect(store.path)
+    rows = db.execute("SELECT revision, status FROM config_revisions ORDER BY revision").fetchall()
+    db.close()
+    assert rows == [(1, "superseded"), (2, "superseded"), (3, "active")]
 
 
 async def test_a_webhook_delivery_is_handled_once(store: SqliteStateStore) -> None:
@@ -1071,23 +1060,6 @@ async def test_finishing_a_check_without_a_gate_change(store: SqliteStateStore) 
     assert finished is not None and finished.failure == {"kind": "still_running"}
 
 
-async def test_reviews_are_listed_newest_first_page_by_page(store: SqliteStateStore, now: Now) -> None:
-    ids = []
-    for n in range(5):
-        now.advance(seconds=1)
-        review = await store.create_review(new_review(mr=MrRef(4211, 100 + n)))
-        ids.append(review.id)
-    other = await store.create_review(new_review(mr=MrRef(99, 1)))
-    first = await store.list_reviews(project_id=4211, limit=2)
-    second = await store.list_reviews(project_id=4211, limit=2, before=first[-1].id)
-    third = await store.list_reviews(project_id=4211, limit=2, before=second[-1].id)
-    assert [r.id for r in first + second + third] == ids[::-1]  # all exactly once, newest first
-    assert await store.list_reviews(project_id=4211, before=third[-1].id) == []
-    assert [r.id for r in await store.list_reviews(mr_iid=1)] == [other.id]
-    assert len(await store.list_reviews(status=ReviewStatus.QUEUED, limit=100)) == 6
-    assert await store.list_reviews(status=ReviewStatus.RUNNING) == []
-
-
 async def test_the_usage_of_one_job_counts_every_attempt(store: SqliteStateStore) -> None:
     await store.record_usage(usage("rev_a", 1))
     await store.record_usage(usage("rev_a", 1, attempt_no=2, tokens=50, out=5))
@@ -1115,8 +1087,7 @@ async def test_migration_2_keeps_saved_steps_and_accepts_the_new_step_names(tmp_
     engine resumes them until plan R6), and the redesigned engine's step names can be saved."""
     path = tmp_path / "ai-review.db"
     async with SqliteStateStore(path, migrations=MIGRATIONS[:1]) as old:
-        await old.add_config_revision(NewConfigRevision(content_sha256="0" * 64, submitted_by="seed"))
-        await old.activate_config_revision(1)
+        await old.record_config("0" * 64)
         review = await old.create_review(new_review())
         await old.save_step(
             review.id,
@@ -1157,8 +1128,7 @@ async def test_migration_3_drops_the_previous_engines_saved_steps_and_names(tmp_
     deleted (the review runs again from the start); prepare, verify and publish rows are kept."""
     path = tmp_path / "ai-review.db"
     async with SqliteStateStore(path, migrations=MIGRATIONS[:2]) as old:
-        await old.add_config_revision(NewConfigRevision(content_sha256="0" * 64, submitted_by="seed"))
-        await old.activate_config_revision(1)
+        await old.record_config("0" * 64)
         review = await old.create_review(new_review())
         for name in ("scope", "batch_review", "verify", "triage"):
             await old.save_step(

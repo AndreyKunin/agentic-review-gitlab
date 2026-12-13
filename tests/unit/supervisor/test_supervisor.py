@@ -32,7 +32,6 @@ from ai_review.domain.review_state import GateDecision, GateOutcome, GateState
 from ai_review.ports.gitlab import MrRef
 from ai_review.ports.state import (
     GateDecider,
-    NewConfigRevision,
     NewGateCheck,
     NewReview,
     ReviewKind,
@@ -161,8 +160,7 @@ async def env(world: World, http: httpx.AsyncClient, tmp_path: Path) -> AsyncIte
     memory: dict[int, int] = {}
     deciders = Deciders()
     async with SqliteStateStore(tmp_path / "ai-review.db") as store:
-        await store.add_config_revision(NewConfigRevision(content_sha256="0" * 64, submitted_by="seed"))
-        await store.activate_config_revision(1)
+        await store.record_config("0" * 64)
         settings = SupervisorSettings(
             max_reviews=5,
             max_memory_bytes=500_000_000,

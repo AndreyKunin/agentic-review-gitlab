@@ -23,9 +23,9 @@ UNREACHABLE = "AI review service is unreachable"
 
 
 def _gate(env: Harness, mr: Mr) -> str:
-    found: str = env.service_api("GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate").json()[
-        "state"
-    ]
+    found: str = env.service_api(
+        "GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate", mr=mr
+    ).json()["state"]
     return found
 
 

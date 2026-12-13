@@ -1,4 +1,4 @@
-# The AI review service on Kubernetes. Required: gitlabUrl, seedDefaults, the secrets its secrets.provider
+# The AI review service on Kubernetes. Required: gitlabUrl, defaults, the secrets its secrets.provider
 # needs (below), ingress.host, and — with the network policy on, as it is by default — where GitLab and the model are.
 
 image:
@@ -9,11 +9,10 @@ image:
 imagePullSecrets: []
 
 gitlabUrl: ""                 # https://gitlab.example.com
-admins: []                    # GitLab usernames allowed to use the admin API (AI_REVIEW_ADMINS)
 logLevel: INFO
 
 # The service's secrets (GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, AI_REVIEW_MODEL_API_KEY). Where they come from
-# follows secrets.provider of the settings file (seedDefaults):
+# follows secrets.provider of the settings file (defaults):
 #   environment (the template's): existingSecret, a Secret whose keys become environment variables
 #   kubernetes: secretFiles, a Secret mounted as files at secrets.kubernetes.directory
 #   vault:      no Secret; the chart mounts a short-lived service account token at secrets.vault.token_file
@@ -28,10 +27,9 @@ vault:
   tokenAudience: vault        # the audience the Vault role's bound_audiences allows
 
 # Required: the service's settings file, defaults.yaml, which chooses the model (there is no default model).
-# Write it with `ai-review config init` and pass it with `--set-file seedDefaults=defaults.yaml`. It is applied
-# at the first start and whenever it changes; changes made with `ai-review admin configuration set` last until
-# then.
-seedDefaults: ""
+# The setup scripts pass it with `--set-file defaults=/opt/ai-review/defaults.yaml`; the service reads it at
+# start, and a changed file rolls the pod.
+defaults: ""
 
 extraEnv: []                  # further plain variables, e.g. [{name: AI_REVIEW_PROJECT_FILE, value: …}]
 
@@ -45,7 +43,7 @@ ingress:
   tlsSecret: ""               # a TLS Secret for the host; the ingress terminates TLS
   annotations: {}
 
-persistence:                  # /data: SQLite, active configuration, backups — block storage, not NFS
+persistence:                  # /data: SQLite and its backups — block storage, not NFS
   existingClaim: ""
   storageClass: ""
   size: 2Gi

@@ -23,8 +23,6 @@ FULL = {
     "GITLAB_URL": "https://gitlab.example.com",
     "GITLAB_API_TOKEN": "bot-token-marker",
     "GITLAB_WEBHOOK_SECRET": "webhook-secret-marker",
-    "GITLAB_TOKEN": "operator-token-marker",
-    "AI_REVIEW_ADMINS": "a.kunin, ops.bot",
     "AI_REVIEW_SERVICE_URL": "https://ai-review.example.com",
     "AI_REVIEW_DEFAULTS_FILE": "/etc/ai-review/defaults.yaml",
     "AI_REVIEW_MODEL_ADAPTER": "openai",
@@ -55,12 +53,10 @@ def _missing(environ: dict[str, str], role: Role) -> set[str]:
                 "GITLAB_URL",
                 "GITLAB_API_TOKEN",
                 "GITLAB_WEBHOOK_SECRET",
-                "AI_REVIEW_ADMINS",
                 "AI_REVIEW_DEFAULTS_FILE",
             },
         ),
         (Role.SUBMIT, {"AI_REVIEW_SERVICE_URL"}),
-        (Role.ADMIN, {"AI_REVIEW_SERVICE_URL", "GITLAB_TOKEN"}),
     ],
 )
 def test_all_missing_variables_are_listed_together(role: Role, required: set[str]) -> None:
@@ -105,8 +101,6 @@ def test_defaults_apply_when_unset() -> None:
         ("PORT", "70000"),
         ("PORT", "http"),
         ("LOG_LEVEL", "verbose"),
-        ("AI_REVIEW_ADMINS", "a b, c"),
-        ("AI_REVIEW_ADMINS", "a,,b"),
         ("AI_REVIEW_PROJECT_FILE", "../rules.yaml"),
         ("AI_REVIEW_DATA_DIR", "   "),
         ("AI_REVIEW_MODEL_ADAPTER", "claude"),
@@ -121,11 +115,6 @@ def test_invalid_values_are_named_but_not_repeated(name: str, value: str) -> Non
     (error,) = caught.value.errors
     assert error.name == name
     assert value.strip() == "" or value not in str(error)
-
-
-def test_admins_are_split_and_trimmed() -> None:
-    assert load_environment(FULL, Role.SERVE).admins() == frozenset({"a.kunin", "ops.bot"})
-    assert load_environment({}, Role.OFFLINE).admins() == frozenset()
 
 
 # ── secrets ──────────────────────────────────────────────────────────────────

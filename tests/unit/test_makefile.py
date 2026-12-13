@@ -26,22 +26,8 @@ FULL = {
     "IMAGE_REGISTRY": "",
     "TRIVY_IMAGE": "aquasec/trivy:0.0.1",
     "DEPLOY_IMAGE": "",
-    "DEFAULTS_FILE": "/srv/defaults.yaml",
-    "MODEL_ADAPTER": "openai",
-    "MODEL_NAME": "gpt-x",
-    "VERIFIER_MODEL": "",
-    "MODEL_REGION": "",
-    "MODEL_ENDPOINT_HOST": "",
-    "MODEL_CONTEXT_WINDOW": "",
-    "COMPOSE_DIR": "/srv/compose",
-    "AI_REVIEW_HOST_PORT": "",
-    "HELM": "helm",
-    "HELM_RELEASE": "rel",
-    "HELM_NAMESPACE": "ns",
-    "HELM_VALUES": "/srv/values.yaml",
-    "ADMIN_ENV_FILE": "/srv/admin.env",
-    "ADMIN_WORK_DIR": "/srv/work",
-    "HOST_USER": "1000:1000",
+    "SETUP": "compose",
+    "SETUP_ARGS": "--gitlab-url https://gitlab.test --port 8090",
 }
 
 EXPECTED = {
@@ -54,26 +40,15 @@ EXPECTED = {
         "--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 ai-review:9.9.9"
     ],
     "image-ci": ["sh ci/image-ci.sh ai-review:9.9.9 aquasec/trivy:0.0.1"],
-    "defaults-file": [
-        "docker run --rm --user 1000:1000 -v /srv/:/out ai-review:9.9.9 ai-review config init "
-        "--adapter openai --model gpt-x --output /out/defaults.yaml"
+    "service-install": [
+        "sh deploy/setup/setup-compose.sh --install --image ai-review:9.9.9 --gitlab-url https://gitlab.test "
+        "--port 8090"
     ],
-    "config-validate": [
-        "docker run --rm -v /srv/defaults.yaml:/defaults.yaml:ro ai-review:9.9.9 ai-review config validate "
-        "/defaults.yaml"
+    "service-upgrade": [
+        "sh deploy/setup/setup-compose.sh --upgrade --image ai-review:9.9.9 --gitlab-url https://gitlab.test "
+        "--port 8090"
     ],
-    "compose-up": [
-        "env AI_REVIEW_IMAGE=ai-review:9.9.9 docker compose -f /srv/compose/compose.yaml up -d --wait"
-    ],
-    "compose-down": ["env AI_REVIEW_IMAGE=ai-review:9.9.9 docker compose -f /srv/compose/compose.yaml down"],
-    "compose-check": [
-        "env AI_REVIEW_IMAGE=ai-review:9.9.9 docker compose -f /srv/compose/compose.yaml exec ai-review "
-        "ai-review secrets check"
-    ],
-    "helm-deploy": [
-        "helm upgrade --install rel deploy/helm/ai-review --namespace ns --values /srv/values.yaml"
-    ],
-    "helm-uninstall": ["helm uninstall rel --namespace ns"],
+    "service-uninstall": ["sh deploy/setup/setup-compose.sh --uninstall"],
 }
 
 # what each target cannot do without
@@ -82,15 +57,9 @@ REQUIRED = {
     "image-scan": ["IMAGE_NAME", "IMAGE_TAG", "TRIVY_IMAGE"],
     "image-push": ["IMAGE_NAME", "IMAGE_TAG", "IMAGE_REGISTRY"],
     "image-ci": ["IMAGE_NAME", "IMAGE_TAG", "TRIVY_IMAGE"],
-    "defaults-file": ["DEFAULTS_FILE", "MODEL_ADAPTER", "MODEL_NAME", "HOST_USER", "IMAGE_NAME", "IMAGE_TAG"],
-    "config-validate": ["DEFAULTS_FILE", "IMAGE_NAME", "IMAGE_TAG"],
-    "compose-up": ["COMPOSE_DIR", "IMAGE_NAME", "IMAGE_TAG"],
-    "compose-down": ["COMPOSE_DIR"],
-    "compose-check": ["COMPOSE_DIR"],
-    "compose": ["ARGS", "COMPOSE_DIR"],
-    "helm-deploy": ["HELM", "HELM_RELEASE", "HELM_NAMESPACE", "HELM_VALUES"],
-    "helm-uninstall": ["HELM", "HELM_RELEASE", "HELM_NAMESPACE"],
-    "admin": ["ARGS", "ADMIN_ENV_FILE", "ADMIN_WORK_DIR", "HOST_USER"],
+    "service-install": ["SETUP", "IMAGE_NAME", "IMAGE_TAG"],
+    "service-upgrade": ["SETUP", "IMAGE_NAME", "IMAGE_TAG"],
+    "service-uninstall": ["SETUP"],
 }
 
 
@@ -167,51 +136,6 @@ def test_image_push_tags_into_the_registry_and_pushes(tmp_path: Path) -> None:
 
 @needs_make
 @pytest.mark.parametrize(
-    ("extra", "options"),
-    [
-        ({"VERIFIER_MODEL": "gpt-y"}, "--verifier-model gpt-y "),
-        ({"MODEL_ADAPTER": "bedrock", "MODEL_REGION": "eu-central-1"}, "--region eu-central-1 "),
-        ({"MODEL_ADAPTER": "vertex", "MODEL_REGION": "global"}, "--region global "),
-        (
-            {
-                "MODEL_ADAPTER": "openai_compatible",
-                "MODEL_ENDPOINT_HOST": "vllm.lan",
-                "MODEL_CONTEXT_WINDOW": "131072",
-            },
-            "--endpoint-host vllm.lan --context-window 131072 ",
-        ),
-    ],
-    ids=["verifier", "bedrock", "vertex", "openai-compatible"],
-)
-def test_defaults_file_passes_only_the_options_that_are_set(
-    tmp_path: Path, extra: dict[str, str], options: str
-) -> None:
-    (line,) = _lines(_make("defaults-file", env_file=_env_file(tmp_path, {**FULL, **extra})))
-    adapter = extra.get("MODEL_ADAPTER", "openai")
-    assert line.endswith(
-        f"config init --adapter {adapter} --model gpt-x {options}--output /out/defaults.yaml"
-    ), line
-
-
-@needs_make
-def test_admin_passes_its_arguments_to_the_cli(tmp_path: Path) -> None:
-    lines = _lines(_make("admin", "ARGS=configuration get", env_file=_env_file(tmp_path, FULL)))
-    assert lines == [
-        "docker run --rm --network host --env-file /srv/admin.env --user 1000:1000 -v /srv/work:/w -w /w "
-        "ai-review:9.9.9 ai-review admin configuration get"
-    ]
-
-
-@needs_make
-def test_compose_runs_any_command_with_the_image_set(tmp_path: Path) -> None:
-    lines = _lines(_make("compose", "ARGS=restart ai-review", env_file=_env_file(tmp_path, FULL)))
-    assert lines == [
-        "env AI_REVIEW_IMAGE=ai-review:9.9.9 docker compose -f /srv/compose/compose.yaml restart ai-review"
-    ]
-
-
-@needs_make
-@pytest.mark.parametrize(
     ("extra", "image"),
     [
         ({}, "ai-review:9.9.9"),
@@ -226,45 +150,15 @@ def test_compose_runs_any_command_with_the_image_set(tmp_path: Path) -> None:
 def test_a_deployment_runs_the_pinned_image_else_the_registry_s_else_the_local_one(
     tmp_path: Path, extra: dict[str, str], image: str
 ) -> None:
-    (line,) = _lines(_make("compose-up", env_file=_env_file(tmp_path, {**FULL, **extra})))
-    assert line.startswith(f"env AI_REVIEW_IMAGE={image} docker compose"), line
+    (line,) = _lines(_make("service-install", env_file=_env_file(tmp_path, {**FULL, **extra})))
+    assert f"--install --image {image} " in line, line
 
 
 @needs_make
 def test_a_pinned_image_needs_no_image_name(tmp_path: Path) -> None:
     values = {**FULL, "IMAGE_NAME": "", "IMAGE_TAG": "", "DEPLOY_IMAGE": "reg.test/x@sha256:ab"}
-    (line,) = _lines(_make("compose-down", env_file=_env_file(tmp_path, values)))
-    assert "AI_REVIEW_IMAGE=reg.test/x@sha256:ab" in line
-
-
-@needs_make
-def test_the_host_port_is_passed_to_compose_only_when_set(tmp_path: Path) -> None:
-    (line,) = _lines(
-        _make("compose-up", env_file=_env_file(tmp_path, {**FULL, "AI_REVIEW_HOST_PORT": "8090"}))
-    )
-    assert "AI_REVIEW_HOST_PORT=8090 docker compose" in line
-    (line,) = _lines(_make("compose-up", env_file=_env_file(tmp_path, FULL)))
-    assert "AI_REVIEW_HOST_PORT" not in line
-
-
-@needs_make
-@pytest.mark.parametrize(
-    ("extra", "flags"),
-    [
-        ({}, ""),
-        (
-            {"IMAGE_REGISTRY": "reg.test/p"},
-            " --set image.repository=reg.test/p/ai-review --set image.tag=9.9.9",
-        ),
-        ({"IMAGE_REGISTRY": "reg.test/p", "DEPLOY_IMAGE": "reg.test/p/ai-review@sha256:ab"}, ""),
-    ],
-    ids=["values-file-only", "registry", "pinned-in-the-values-file"],
-)
-def test_helm_sets_the_image_from_the_registry_unless_a_digest_is_pinned(
-    tmp_path: Path, extra: dict[str, str], flags: str
-) -> None:
-    (line,) = _lines(_make("helm-deploy", env_file=_env_file(tmp_path, {**FULL, **extra})))
-    assert line == EXPECTED["helm-deploy"][0] + flags
+    (line,) = _lines(_make("service-upgrade", env_file=_env_file(tmp_path, values)))
+    assert "--upgrade --image reg.test/x@sha256:ab " in line
 
 
 # ── where the parameters come from ───────────────────────────────────────────
@@ -399,9 +293,11 @@ def test_every_ci_command_is_its_own_line_so_a_failure_stops_the_job() -> None:
                 assert "&&" not in line and "||" not in line, (name, key, line)
 
 
-def test_the_compose_port_can_be_moved_and_defaults_to_8080() -> None:
+def test_the_compose_port_and_address_can_be_moved_and_default_to_local_8080() -> None:
     compose = yaml.safe_load((REPO / "deploy" / "compose" / "compose.yaml").read_bytes())
-    assert compose["services"]["ai-review"]["ports"] == ["127.0.0.1:${AI_REVIEW_HOST_PORT:-8080}:8080"]
+    assert compose["services"]["ai-review"]["ports"] == [
+        "${AI_REVIEW_LISTEN:-127.0.0.1}:${AI_REVIEW_HOST_PORT:-8080}:8080"
+    ]
 
 
 # ── ci/image-ci.sh ───────────────────────────────────────────────────────────
