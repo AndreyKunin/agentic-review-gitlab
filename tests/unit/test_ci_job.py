@@ -17,7 +17,7 @@ from tests.emulators.llm_emu.app import Emulator, create_emulator
 from tests.emulators.llm_emu.engine import Fault, Scenario
 from tests.support import git_commits
 from tests.support.gitlab_world import TOKENS, World
-from tests.unit.engine.test_engine_with_emu import SCENARIO
+from tests.unit.engine.test_engine_with_emu import REPEAT_SCENARIO, SCENARIO
 
 # the Tier 1 settings: the model the job uses, as CI/CD variables
 MODEL_VARIABLES = {
@@ -87,21 +87,21 @@ async def _note(world: World) -> str | None:
     return found[0].notes[0].body if found else None
 
 
-async def test_the_gate_job_blocks_then_reuses(
+async def test_the_gate_job_blocks_then_a_rerun_reviews_again(
     world: World, served: str, tmp_path: Path, llm: Emulator
 ) -> None:
+    """User decision 2026-12-13: a rerun on the same commit reviews again, with the model (before: it reused
+    the outcome)."""
     env = environ(world, served, tmp_path)
     code, out, err = await run(env, None)
     assert (code, err) == (1, ""), out
     assert out.startswith("ai-review: full_review — ❌ 1 blocking issue — pipeline failed")
     assert "SQL built by concatenation" in (await _note(world) or "")
+    llm.state.load_scenario(Scenario.model_validate(REPEAT_SCENARIO))
     calls = len(llm.state.log)
     code, out, _ = await run(env, None)
-    assert (code, out.strip()) == (
-        1,
-        "ai-review: reused — This commit was already checked by AI review: blocked.",
-    )
-    assert len(llm.state.log) == calls
+    assert code == 1 and out.startswith("ai-review: re_review — ❌ 1 blocking issue"), out
+    assert len(llm.state.log) > calls
     assert not list((tmp_path / "work").iterdir())  # the workspace is gone
 
 
@@ -143,13 +143,15 @@ async def test_log_level_warning_keeps_the_job_log_to_the_verdict(
     assert out.startswith("ai-review: full_review — ")
 
 
-async def test_a_reused_verdict_reviews_nothing_and_logs_no_steps(
-    world: World, served: str, tmp_path: Path
+async def test_a_rerun_logs_that_it_reviews_the_last_range_again(
+    world: World, served: str, tmp_path: Path, llm: Emulator
 ) -> None:
     env = environ(world, served, tmp_path)
     await run_logged(env)
+    llm.state.load_scenario(Scenario.model_validate(REPEAT_SCENARIO))
     code, out, steps, _ = await run_logged(env)
-    assert (code, steps) == (1, []) and out.startswith("ai-review: reused — ")
+    assert code == 1 and out.startswith("ai-review: re_review — ")
+    assert any("of the last review's range, again" in step for step in steps), steps
 
 
 async def test_a_fork_pipeline_passes_before_reading_anything(tmp_path: Path) -> None:
@@ -210,12 +212,6 @@ async def test_a_dry_run_posts_nothing(world: World, served: str, tmp_path: Path
     assert "--- dry run: nothing was posted ---" in out and "new thread on services/pipeline/db.py:2" in out
     assert "summary note:\n### 🤖 AI review" in out
     assert world.mr.discussions == []  # nothing in the MR
-
-
-async def test_an_on_demand_review_never_blocks(world: World, served: str, tmp_path: Path) -> None:
-    code, out, _ = await run(environ(world, served, tmp_path), None, "--on-demand")
-    assert code == 0 and "Advisory review" in out
-    assert await _note(world) is not None
 
 
 async def test_the_job_stops_itself_before_its_time_limit(
@@ -321,8 +317,8 @@ async def test_the_ci_command_reviews_in_the_job_without_a_service_url(
 
     out, err = io.StringIO(), io.StringIO()
     env = environ(world, served, tmp_path)
-    code = await asyncio.to_thread(main, ["ci", "--on-demand"], environ=env, out=out, err=err, http=None)
-    assert code == 0 and "Advisory review" in out.getvalue()
+    code = await asyncio.to_thread(main, ["ci"], environ=env, out=out, err=err, http=None)
+    assert code == 1 and "full_review" in out.getvalue()  # reviewed in the job: the planted MR blocks
 
 
 def test_the_ci_command_asks_the_service_when_its_url_is_set() -> None:

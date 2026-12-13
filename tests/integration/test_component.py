@@ -32,18 +32,17 @@ def test_i_cmp_01_gitlab_accepts_and_expands_the_jobs(it: It, changes: dict[str,
     assert result["valid"] is True, result["errors"]
     merged = yaml.safe_load(result["merged_yaml"])
     given = {"stage": "test", "timeout": "35m", "tags": ["ai-review"], **changes}
-    for name in ("ai-review", "ai-review: review now"):
-        job = {**merged[".ai-review"], **merged[name]} if ".ai-review" in merged else merged[name]
-        assert job["stage"] == given["stage"] and job["timeout"] == given["timeout"]
-        assert job["tags"] == given["tags"]
-        assert job["image"] == {"name": it.settings.image, "entrypoint": [""]}
-        assert job["resource_group"] == "ai-review-$CI_MERGE_REQUEST_IID"
-        assert job["id_tokens"]["AI_REVIEW_ID_TOKEN"]["aud"] == "ai-review"
-        assert job["needs"] == [{"job": "secret_detection", "artifacts": False, "optional": True}]
-        assert job["variables"] == {"GIT_STRATEGY": "none", "GITLAB_URL": "$CI_SERVER_URL"}
-    assert merged["ai-review"]["allow_failure"] == {"exit_codes": [2]}
-    assert merged["ai-review: review now"]["allow_failure"] is True
-    assert merged["ai-review: review now"]["rules"][0]["when"] == "manual"
+    job = merged["ai-review"]
+    assert job["stage"] == given["stage"] and job["timeout"] == given["timeout"]
+    assert job["tags"] == given["tags"]
+    assert job["image"] == {"name": it.settings.image, "entrypoint": [""]}
+    assert job["resource_group"] == "ai-review-$CI_MERGE_REQUEST_IID"
+    assert job["id_tokens"]["AI_REVIEW_ID_TOKEN"]["aud"] == "ai-review"
+    assert job["needs"] == [{"job": "secret_detection", "artifacts": False, "optional": True}]
+    assert job["variables"] == {"GIT_STRATEGY": "none", "GITLAB_URL": "$CI_SERVER_URL"}
+    assert job["allow_failure"] == {"exit_codes": [2]}
+    assert job["rules"][0]["when"] == "never" and "ai-review::skip" in job["rules"][0]["if"]
+    assert "ai-review: review now" not in merged  # removed 2026-12-13: a rerun reviews again
 
 
 # ── I-CMP-03…13: the jobs in real pipelines ─────────────────────────────
@@ -94,7 +93,7 @@ def test_i_cmp_03_04_the_job_on_kubernetes_and_its_exit_codes(it: It, llm: It) -
     mr = it.mr("tier1")  # exit 1: blocked
     it.wait_pipeline(mr)
     # GitLab may start two MR pipelines for one new MR (seen in M5): the later one waits for the MR's
-    # resource_group and reports the first one's outcome as "reused" — the verdict is in the one that reviewed
+    # resource_group and reviews the commit again (no outcome is reused, 2026-12-13); each states a verdict
     said_by_job = []
     for pipeline in [_finished(it, p) for p in it.pipelines(mr)]:
         job = it.jobs(mr, pipeline)["ai-review"]
@@ -106,7 +105,7 @@ def test_i_cmp_03_04_the_job_on_kubernetes_and_its_exit_codes(it: It, llm: It) -
         assert said, log[-3000:]
         said_by_job.append(said[-1])
     assert any("blocking" in line for line in said_by_job), said_by_job
-    assert all("blocking" in line or "already checked by AI review: blocked" in line for line in said_by_job)
+    assert all("blocking" in line for line in said_by_job)
 
     it.scenario(FIX_SCENARIO)
     clean = it.mr("tier1", sample="sample-small", branch="change")  # exit 0: passed

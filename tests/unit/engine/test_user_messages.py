@@ -122,9 +122,8 @@ def test_partial_review_message() -> None:
 
 @pytest.mark.parametrize("message_id", [k for k in CATALOGUE if k.startswith("gate.")])
 def test_gate_messages(message_id: str) -> None:
-    message = gate_message(message_id, outcome=GateOutcome.BLOCK)
+    message = gate_message(message_id)
     assert message.id == message_id and "{" not in message.text
-    assert gate_message("gate.reused", outcome=GateOutcome.PASS).text.endswith(": passed.")
 
 
 def test_verdict_messages() -> None:

@@ -41,14 +41,14 @@ def _mr(world: World, branch: str, labels: list[str] | None = None) -> int:
     ).iid
 
 
-def test_settings_of_an_mr_come_from_its_target_branch_and_labels(world: World) -> None:
-    iid = _mr(world, "planted", ["ai-review::skip"])
+def test_settings_of_an_mr_come_from_its_target_branch(world: World) -> None:
+    iid = _mr(world, "planted", ["ai-review::skip"])  # a label changes no setting (a CI job condition)
     code, out, err = _run(world, ["--project", world.monorepo.path, "--mr", str(iid)])
     assert (code, err) == (EXIT_OK, "")
     shown = yaml.safe_load(out)
     assert shown["enabled"] is True  # from main's ai-review-rules.yaml
     assert [c["name"] for c in shown["components"]] == ["data-pipeline", "shared-schemas", "frontend"]
-    assert shown["skip"] is True  # the MR's label
+    assert "skip" not in shown
 
 
 def test_an_mr_that_edits_its_own_rules_does_not_change_them(world: World) -> None:
@@ -57,13 +57,9 @@ def test_an_mr_that_edits_its_own_rules_does_not_change_them(world: World) -> No
     assert yaml.safe_load(out)["enabled"] is True
 
 
-def test_labels_given_on_the_command_line_are_added(world: World) -> None:
-    _, out, _ = _run(
-        world,
-        ["--project", world.monorepo.path, "--mr", str(world.mr.iid), "--label", "ai-review::skip", "--full"],
-    )
-    shown = yaml.safe_load(out)
-    assert (shown["skip"], shown["full"]) == (True, True)
+def test_a_full_review_request_is_shown(world: World) -> None:
+    _, out, _ = _run(world, ["--project", world.monorepo.path, "--mr", str(world.mr.iid), "--full"])
+    assert yaml.safe_load(out)["full"] is True
 
 
 def test_a_project_without_a_rules_file_gets_the_defaults(world: World) -> None:

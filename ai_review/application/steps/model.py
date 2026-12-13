@@ -148,7 +148,7 @@ class CompressedChange(_Data):
 
 
 class PreparedReview(_Data):
-    kind: Literal["full", "re_review", "repeat", "recheck_only"]
+    kind: Literal["full", "re_review", "repeat"]
     head_sha: str
     base_sha: str  # start of the review range
     merge_base: str

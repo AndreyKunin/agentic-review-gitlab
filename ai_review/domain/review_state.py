@@ -43,15 +43,16 @@ class GateOutcome(StrEnum):
 class GateDecision(StrEnum):
     """Why a gate check did what it did (design §5.3; ``gate_checks.decision`` in design §4.8)."""
 
-    NOT_NEEDED = "not_needed"
-    DRAFT = "draft"
     FORK = "fork"
     DISABLED = "disabled"
-    SKIPPED = "skipped"
     SUPERSEDED = "superseded"
-    REUSED = "reused"
     FULL_REVIEW = "full_review"
     RE_REVIEW = "re_review"
+    # decided before 2026-12-13 only; kept so the service still reads the gate checks it recorded then
+    NOT_NEEDED = "not_needed"
+    DRAFT = "draft"
+    SKIPPED = "skipped"
+    REUSED = "reused"
 
 
 # ── hidden markers ───────────────────────────────────────────────────────────
@@ -130,7 +131,7 @@ class ReviewState:
     # files a partial review could not read closely (too large to read whole, or stopped before the review):
     # the next review reads their whole MR diff (user decision 2026-12-09)
     unread: tuple[str, ...] = ()
-    # where the last review's diff began: "review now" on an already reviewed commit reviews that range again
+    # where the last review's diff began: a review of an already reviewed commit reviews that range again
     # (user decision 2026-12-12); None in states written before
     last_reviewed_base: str | None = None
 

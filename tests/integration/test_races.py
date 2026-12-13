@@ -208,5 +208,5 @@ def test_i_race_06_two_tier_1_pipelines_of_one_mr_run_one_after_the_other(it: It
     assert a["finished_at"] <= b["started_at"], (a, b)  # resource_group: one after the other
     logs = [it.job_log(mr, j) for j in (a, b)]
     assert a["status"] == b["status"] == "failed", logs
-    assert "reused" in logs[1], logs[1][-3000:]  # the second found the first's outcome
+    assert "re_review" in logs[1], logs[1][-3000:]  # the second reviewed the commit again (2026-12-13)
     assert len(it.threads(mr)) == 2

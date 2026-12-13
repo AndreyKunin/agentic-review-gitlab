@@ -4,11 +4,11 @@ Commands so far:
 
 - ``ai-review config validate FILE`` — check a defaults.yaml or ai-review-rules.yaml offline.
 - ``ai-review config show`` — print the effective settings from local files, or for an MR with
-  ``--project P --mr N``: its project file is read from the target branch and its labels from GitLab
+  ``--project P --mr N``: its project file is read from the target branch in GitLab
   (needs GITLAB_URL and GITLAB_API_TOKEN).
-- ``ai-review run`` — Tier 1: the gate check (or ``--on-demand`` review) inside the MR's CI job
+- ``ai-review run`` — Tier 1: the gate check inside the MR's CI job
   (``ci_job.py``).
-- ``ai-review submit`` — Tier 2: the CI client asking the service for a gate check or an on-demand review
+- ``ai-review submit`` — Tier 2: the CI client asking the service for a gate check
   (``ci_client.py``).
 - ``ai-review serve`` — Tier 2: the Review Service (REST API, supervisor, review processes).
 - ``ai-review review-process`` — internal, not listed in the help: one Tier 2 review process, started by
@@ -188,29 +188,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Project id or path (group/name) in GitLab; with --mr, read the MR's settings from GitLab.",
     )
     show.add_argument("--mr", type=int, help="Merge request iid; requires --project.")
-    show.add_argument(
-        "--label", action="append", default=[], help="An MR label, e.g. ai-review::skip; may be repeated."
-    )
     show.add_argument("--full", action="store_true", help="As if /ai-review full was asked for.")
-    ci = commands.add_parser(
+    commands.add_parser(
         "ci",
-        help="The AI review jobs' command: review in the job (Tier 1) or ask the service (Tier 2).",
-        description="What the AI review jobs run (ai-review ci-template prints the jobs). With "
+        help="The AI review job's command: review in the job (Tier 1) or ask the service (Tier 2).",
+        description="What the AI review job runs (ai-review ci-template prints it). With "
         "AI_REVIEW_SERVICE_URL set, this is ai-review submit --wait (Tier 2); otherwise ai-review run "
         "(Tier 1).",
         epilog="Exit codes: 0 pass, 1 block, 2 system error (the job may fail with 2: the "
         "pipeline passes with a warning).",
     )
-    ci.add_argument("--on-demand", action="store_true", help="Review without gating: never blocks.")
     ci_template = commands.add_parser(
         "ci-template",
-        help="Print the AI review jobs for a project's .gitlab-ci.yml.",
-        description="Print the two AI review jobs (the gate job and the manual job) to paste into a "
-        "project's .gitlab-ci.yml.",
+        help="Print the AI review job for a project's .gitlab-ci.yml.",
+        description="Print the AI review job to paste into a project's .gitlab-ci.yml.",
     )
     ci_template.add_argument(
         "--image",
-        help="The reviewer image with its image tag, written into the jobs; default: a placeholder",
+        help="The reviewer image with its image tag, written into the job; default: a placeholder",
     )
     deploy_files = commands.add_parser(
         "deploy-files",
@@ -290,7 +285,7 @@ def _deploy_files(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
 
 
 def ci_template_text(image: str | None = None) -> str:
-    """The AI review jobs for a project's .gitlab-ci.yml (``ai_review/ci_jobs.yml``), the image filled in."""
+    """The AI review job for a project's .gitlab-ci.yml (``ai_review/ci_jobs.yml``), the image filled in."""
     text = resources.files("ai_review").joinpath("ci_jobs.yml").read_bytes().decode()
     return text if image is None else text.replace(f"name: {CI_JOBS_PLACEHOLDER}", f"name: {image}")
 
@@ -348,8 +343,8 @@ def _init(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
 
 async def _from_gitlab(
     args: argparse.Namespace, env: Environment, http: httpx.AsyncClient | None
-) -> tuple[ProjectFile | None, LoadedYaml | None, list[str]]:
-    """The MR's project file (from its target branch) and its labels."""
+) -> tuple[ProjectFile | None, LoadedYaml | None]:
+    """The MR's project file, from its target branch."""
     if http is None:
         async with httpx.AsyncClient(timeout=30) as own:
             return await _from_gitlab(args, env, own)
@@ -363,9 +358,9 @@ async def _from_gitlab(
     name = env.text("AI_REVIEW_PROJECT_FILE") or "ai-review-rules.yaml"
     raw = await client.read_repository_file(mr.target_project_id, name, mr.target_branch)
     if raw is None:
-        return None, None, list(mr.labels)
+        return None, None
     doc = parse_text(raw, f"{name}@{mr.target_branch}")
-    return validate_project(doc), doc, list(mr.labels)
+    return validate_project(doc), doc
 
 
 SHOW_NEEDS_DEFAULTS = (
@@ -391,16 +386,12 @@ def _show(
         raise ConfigInvalid([ConfigError("ai-review config show", "", None, SHOW_NEEDS_DEFAULTS)])
     project: ProjectFile | None = None
     project_doc: LoadedYaml | None = None
-    labels: list[str] = list(args.label)
     if args.project is not None:
-        project, project_doc, mr_labels = asyncio.run(_from_gitlab(args, env, http))
-        labels += mr_labels
+        project, project_doc = asyncio.run(_from_gitlab(args, env, http))
     elif args.project_file is not None:
         project_doc = read_yaml_file(args.project_file, source=str(args.project_file))
         project = validate_project(project_doc)
-    effective = effective_config(
-        defaults, project, MrOverrides.from_mr(labels, full=args.full), project_doc=project_doc
-    )
+    effective = effective_config(defaults, project, MrOverrides(full=args.full), project_doc=project_doc)
     print(
         yaml.safe_dump(effective.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
         end="",
@@ -458,10 +449,9 @@ def main(
         return EXIT_OK
     if args.command == "deploy-files":
         return _deploy_files(args, out, err)
-    if args.command == "ci":  # the jobs' one command: the tier follows AI_REVIEW_SERVICE_URL
+    if args.command == "ci":  # the job's one command: the tier follows AI_REVIEW_SERVICE_URL
         tier_2 = bool(collect_environment(environ).get("AI_REVIEW_SERVICE_URL"))
         command = ["submit", "--wait"] if tier_2 else ["run"]
-        command += ["--on-demand"] if args.on_demand else []
         return main(command, environ=environ, out=out, err=err, http=http)
     if args.command in (
         "run",

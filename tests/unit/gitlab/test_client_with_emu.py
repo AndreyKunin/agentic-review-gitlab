@@ -57,12 +57,7 @@ async def test_merge_request_from_the_emulator(gitlab: GitLabClient, world: Worl
         start,
         head,
     )
-    assert (snapshot.head_sha, snapshot.labels, snapshot.target_branch, snapshot.from_fork) == (
-        head,
-        ("backend",),
-        "main",
-        False,
-    )
+    assert (snapshot.head_sha, snapshot.target_branch, snapshot.from_fork) == (head, "main", False)
 
 
 async def test_project_by_path(gitlab: GitLabClient, world: World) -> None:

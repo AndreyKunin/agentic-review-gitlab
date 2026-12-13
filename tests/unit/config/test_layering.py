@@ -6,7 +6,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from ai_review.adapters.config.layering import SKIP_LABEL, EffectiveConfig, MrOverrides, effective_config
+from ai_review.adapters.config.layering import EffectiveConfig, MrOverrides, effective_config
 from ai_review.adapters.config.loader import ConfigInvalid
 from ai_review.adapters.config.schema import DefaultsFile, ProjectFile, validate_defaults, validate_project
 from tests.unit.config.helpers import changed, complete_defaults, defaults_data, to_doc
@@ -36,7 +36,7 @@ def test_without_a_project_file_the_defaults_apply() -> None:
     assert config.components == ()
     assert config.instructions is None
     assert config.external_processing == "allowed"
-    assert (config.skip, config.full) == (False, False)
+    assert config.full is False
 
 
 @pytest.mark.parametrize("enabled_by_default", [True, False])
@@ -116,20 +116,10 @@ def test_which_projects_are_reviewed(
 # ── MR overrides ─────────────────────────────────────────────────────────────
 
 
-def test_skip_label() -> None:
-    assert SKIP_LABEL == "ai-review::skip"
-    assert MrOverrides.from_mr(["bug", "ai-review::skip"]) == MrOverrides(skip=True, full=False)
-    assert MrOverrides.from_mr(["bug"]).skip is False
-    assert MrOverrides.from_mr(["AI-Review::Skip"]).skip is False  # exact label only
-
-
-def test_full_review_request() -> None:
-    assert MrOverrides.from_mr([], full=True) == MrOverrides(skip=False, full=True)
-
-
-def test_overrides_reach_the_effective_config() -> None:
-    config = _effective({"gate": {"mode": "advisory"}}, MrOverrides(skip=True, full=True))
-    assert (config.skip, config.full) == (True, True)
+def test_a_full_review_request_reaches_the_effective_config() -> None:
+    """The skip label is a condition of the CI job (ci_jobs.yml) since 2026-12-13, not an override."""
+    config = _effective({"gate": {"mode": "advisory"}}, MrOverrides(full=True))
+    assert config.full is True and "skip" not in EffectiveConfig.model_fields
 
 
 # ── validation after merging ─────────────────────────────────────────────────
@@ -166,8 +156,6 @@ def test_project_diff_tokens_within_the_window_are_accepted() -> None:
 # ── property: the later layer wins, setting by setting ───────────────────────
 
 _CHOICES: dict[tuple[str, str], list[Any]] = {
-    ("triggers", "pipeline"): ["until_clear", "every_push", "off"],
-    ("triggers", "review_drafts"): [True, False],
     ("triggers", "forks"): ["on_request", "auto", "off"],
     ("review", "severity_threshold"): ["critical", "high", "medium", "low"],
     ("review", "max_inline_comments"): [0, 1, 15, 100],

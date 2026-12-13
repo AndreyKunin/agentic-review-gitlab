@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 import pytest
 
-from ai_review.adapters.config.layering import MrOverrides, effective_config, gate_config, review_config
+from ai_review.adapters.config.layering import effective_config, gate_config, review_config
 from ai_review.adapters.config.loader import parse_text
 from ai_review.adapters.config.schema import validate_defaults, validate_project
 from ai_review.adapters.gitlab.client import GitLabClient
@@ -37,15 +37,13 @@ from tests.support import git_commits
 from tests.support.fakes import FakeClock
 from tests.support.gitlab_world import TOKENS, World, client_for
 from tests.unit.config.helpers import complete_defaults
-from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO, rule, tool
+from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, REPEAT_SCENARIO, SCENARIO, rule, tool
 from tests.unit.llm.test_adapters_with_emu import _adapter
 
 
-def configs(rules: str = MONOREPO_RULES, **labels: Any) -> tuple[ReviewConfig, GateConfig]:
+def configs(rules: str = MONOREPO_RULES) -> tuple[ReviewConfig, GateConfig]:
     project = validate_project(parse_text(rules.encode(), "ai-review-rules.yaml"))
-    effective = effective_config(
-        validate_defaults(complete_defaults()), project, MrOverrides.from_mr(labels.get("labels", []))
-    )
+    effective = effective_config(validate_defaults(complete_defaults()), project)
     return dataclasses.replace(
         review_config(effective), model="qwen", verifier_model="qwen", triage_model="qwen"
     ), gate_config(effective)
@@ -73,7 +71,7 @@ async def gate_check(
     **options: Any,
 ) -> GateCheckResult:
     gitlab = client_for(http)
-    review, gate = configs(labels=options.pop("labels", []))
+    review, gate = configs()
     snapshot = await gitlab.get_merge_request(world.ref)
     return await run_gate_check(
         gitlab=gitlab,
@@ -131,12 +129,17 @@ async def test_the_life_of_an_mr(
     assert state is not None and first.engine is not None
     assert (state.gate, state.gate_sha) == (GateState.BLOCKED, first.engine.prepared.head_sha)
 
-    # pipeline 2: job Retry on the same commit — the outcome is reused, no model call
+    # pipeline 2: job Retry on the same commit — reviewed again, the same range (user decision 2026-12-13:
+    # no outcome is reused without the model)
+    llm.state.load_scenario(Scenario.model_validate(REPEAT_SCENARIO))
     calls = len(llm.state.log)
     again = await gate_check(world, http, llm_http, served, tmp_path)
-    assert (again.decision, again.outcome) == (GateDecision.REUSED, GateOutcome.BLOCK) and len(
-        llm.state.log
-    ) == calls
+    assert (again.decision, again.outcome) == (GateDecision.RE_REVIEW, GateOutcome.BLOCK)
+    assert len(llm.state.log) > calls and again.engine is not None
+    assert (again.engine.prepared.kind, again.engine.prepared.base_sha) == (
+        "repeat",
+        first.engine.prepared.base_sha,
+    )
 
     # the developer fixes the query; pipeline 3 re-reviews: the recheck finds it fixed, nothing new is found
     git_commits.commit(
@@ -199,7 +202,7 @@ async def test_a_high_finding_fails_the_pipeline_by_default(
     )
 
 
-async def test_skip_label_draft_and_older_pipeline(
+async def test_an_older_pipeline_is_superseded(
     world: World,
     http: httpx.AsyncClient,
     llm: Emulator,
@@ -207,19 +210,9 @@ async def test_skip_label_draft_and_older_pipeline(
     served: str,
     tmp_path: Path,
 ) -> None:
-    skipped = await gate_check(world, http, llm_http, served, tmp_path, labels=["ai-review::skip"])
-    assert (skipped.decision, skipped.outcome, skipped.message.text) == (
-        GateDecision.SKIPPED,
-        GateOutcome.PASS,
-        "AI review skipped: this MR has the label ai-review::skip.",
-    )
-    world.mr.draft = True
-    draft = await gate_check(world, http, llm_http, served, tmp_path)
-    assert (draft.decision, draft.outcome) == (GateDecision.DRAFT, GateOutcome.BLOCK)
-    world.mr.draft = False
     older = await gate_check(world, http, llm_http, served, tmp_path, pipeline_sha="0" * 40)
     assert (older.decision, older.outcome) == (GateDecision.SUPERSEDED, GateOutcome.PASS)
-    assert llm.state.log == []  # none of them needed the model
+    assert llm.state.log == []  # the newer pipeline reviews
     assert await client_for(http).find_summary_note(world.ref) is None
 
 
@@ -248,7 +241,7 @@ async def test_a_provider_outage_is_exit_2_and_keeps_the_gate(
     assert note.state.state.gate is GateState.NONE
 
 
-async def test_an_on_demand_review_never_blocks(
+async def test_a_draft_is_reviewed_like_any_mr(
     world: World,
     http: httpx.AsyncClient,
     llm: Emulator,
@@ -256,13 +249,13 @@ async def test_an_on_demand_review_never_blocks(
     served: str,
     tmp_path: Path,
 ) -> None:
-    result = await gate_check(world, http, llm_http, served, tmp_path, on_demand=True)
-    assert (result.outcome, result.verdict) == (GateOutcome.PASS, Verdict.COMMENTED)
-    assert result.message.id == "verdict.advisory"
-    assert result.published is not None and result.published.state.gate is GateState.NONE  # gate untouched
+    """User decision 2026-12-13: no special case for drafts (marking ready starts no pipeline)."""
+    world.mr.draft = True
+    result = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (result.decision, result.outcome) == (GateDecision.FULL_REVIEW, GateOutcome.BLOCK)
 
 
-async def test_review_now_on_a_reviewed_commit_reviews_the_same_range_again(
+async def test_a_rerun_on_a_reviewed_commit_reviews_the_same_range_again(
     world: World,
     http: httpx.AsyncClient,
     llm: Emulator,
@@ -270,21 +263,17 @@ async def test_review_now_on_a_reviewed_commit_reviews_the_same_range_again(
     served: str,
     tmp_path: Path,
 ) -> None:
-    """UAT 2026-12-12: "review now" right after the pipeline's review had no diff, and the model rechecked the
-    open findings blind. It reviews the range of the review before again (user decision 2026-12-12)."""
+    """UAT 2026-12-12/13: a rerun reused the outcome, or rechecked without the diff, so the model never read
+    the code or the people's new replies again. It reviews the range of the review before again."""
     first = await gate_check(world, http, llm_http, served, tmp_path / "1")
     assert first.engine is not None and first.published is not None
     reviewed_from = first.engine.prepared.base_sha
     assert first.published.state.last_reviewed_base == reviewed_from  # kept for the next review
-    again = await gate_check(world, http, llm_http, served, tmp_path / "2", on_demand=True)
+    again = await gate_check(world, http, llm_http, served, tmp_path / "2")
     assert again.engine is not None and again.published is not None
     assert (again.engine.prepared.kind, again.engine.prepared.base_sha) == ("repeat", reviewed_from)
     assert again.engine.prepared.changed_files == first.engine.prepared.changed_files
     assert again.published.state.last_reviewed_base == reviewed_from
-    rerun = await gate_check(world, http, llm_http, served, tmp_path / "3")  # a pipeline rerun: nothing new
-    if rerun.engine is not None:  # a gate check may also decide from the state alone
-        assert rerun.engine.prepared.kind == "recheck_only"
-        assert rerun.published is not None and rerun.published.state.last_reviewed_base == reviewed_from
 
 
 # ── what the job does when things go wrong ───────────────────────────────────
@@ -461,31 +450,6 @@ async def test_a_failing_review_names_its_step(
     assert result.message.text == "⚠️ AI review is misconfigured: openai_compatible rejected the credentials."
 
 
-@pytest.mark.parametrize("switch", [{"external_processing_allowed": False}, {"enabled": False}])
-async def test_an_on_demand_review_respects_the_project_switches(
-    world: World,
-    http: httpx.AsyncClient,
-    llm: Emulator,
-    llm_http: httpx.AsyncClient,
-    served: str,
-    tmp_path: Path,
-    switch: dict[str, bool],
-) -> None:
-    # test plan F-PROJ-04: a project that forbids external processing is never reviewed, not even by the
-    # manual job
-    _, gate = configs()
-    changed = dataclasses.replace(
-        gate,
-        enabled=switch.get("enabled", gate.enabled),
-        external_processing_allowed=switch.get(
-            "external_processing_allowed", gate.external_processing_allowed
-        ),
-    )
-    result = await gate_check(world, http, llm_http, served, tmp_path, on_demand=True, gate=changed)
-    assert (result.decision, result.outcome) == (GateDecision.DISABLED, GateOutcome.PASS)
-    assert llm.state.log == []  # the code never reached the model
-
-
 async def _resolve_blocker(
     world: World, http: httpx.AsyncClient, first: GateCheckResult, reason: str = "", *, resolve: bool = True
 ) -> str:
@@ -505,28 +469,39 @@ async def _resolve_blocker(
     return critical.discussion_id
 
 
-def _judging(llm: Emulator, verdict: str, reason: str) -> None:
-    """From now on the model judges one resolved thread (R1)."""
-    answer = tool("submit_judgments", judgments=[{"id": "R1", "verdict": verdict, "reason": reason}])
-    llm.state.load_scenario(Scenario.model_validate({"rules": [rule("replies", answer)]}))
+def _rerun_script(llm: Emulator, verdict: str = "", reason: str = "") -> None:
+    """The next run reviews the same range again (REPEAT_SCENARIO: nothing new) and, with ``verdict``, judges
+    one thread (R1)."""
+    rules = list(REPEAT_SCENARIO["rules"])
+    if verdict:
+        answer = tool("submit_judgments", judgments=[{"id": "R1", "verdict": verdict, "reason": reason}])
+        rules.append(rule("replies", answer))
+    llm.state.load_scenario(Scenario.model_validate({"rules": rules}))
+
+
+def _judged(llm: Emulator, since: int = 0) -> list[Any]:
+    return [e for e in llm.state.log[since:] if "Review step: replies" in str(e["body"])]
 
 
 async def test_f_gate_05_a_blocker_resolved_without_a_reason_is_reopened_and_still_blocks(
     world: World, http: httpx.AsyncClient, llm: Emulator, llm_http: httpx.AsyncClient, served: str, tmp_path:
     Path
 ) -> None:  # fmt: skip
-    """User decision 2026-12-09: resolving is no longer accepting; the reviewer asks why (no model call)."""
+    """User decision 2026-12-09: resolving is no longer accepting; the reviewer asks why (no judging call)."""
     first = await gate_check(world, http, llm_http, served, tmp_path)
     assert first.outcome is GateOutcome.BLOCK
     discussion = await _resolve_blocker(world, http, first)
+    _rerun_script(llm)
     calls = len(llm.state.log)
     rerun = await gate_check(world, http, llm_http, served, tmp_path)  # same commit
     assert (rerun.outcome, rerun.decision) == (GateOutcome.BLOCK, GateDecision.RE_REVIEW)
-    assert len(llm.state.log) == calls  # decided by code
+    assert _judged(llm, calls) == []  # asked by code
     thread = world.emu.state.discussion(world.mr, discussion)
     assert not thread.notes[0].resolved and ASKED_MARKER in thread.notes[-1].body  # reopened, with a question
-    again = await gate_check(world, http, llm_http, served, tmp_path)  # nothing changed since: reused
-    assert again.decision is GateDecision.REUSED and again.outcome is GateOutcome.BLOCK
+    notes = len(thread.notes)
+    again = await gate_check(world, http, llm_http, served, tmp_path)  # reviewed again, still blocked
+    assert again.decision is GateDecision.RE_REVIEW and again.outcome is GateOutcome.BLOCK
+    assert len(world.emu.state.discussion(world.mr, discussion).notes) == notes  # not asked twice
 
 
 async def test_f_gate_05_a_reason_that_holds_clears_the_gate(
@@ -535,18 +510,19 @@ async def test_f_gate_05_a_reason_that_holds_clears_the_gate(
 ) -> None:  # fmt: skip
     first = await gate_check(world, http, llm_http, served, tmp_path)
     discussion = await _resolve_blocker(world, http, first, "Only an admin script calls this, never a user.")
-    _judging(llm, "valid", "An admin-only script is an accepted risk.")
+    _rerun_script(llm, "valid", "An admin-only script is an accepted risk.")
     rerun = await gate_check(world, http, llm_http, served, tmp_path)  # same commit
     assert (rerun.outcome, rerun.decision) == (GateOutcome.PASS, GateDecision.RE_REVIEW)
-    judged = [e for e in llm.state.log if "Review step: replies" in str(e["body"])]
+    judged = _judged(llm)
     assert len(judged) == 1 and "Only an admin script calls this" in str(judged[0]["body"])
     assert rerun.published is not None and rerun.published.state.gate is GateState.CLEAR
     thread = world.emu.state.discussion(world.mr, discussion)
     assert thread.notes[0].resolved and thread.notes[-1].body.startswith(
         "👍 Accepted: An admin-only script is an accepted risk."
     )
-    untouched = await gate_check(world, http, llm_http, served, tmp_path)  # F-GATE-12 still holds
-    assert untouched.decision is GateDecision.REUSED and untouched.outcome is GateOutcome.PASS
+    calls = len(llm.state.log)
+    untouched = await gate_check(world, http, llm_http, served, tmp_path)  # answered: not judged again
+    assert untouched.outcome is GateOutcome.PASS and _judged(llm, calls) == []
 
 
 async def test_a_reply_in_an_open_blocking_thread_is_judged_when_the_same_commit_is_rerun(
@@ -554,21 +530,21 @@ async def test_a_reply_in_an_open_blocking_thread_is_judged_when_the_same_commit
     Path
 ) -> None:  # fmt: skip
     """UAT 2026-12-13: a person replied in the open thread of a blocker without resolving it and reran the
-    pipeline; the rerun reused *blocked* and never read the reply. A comment is a change like a commit."""
+    pipeline; the rerun reused *blocked* and never read the reply."""
     first = await gate_check(world, http, llm_http, served, tmp_path)
     assert first.outcome is GateOutcome.BLOCK
     reason = "It is a planted fake for the tests."
     discussion = await _resolve_blocker(world, http, first, reason, resolve=False)
-    _judging(llm, "valid", "The value is a documented test fake.")
+    _rerun_script(llm, "valid", "The value is a documented test fake.")
     rerun = await gate_check(world, http, llm_http, served, tmp_path)  # same commit
     assert (rerun.outcome, rerun.decision) == (GateOutcome.PASS, GateDecision.RE_REVIEW)
-    judged = [e for e in llm.state.log if "Review step: replies" in str(e["body"])]
+    judged = _judged(llm)
     assert len(judged) == 1 and "It is a planted fake for the tests." in str(judged[0]["body"])
     thread = world.emu.state.discussion(world.mr, discussion)
     assert thread.notes[0].resolved and thread.notes[-1].body.startswith("👍 Accepted:")
     calls = len(llm.state.log)
-    again = await gate_check(world, http, llm_http, served, tmp_path)  # answered: nothing new
-    assert again.decision is GateDecision.REUSED and len(llm.state.log) == calls
+    again = await gate_check(world, http, llm_http, served, tmp_path)  # answered: nothing new to judge
+    assert again.outcome is GateOutcome.PASS and _judged(llm, calls) == []
 
 
 async def test_f_gate_05_a_reason_that_does_not_hold_blocks_once_then_the_person_decides(
@@ -577,7 +553,7 @@ async def test_f_gate_05_a_reason_that_does_not_hold_blocks_once_then_the_person
 ) -> None:  # fmt: skip
     first = await gate_check(world, http, llm_http, served, tmp_path)
     discussion = await _resolve_blocker(world, http, first, "Not important.")
-    _judging(llm, "invalid", "The query still concatenates user input.")
+    _rerun_script(llm, "invalid", "The query still concatenates user input.")
     disputed = await gate_check(world, http, llm_http, served, tmp_path)
     assert disputed.outcome is GateOutcome.BLOCK
     thread = world.emu.state.discussion(world.mr, discussion)
@@ -586,4 +562,4 @@ async def test_f_gate_05_a_reason_that_does_not_hold_blocks_once_then_the_person
     calls = len(llm.state.log)
     final = await gate_check(world, http, llm_http, served, tmp_path)
     assert (final.outcome, final.decision) == (GateOutcome.PASS, GateDecision.RE_REVIEW)
-    assert len(llm.state.log) == calls  # not judged again
+    assert _judged(llm, calls) == []  # not judged again

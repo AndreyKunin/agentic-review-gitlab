@@ -18,7 +18,7 @@ projects:
 
 # ── Token and time limits
 budget:
-  per_review:   { max_input_tokens: 300000, max_output_tokens: 30000, timeout_min: 30 }
+  per_review:   { max_input_tokens: 300000, max_output_tokens: 100000, timeout_min: 30 }
   per_question: { max_input_tokens: 200000, max_output_tokens: 10000, timeout_min: 5 }
   daily:        { max_input_tokens: 10000000, max_output_tokens: 1000000, resets_at: "00:00Z" }   # all reviews and answers of one day (UTC)
 
@@ -38,10 +38,6 @@ retention:
 
 # ── Defaults for every project; a project changes them in its ai-review-rules.yaml
 triggers:
-  pipeline: every_push              # every_push: review the new commits of every pipeline
-                                    # until_clear: stop once the gate passes (later commits only on request)
-                                    # off: only on request
-  review_drafts: false              # true: review draft merge requests too
   forks: on_request                 # merge requests from forks: on_request | auto | off (never blocking)
 
 review:

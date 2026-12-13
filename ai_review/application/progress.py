@@ -49,9 +49,8 @@ def _spent(usage: UsageData) -> str:
     return f"; {_amounts(usage)}"
 
 
-def start_line(*, mr_iid: int, head_sha: str, model: str, timeout_min: int, on_demand: bool) -> str:
-    kind = "on-demand review" if on_demand else "reviewing"
-    return f"{kind} !{mr_iid} at {head_sha[:8]} with {model} (time limit {timeout_min}m)"
+def start_line(*, mr_iid: int, head_sha: str, model: str, timeout_min: int) -> str:
+    return f"reviewing !{mr_iid} at {head_sha[:8]} with {model} (time limit {timeout_min}m)"
 
 
 def prepare_line(prepared: PreparedReview) -> str:
@@ -60,8 +59,6 @@ def prepare_line(prepared: PreparedReview) -> str:
     placeholders = sum(1 for s in prepared.secrets if s.placeholder)
     if placeholders:  # never raised, and the summary note does not list them (user decision 2026-12-09)
         recheck += f"; placeholder secrets not raised: {placeholders}"
-    if prepared.kind == "recheck_only":
-        return f"prepare — no new changes since the last review{recheck}"
     files = prepared.changed_files
     added = sum(f.added_lines for f in files)
     removed = sum(f.removed_lines for f in files)

@@ -145,10 +145,10 @@ class It:
     # ── projects of a scenario's own (as the ops user, a Maintainer) ─────────
 
     def review_jobs(self, **changes: Any) -> dict[str, Any]:
-        """The AI review jobs as `ai-review ci-template` prints them, with the cluster's image. ``changes``
-        are what a project may change in its copy (stage, timeout, tags), or needs, on the shared job."""
+        """The AI review job as `ai-review ci-template` prints it, with the cluster's image. ``changes`` are
+        what a project may change in its copy (stage, timeout, tags), or needs."""
         jobs: dict[str, Any] = yaml.safe_load(ci_template_text(self.settings.image))
-        jobs[".ai-review"].update(changes)
+        jobs["ai-review"].update(changes)
         return jobs
 
     def project(
@@ -237,20 +237,6 @@ class It:
         # a fork's MR pipeline runs in the fork: the pipeline says in which project
         found = self._ok(self.dev.get(f"/projects/{pipeline['project_id']}/pipelines/{pipeline['id']}/jobs"))
         return {job["name"]: job for job in found}
-
-    def play(self, mr: Mr, job: dict[str, Any], timeout_s: float = 900) -> dict[str, Any]:
-        """Start a manual job as the dev user; the job once it has finished."""
-        path = f"/projects/{job['pipeline']['project_id']}/jobs/{job['id']}"
-        self._ok(self.dev.post(f"{path}/play"))
-
-        def finished() -> dict[str, Any] | None:
-            now: dict[str, Any] = self._ok(self.dev.get(path))
-            return now if now["status"] in FINISHED else None
-
-        done: dict[str, Any] = self.until(
-            finished, timeout_s, f"job {job['name']} of !{mr.iid} never finished"
-        )
-        return done
 
     def comment(self, mr: Mr, body: str) -> dict[str, Any]:
         """A new discussion on the MR by the dev user (GitLab sends the note webhook); the discussion."""

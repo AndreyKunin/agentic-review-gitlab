@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES, PLANTED
+from tests.fixtures.samples import BASE_FILES, PLANTED
 from tests.functional.harness import Harness
 from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, REPEAT_SCENARIO, SCENARIO, rule, tool
 
@@ -41,11 +41,13 @@ def test_f_t1_01_first_pipeline_blocks_on_a_critical_problem(env: Harness) -> No
     )  # one review
 
 
-def test_f_gate_12_job_retry_reuses_the_outcome(env: Harness) -> None:
+def test_f_gate_12_job_retry_reviews_the_commit_again(env: Harness) -> None:
+    """User decision 2026-12-13: a Retry on the same commit reviews the last review's range again."""
     mr = blocked_mr(env)
+    env.scenario(REPEAT_SCENARIO)
     calls = len(env.llm_requests())
     job = env.run(mr)
-    assert job.code == 1 and "reused" in job.out and len(env.llm_requests()) == calls
+    assert job.code == 1 and "re_review" in job.out and len(env.llm_requests()) > calls, job.out
 
 
 def test_f_t1_03_a_fix_unblocks_and_resolves_the_thread(env: Harness) -> None:
@@ -81,46 +83,12 @@ def test_f_t1_02_a_commit_after_a_clear_gate_is_reviewed(env: Harness) -> None:
     assert job.code == 1 and "re_review" in job.out, job.out  # reviewed and blocked, although clear before
 
 
-def test_f_t1_02b_until_clear_skips_commits_after_a_clear_gate(env: Harness) -> None:
-    mr = blocked_mr(env)
-    env.set_rules(mr, MONOREPO_RULES + "triggers:\n  pipeline: until_clear\n")
-    env.push(mr, {"services/pipeline/db.py": BASE_FILES["services/pipeline/db.py"]})
-    env.scenario(FIX_SCENARIO)
-    assert env.run(mr).code == 0
-    env.push(mr, {"services/pipeline/later.txt": "later\n"})
-    calls = len(env.llm_requests())
-    job = env.run(mr)
-    assert job.code == 0 and "not_needed" in job.out and len(env.llm_requests()) == calls
-
-
-def test_f_gate_10_and_14_a_draft_fails_until_it_is_ready(env: Harness) -> None:
+def test_f_gate_10_a_draft_is_reviewed_like_any_mr(env: Harness) -> None:
+    """User decision 2026-12-13: no special case for drafts."""
     env.scenario(SCENARIO)
     mr = env.mr(draft=True)
     job = env.run(mr)
-    assert job.code == 1 and "This MR is a draft" in job.out
-    assert env.llm_requests() == [] and env.summary(mr) is None
-    env.update(mr, draft=False)
-    ready = env.run(mr)
-    assert ready.code == 1 and "full_review" in ready.out
-
-
-def test_f_gate_16_a_draft_with_advisory_mode_passes(env: Harness) -> None:
-    mr = env.mr(draft=True)
-    env.set_rules(mr, MONOREPO_RULES.replace("gate:\n", "gate:\n  mode: advisory\n"))
-    job = env.run(mr)
-    assert job.code == 0 and "draft" in job.out and env.llm_requests() == []
-
-
-def test_f_gate_17_the_skip_label(env: Harness) -> None:
-    env.scenario(SCENARIO)
-    mr = env.mr(labels=["ai-review::skip"])
-    job = env.run(mr)
-    assert (job.code, env.llm_requests()) == (
-        0,
-        [],
-    ) and "AI review skipped: this MR has the label ai-review::skip." in job.out
-    env.update(mr, labels=[])
-    assert env.run(mr).code == 1  # back where it was: a full review
+    assert job.code == 1 and "full_review" in job.out, job.out
 
 
 def test_f_gate_11_an_older_pipeline_is_superseded(env: Harness) -> None:
@@ -164,9 +132,8 @@ def test_f_proj_03_a_project_may_switch_itself_off(env: Harness) -> None:
 def test_f_proj_04_external_processing_forbidden_is_never_reviewed(env: Harness) -> None:
     env.scenario(SCENARIO)
     mr = env.mr(sample="sample-forbidden", branch="change")
-    for args in ((), ("--on-demand",)):
-        job = env.run(mr, *args)
-        assert job.code == 0 and "AI review is not allowed for this project." in job.out, args
+    job = env.run(mr)
+    assert job.code == 0 and "AI review is not allowed for this project." in job.out
     assert env.llm_requests() == [] and env.summary(mr) is None
 
 
@@ -198,8 +165,8 @@ def test_f_t1_09_a_deleted_state_block_is_rebuilt(env: Harness) -> None:
         headers={"PRIVATE-TOKEN": "bot-token"}, json={"body": stripped}, timeout=30,
     ).raise_for_status()  # fmt: skip
     env.scenario(REPEAT_SCENARIO)
-    job = env.run(mr, "--on-demand")
-    assert job.code == 0
+    job = env.run(mr)
+    assert job.code == 1, job.out  # the rebuilt state still has the blocker
     assert len(env.threads(mr)) == 2  # no duplicates
     assert "rebuilt from the threads" in (env.summary(mr) or "")
 
@@ -345,11 +312,3 @@ def test_f_fail_13_the_job_stops_before_its_time_limit(env: Harness) -> None:
     env.llm_faults({"kind": "hang", "times": 100})
     job = env.run(env.mr(), env={"CI_JOB_TIMEOUT": "125"}, timeout=120)
     assert job.code == 2 and "stopped 2 minutes before the CI job's time limit" in job.out
-
-
-def test_the_manual_job_reviews_without_blocking(env: Harness) -> None:
-    env.scenario(SCENARIO)
-    mr = env.mr()
-    job = env.run(mr, "--on-demand")
-    assert job.code == 0 and len(env.threads(mr)) == 2
-    assert env.state_block(mr)["gate"] == "none"  # type: ignore[index]

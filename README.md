@@ -50,8 +50,8 @@ The words used in this document:
 | **Blocking finding** | A finding at or above the severity the project chose (default `high`) that is still open: not fixed, and not accepted ([Disputing a finding](#disputing-a-finding)). |
 | **Adapter** | The part of the reviewer that talks to one kind of model provider. An installation uses exactly one adapter. |
 | **The reviewer image** | The Docker image that contains the reviewer. The reviewer is delivered only as this image: nothing of the reviewer goes into your GitLab projects or their version control. Every review job and the service run it. |
-| **Your project** | A project whose merge requests are reviewed. Its `.gitlab-ci.yml` gets the two AI review jobs. |
-| **AI review jobs** | The two CI jobs your project's `.gitlab-ci.yml` gets: `ai-review` and `ai-review: review now`. They run the reviewer image. `ai-review ci-template` prints them. |
+| **Your project** | A project whose merge requests are reviewed. Its `.gitlab-ci.yml` gets the AI review job. |
+| **AI review job** | The CI job `ai-review` your project's `.gitlab-ci.yml` gets. It runs the reviewer image. `ai-review ci-template` prints it. |
 | **Review Service** | Tier 2 only: a service that runs the reviews for the CI jobs (see [The two tiers](#the-two-tiers)). |
 
 **Tag** means two different things here, always named in full:
@@ -120,7 +120,6 @@ flowchart LR
 | Where a project's settings are (strictness, team rules) | `ai-review-rules.yaml` in the project | `ai-review-rules.yaml` in the project |
 | Review in the pipeline, gate, threads, summary note | ✅ | ✅ |
 | All model providers | ✅ | ✅ |
-| Manual job "ai-review: review now" | ✅ | ✅ |
 | Token and time limit per review | ✅ | ✅ |
 | Daily token budget for all reviews | — (use the provider's spend limit) | ✅ |
 | Comment commands `/ai-review …` and answers to questions | — | ✅ |
@@ -142,7 +141,7 @@ flowchart LR
     model["Model and limits:<br/>AI_REVIEW_MODEL_ADAPTER, AI_REVIEW_MODEL,<br/>AI_REVIEW_MODEL_*, AI_REVIEW_MAX_*"]
   end
   subgraph project["Your project's repository"]
-    ci[".gitlab-ci.yml: the AI review jobs<br/>image tag, timeout, runner tags"]
+    ci[".gitlab-ci.yml: the AI review job<br/>image tag, timeout, runner tags"]
     rules["ai-review-rules.yaml, target branch:<br/>on or off, strictness, team rules, ignored files"]
   end
   toml["Runner: config.toml<br/>runner tag, allowed image, sandbox, limit"]
@@ -159,7 +158,7 @@ flowchart LR
 flowchart LR
   subgraph gitlab["GitLab"]
     url["Group CI/CD variable:<br/>AI_REVIEW_SERVICE_URL"]
-    ci[".gitlab-ci.yml of your project:<br/>the AI review jobs"]
+    ci[".gitlab-ci.yml of your project:<br/>the AI review job"]
     rules["ai-review-rules.yaml of your project"]
     hook["Webhook of each project,<br/>with GITLAB_WEBHOOK_SECRET"]
   end
@@ -239,8 +238,8 @@ The rest of this README writes the image as `<reviewer image>:<image tag>`.
 
 #### 4. Register a runner
 
-Register a new runner only for the AI review jobs, with the runner tag **`ai-review`**. The AI review jobs run
-only on runners with that runner tag (you may change it in the jobs' `tags`).
+Register a new runner only for the AI review job, with the runner tag **`ai-review`**. The AI review job runs
+only on runners with that runner tag (you may change it in the job's `tags`).
 
 **Use a separate runner, not one that runs your other jobs.** The settings below allow only the reviewer image
 and take every privilege from the job's container. Your other jobs break on such a runner: their images are
@@ -287,11 +286,11 @@ Set the variables in **Settings → CI/CD → Variables** of the group that cont
 project gets them. Do not mark them **Protected**: MR pipelines usually run on unprotected branches and would
 not get them. Mark every secret **Masked**.
 
-**Keep the secrets to the AI review jobs.** A CI/CD variable reaches every job of the pipeline — your tests and
-build jobs too — unless it has an environment scope. The AI review jobs open the environment `ai-review`
+**Keep the secrets to the AI review job.** A CI/CD variable reaches every job of the pipeline — your tests and
+build jobs too — unless it has an environment scope. The AI review job opens the environment `ai-review`
 (`environment: { name: ai-review, action: access }`, which deploys nothing), so set **Environments** to
 `ai-review` on the secrets: `GITLAB_API_TOKEN`, `GITLAB_READ_TOKEN`, `AI_REVIEW_MODEL_API_KEY` and any
-provider credentials. Then only the AI review jobs get them.
+provider credentials. Then only the AI review job gets them.
 
 Always required:
 
@@ -315,7 +314,7 @@ Every variable, its values and its default: [Tier 1: CI/CD variables](#tier-1-ci
 
 #### Optional: try it on one MR without posting
 
-To see what the reviewer would say about an MR before you add the AI review jobs to your project, run it from
+To see what the reviewer would say about an MR before you add the AI review job to your project, run it from
 your machine with `--dry-run`: it reads GitLab as usual and prints the review instead of posting it. Put the
 variables of step 5 and `GITLAB_URL` into a private file, for example `trial.env`, one `NAME=value` per line, then:
 
@@ -327,15 +326,15 @@ docker run --rm --user 10001:10001 --read-only --cap-drop ALL --security-opt no-
 
 Delete `trial.env` afterwards; it holds the bot's token and the model key.
 
-#### 6. Add the AI review jobs to your project
+#### 6. Add the AI review job to your project
 
-1. Print the two AI review jobs with your image filled in:
+1. Print the AI review job with your image filled in:
 
    ```sh
    docker run --rm <reviewer image>:<image tag> ai-review ci-template --image <reviewer image>:<image tag>
    ```
 
-2. Paste them into your project's `.gitlab-ci.yml`, and add GitLab Secret Detection:
+2. Paste it into your project's `.gitlab-ci.yml`, and add GitLab Secret Detection:
 
    ```yaml
    include:
@@ -343,8 +342,8 @@ Delete `trial.env` afterwards; it holds the bot's token and the model key.
    variables:
      AST_ENABLE_MR_PIPELINES: "true"   # Secret Detection runs in MR pipelines too
 
-   # the AI review jobs, as ai-review ci-template printed them
-   .ai-review:
+   # the AI review job, as ai-review ci-template printed it
+   ai-review:
      image:
        name: <reviewer image>:<image tag>
        entrypoint: [""]
@@ -362,27 +361,24 @@ Delete `trial.env` afterwards; it holds the bot's token and the model key.
    change how strict the review is, add team rules, or switch the reviewer off with `enabled: false`. Without
    the file the defaults apply.
 
-What you may change in the pasted jobs; leave everything else as printed:
+What you may change in the pasted job; leave everything else as printed:
 
-| Key (in `.ai-review`) | As printed | Meaning |
+| Key | As printed | Meaning |
 |---|---|---|
 | `image: name:` | `<reviewer image>:<image tag>` | The reviewer image. To upgrade the reviewer, change the image tag here, or take it from a CI/CD variable ([Upgrade, reconfigure, uninstall](#upgrade-reconfigure-uninstall)) |
-| `stage` | `test` | The pipeline stage of the review jobs. The stage must exist in your pipeline |
+| `stage` | `test` | The pipeline stage of the review job. The stage must exist in your pipeline |
 | `timeout` | `35m` | Time limit of the review job. The review stops 3 minutes earlier and posts what it has |
-| `tags` | `[ai-review]` | The runner tags of the runners that run the review jobs |
+| `tags` | `[ai-review]` | The runner tags of the runners that run the review job |
 | `needs` | `secret_detection` | The jobs the review waits for. See below |
 
-The jobs:
-
-- **`ai-review`** runs in every MR pipeline. It fails the pipeline when the gate is blocked. If the reviewer
-  itself has a problem (the provider is down, for example), the job ends with a warning and never fails the
-  pipeline.
-- **`ai-review: review now`** is a manual job. Start it for an extra review at any time. It never fails the
-  pipeline.
+The job runs in every MR pipeline and reviews every time: a new commit, a rerun, a Retry. It fails the pipeline
+when the gate is blocked. If the reviewer itself has a problem (the provider is down, for example), the job
+ends with a warning and never fails the pipeline. An MR with the label `ai-review::skip` gets no AI review job
+in its pipelines: the job's `rules` leave it out.
 
 The review waits for the `secret_detection` job and reads its report from the pipeline. It also reads the
 reports of SAST, dependency scanning and Code Quality jobs (`artifacts:reports`) that finished before the review
-started. To make the review wait for one of them, add that job to `needs` in `.ai-review`:
+started. To make the review wait for one of them, add that job to the job's `needs`:
 
 ```yaml
   needs:
@@ -413,7 +409,7 @@ platform: `setup-compose.sh` (one machine with Docker Compose), `setup-k8s.sh` (
 - **GitLab 19.4 or later**, Free or any paid tier. The reviewer reads analyser reports through an API that
   GitLab added in 19.4.
 - **An account with one model provider**, used through a company contract (see [Licensing](#licensing)).
-- **GitLab runners** that can run Docker images (the Docker or Kubernetes executor), for the AI review jobs.
+- **GitLab runners** that can run Docker images (the Docker or Kubernetes executor), for the AI review job.
   Privileged mode is not needed.
 - **A place for the service**, one of:
   - one Linux machine with Docker Engine and the Compose plugin, about 4 CPUs, 7 GiB of memory and 10 GiB of
@@ -476,13 +472,13 @@ It prints one line, `<reviewer image>@sha256:<digest>`, for example
 registry's address when you inspect the image by its name in your registry. A bare name (`ai-review@sha256:…`)
 is an image that exists only on this machine: that works only for Docker Compose on this same machine.
 
-#### Tier 2, step 4: register a runner for the AI review jobs
+#### Tier 2, step 4: register a runner for the AI review job
 
-The AI review jobs still run in your projects' pipelines; in Tier 2 they only ask the service and wait. Register
+The AI review job still runs in your projects' pipelines; in Tier 2 it only asks the service and waits. Register
 a runner for them with the runner tag **`ai-review`**:
 
 1. In GitLab, **Settings → CI/CD → Runners → New project runner** (or the same page of a group): set the runner
-   tag `ai-review` and leave **Run untagged jobs** switched off, so the runner takes only these jobs.
+   tag `ai-review` and leave **Run untagged jobs** switched off, so the runner takes only this job.
 2. On the runner's machine, register it. If `gitlab-runner` runs as a system service (the usual Linux
    installation), use **`sudo gitlab-runner register`**, so the runner goes into `/etc/gitlab-runner/config.toml`,
    the file the service reads. Without `sudo` it goes to `~/.gitlab-runner/config.toml`, which the service never
@@ -719,15 +715,15 @@ In **Settings → CI/CD → Variables** of the group that contains your projects
 It is the only CI/CD variable Tier 2 needs. The CI jobs prove who they are to the service with GitLab ID tokens;
 they hold no token or key.
 
-#### Tier 2, step 9: add the AI review jobs to your project
+#### Tier 2, step 9: add the AI review job to your project
 
-1. Print the two AI review jobs with your image filled in:
+1. Print the AI review job with your image filled in:
 
    ```sh
    docker run --rm <reviewer image>:<image tag> ai-review ci-template --image <reviewer image>:<image tag>
    ```
 
-2. Paste them into your project's `.gitlab-ci.yml`, and add GitLab Secret Detection:
+2. Paste it into your project's `.gitlab-ci.yml`, and add GitLab Secret Detection:
 
    ```yaml
    include:
@@ -735,8 +731,8 @@ they hold no token or key.
    variables:
      AST_ENABLE_MR_PIPELINES: "true"   # Secret Detection runs in MR pipelines too
 
-   # the AI review jobs, as ai-review ci-template printed them
-   .ai-review:
+   # the AI review job, as ai-review ci-template printed it
+   ai-review:
      image:
        name: <reviewer image>:<image tag>
        entrypoint: [""]
@@ -750,19 +746,19 @@ they hold no token or key.
    Secret Detection is strongly recommended. Without its report the review still runs, but the summary note
    warns that the code was sent to the model without a secret scan.
 
-   What you may change in the pasted jobs; leave everything else as printed:
+   What you may change in the pasted job; leave everything else as printed:
 
-   | Key (in `.ai-review`) | As printed | Meaning |
+   | Key | As printed | Meaning |
    |---|---|---|
    | `image: name:` | `<reviewer image>:<image tag>` | The reviewer image. To upgrade the reviewer, change the image tag here, or take it from a CI/CD variable ([Upgrade, reconfigure, uninstall](#upgrade-reconfigure-uninstall)) |
-   | `stage` | `test` | The pipeline stage of the review jobs. The stage must exist in your pipeline |
-   | `timeout` | `35m` | Time limit of the job. If the review is still running when it ends, the review goes on in the service; Retry the job to get its outcome |
-   | `tags` | `[ai-review]` | The runner tags of the runners that run the review jobs |
+   | `stage` | `test` | The pipeline stage of the review job. The stage must exist in your pipeline |
+   | `timeout` | `35m` | Time limit of the job. If the review is still running when it ends, the review goes on in the service and its threads appear when it is done; a Retry reviews the commit again after it |
+   | `tags` | `[ai-review]` | The runner tags of the runners that run the review job |
    | `needs` | `secret_detection` | The jobs the review waits for. Add SAST, dependency scanning or Code Quality jobs to make the review wait for their reports |
 
-   The jobs: **`ai-review`** runs in every MR pipeline and fails the pipeline when the gate is blocked; a
-   problem of the reviewer or the service ends it with a warning, never a failure. **`ai-review: review now`**
-   is a manual job for an extra review at any time; it never fails the pipeline.
+   The job runs in every MR pipeline, reviews every time (a new commit, a rerun, a Retry) and fails the pipeline
+   when the gate is blocked; a problem of the reviewer or the service ends it with a warning, never a failure.
+   An MR with the label `ai-review::skip` gets no AI review job: the job's `rules` leave it out.
 
 3. Enable the project: add `ai-review-rules.yaml` with the mandatory flag `enabled: true` to the repository root
    of the project's default branch (only an installation that changed `projects.enabled_by_default` to `true` in
@@ -801,7 +797,7 @@ Outbound requests → Allow requests to the local network from webhooks and inte
 Tier 2 the Review Service does the reviews, so the settings move to the service: the bot's tokens and the model
 key become its secrets, the model and the limits its settings file, a few addresses its environment. Your group
 ends with one CI/CD variable, `AI_REVIEW_SERVICE_URL`. The bot user, the reviewer image, the runner and your
-projects' AI review jobs and `ai-review-rules.yaml` stay. Every MR keeps its review: its state is in GitLab, and
+projects' AI review job and `ai-review-rules.yaml` stay. Every MR keeps its review: its state is in GitLab, and
 the service carries on from it. Tier 1 keeps reviewing until step 5.
 
 #### 1. Check the requirements of the service
@@ -832,7 +828,7 @@ image>:<image tag>`), and `--webhook-group` with your group, for the comment com
 
 #### 4. Bring the settings file in line with Tier 1
 
-Tier 1 reviewed every project that has the AI review jobs; the template reviews only projects that switch
+Tier 1 reviewed every project that has the AI review job; the template reviews only projects that switch
 themselves on. Open `/opt/ai-review/defaults.yaml` on the machine of the script and change these lines, each only
 if you set it in Tier 1:
 
@@ -840,7 +836,7 @@ if you set it in Tier 1:
 |---|---|
 | `enabled_by_default: false`, under `projects:` | `true` |
 | `max_concurrency_per_review: 4`, under `model:` | `AI_REVIEW_MAX_CONCURRENCY` |
-| `per_review: { max_input_tokens: 300000, max_output_tokens: 30000, …`, under `budget:` | `AI_REVIEW_MAX_INPUT_TOKENS`, `AI_REVIEW_MAX_OUTPUT_TOKENS` |
+| `per_review: { max_input_tokens: 300000, max_output_tokens: 100000, …`, under `budget:` | `AI_REVIEW_MAX_INPUT_TOKENS`, `AI_REVIEW_MAX_OUTPUT_TOKENS` |
 | `max_workspace_mb: 1024`, under `review_process:` | `AI_REVIEW_MAX_WORKSPACE_MB` |
 | a new line `triage_model: <AI_REVIEW_TRIAGE_MODEL>` under `model:` | — |
 
@@ -851,12 +847,12 @@ than Tier 1 had, such as a daily token budget; [The settings file](#the-settings
 
 Check the service as in [Tier 2, step 7](#tier-2-step-7-check-the-service). Then add the group's CI/CD variable
 `AI_REVIEW_SERVICE_URL` = `https://<the service's host name>`, not masked, not protected. From the next pipeline
-on, the AI review jobs ask the service instead of reviewing themselves. The runner stays as it is.
+on, the AI review job asks the service instead of reviewing itself. The runner stays as it is.
 
 #### 6. Delete the Tier 1 variables
 
-In the same page, delete every variable of step 2 and keep `AI_REVIEW_SERVICE_URL`. While it is set the jobs
-ignore the others, but a token left there can still be read by anyone who can change a pipeline.
+In the same page, delete every variable of step 2 and keep `AI_REVIEW_SERVICE_URL`. While it is set the job
+ignores the others, but a token left there can still be read by anyone who can change a pipeline.
 
 #### Back to Tier 1
 
@@ -864,15 +860,15 @@ Delete `AI_REVIEW_SERVICE_URL` and set the variables of step 2 again. The MRs ke
 
 ### Upgrade, reconfigure, uninstall
 
-**Tier 1.** The AI review jobs run the image in `image: name:` of their `.gitlab-ci.yml`.
+**Tier 1.** The AI review job runs the image in `image: name:` of its `.gitlab-ci.yml`.
 
-- **Upgrade:** change the image tag there. Or let the jobs read it from a CI/CD variable: print them with
+- **Upgrade:** change the image tag there. Or let the job read it from a CI/CD variable: print it with
   `ai-review ci-template --image '$AI_REVIEW_IMAGE'` and set the group's CI/CD variable `AI_REVIEW_IMAGE` to
   `<reviewer image>:<image tag>`; an upgrade is then a new value of that variable, for every project at once.
   The runner's `allowed_images` must allow the new image.
 - **Reconfigure:** the group's CI/CD variables ([Tier 1: CI/CD variables](#tier-1-cicd-variables)) or a
   project's `ai-review-rules.yaml`; the next pipeline uses them.
-- **Uninstall:** remove the AI review jobs from your projects and delete the CI/CD variables.
+- **Uninstall:** remove the AI review job from your projects and delete the CI/CD variables.
 
 **Tier 2.** Everything the service runs with is in `/opt/ai-review` on the machine of the setup script and in the
 secrets store. Change it, then run the same script with `--upgrade`: it checks `defaults.yaml`, applies what
@@ -945,11 +941,11 @@ cloud's usual variables:
 | Variable | Value | Default |
 |---|---|---|
 | `AI_REVIEW_MAX_INPUT_TOKENS` | Input tokens one review may use; tokens served from the provider's prompt cache count a tenth. A review that reaches it posts what it found so far, marked partial | `300000` |
-| `AI_REVIEW_MAX_OUTPUT_TOKENS` | Output tokens one review may use | `30000` |
+| `AI_REVIEW_MAX_OUTPUT_TOKENS` | Output tokens one review may use | `100000` |
 | `AI_REVIEW_MAX_CONCURRENCY` | Model calls one review may make at the same time. Lower it if the provider limits your rate | `4` |
 | `AI_REVIEW_MAX_WORKSPACE_MB` | Disk space for the review's copy of the repository, in MB | `1024` |
 
-A review takes at most 30 minutes. A `timeout` of the AI review jobs below 33 minutes shortens it: the review
+A review takes at most 30 minutes. A `timeout` of the AI review job below 33 minutes shortens it: the review
 stops 3 minutes before the job's end.
 
 **Other**
@@ -960,10 +956,10 @@ stops 3 minutes before the job's end.
 | `LOG_LEVEL` | How much the job log shows. `INFO`: a line per review step and per model call, with the tokens spent and the tools the model asked for ([example](#what-the-job-log-shows)). `WARNING` or `ERROR`: only the verdict and problems. `DEBUG`: also every HTTP request to GitLab and the model | `INFO` |
 | `AI_REVIEW_SERVICE_URL` | Tier 2 only: the service's URL. When it is set the jobs ask the service instead of reviewing themselves, and ignore every model variable | — |
 
-The AI review jobs set `GITLAB_URL` to your GitLab's address and `GIT_STRATEGY` to `none` themselves; do not
+The AI review job sets `GITLAB_URL` to your GitLab's address and `GIT_STRATEGY` to `none` itself; do not
 set them.
 
-Every project that has the AI review jobs is reviewed. A project switches itself off with `enabled: false` in
+Every project that has the AI review job is reviewed. A project switches itself off with `enabled: false` in
 its `ai-review-rules.yaml`.
 
 #### What the job log shows
@@ -1011,9 +1007,8 @@ ai-review: full_review — ❌ 1 blocking issue — pipeline failed
   Every call of a step sends the step's first message again; a cached repeat costs a tenth (Anthropic) and
   counts a tenth against `AI_REVIEW_MAX_INPUT_TOKENS`.
 
-The lines never contain code, the text of a finding, a tool's arguments or a secret. When the job reuses an
-earlier verdict (the same commit was already checked), it reviews nothing and writes only the verdict. To see
-only the verdict, set `LOG_LEVEL` to `WARNING`. In Tier 2 the service's log has the same lines, as JSON.
+The lines never contain code, the text of a finding, a tool's arguments or a secret. To see only the verdict,
+set `LOG_LEVEL` to `WARNING`. In Tier 2 the service's log has the same lines, as JSON.
 
 ### Tier 2: the service
 
@@ -1055,7 +1050,7 @@ in its environment variable; with Vault, change it there and run `--upgrade`.
 | `AI_REVIEW_MODEL_BASE_URL` | `azure_openai`, `openai_compatible` | The endpoint's URL | — |
 | `AI_REVIEW_MODEL_PROJECT` | `vertex` | The Google Cloud project id | — |
 | `AI_REVIEW_OIDC_ISSUER` | no | GitLab's external address, if the service reaches GitLab at a different one. CI jobs sign their ID tokens with the external address | `GITLAB_URL` |
-| `AI_REVIEW_OIDC_AUDIENCE` | no | The audience of the CI jobs' ID tokens. The AI review jobs ask for `ai-review` | `ai-review` |
+| `AI_REVIEW_OIDC_AUDIENCE` | no | The audience of the CI jobs' ID tokens. The AI review job asks for `ai-review` | `ai-review` |
 | `AI_REVIEW_PROJECT_FILE` | no | The name of the project settings file | `ai-review-rules.yaml` |
 | `AI_REVIEW_DATA_DIR` | no | The folder of the persistent volume | `/data` |
 | `AI_REVIEW_WORK_DIR` | no | The scratch folder for the reviews' copies of repositories | `/work` |
@@ -1141,7 +1136,7 @@ for your firewall or egress proxy (see [Network](#network)).
 | Setting | Meaning | Template |
 |---|---|---|
 | `budget.per_review.max_input_tokens` | Input tokens one review may use; tokens served from the provider's prompt cache count a tenth. A review that reaches it posts what it found, marked partial | `300000` |
-| `budget.per_review.max_output_tokens` | Output tokens one review may use | `30000` |
+| `budget.per_review.max_output_tokens` | Output tokens one review may use | `100000` |
 | `budget.per_review.timeout_min` | Minutes one review may take | `30` |
 | `budget.per_question.max_input_tokens` | Input tokens one answer to `/ai-review ask` may use | `200000` |
 | `budget.per_question.max_output_tokens` | Output tokens of one answer | `10000` |
@@ -1184,7 +1179,7 @@ in the file keeps the installation's value. Check a file with `ai-review config 
 **To enable a project, set the flag `enabled: true` in its `ai-review-rules.yaml`** on the target branch of its
 MRs (usually the default branch). In Tier 2 the flag is mandatory: the settings template has
 `projects.enabled_by_default: false`, and without the flag every job passes with "AI review is not enabled for
-this project". In Tier 1 the AI review jobs alone enable the project, and the flag does no harm.
+this project". In Tier 1 the AI review job alone enables the project, and the flag does no harm.
 
 An example:
 
@@ -1193,9 +1188,6 @@ version: 1
 
 enabled: true                        # false: this file's project is not reviewed
 external_processing: allowed         # forbidden: the code may not leave the company; never reviewed
-
-triggers:
-  pipeline: every_push
 
 review:
   severity_threshold: high
@@ -1228,8 +1220,6 @@ instructions: |
 | `version` | `1` | `1` | The file's format version |
 | `enabled` | `true`, `false` | Tier 1: `true`. Tier 2: `projects.enabled_by_default` | Whether the project is reviewed |
 | `external_processing` | `allowed`, `forbidden` | `allowed` | `forbidden`: the code may not be sent outside the company; the project is never reviewed |
-| `triggers.pipeline` | `every_push`, `until_clear`, `off` | `every_push` | `every_push`: every pipeline reviews the commits since the last finished review. `until_clear`: the first pipeline is reviewed, later ones only while the gate is blocked (fewer tokens, but commits after a passed gate are reviewed only on request). `off`: pipelines never review; only manual requests do |
-| `triggers.review_drafts` | `true`, `false` | `false` | `false`: the job fails on a draft MR and asks to mark it ready (marking ready does not start a pipeline, so otherwise the MR could be merged unreviewed) |
 | `triggers.forks` | `on_request`, `auto`, `off` | `on_request` | MRs from forks, Tier 2 only. `on_request`: a member comments `/ai-review`. `auto`: every pipeline. Fork reviews never block |
 | `review.severity_threshold` | `critical`, `high`, `medium`, `low` | `high` | Findings below it are listed in the summary note only, without a thread |
 | `review.max_inline_comments` | whole number, 0 or more | `15` | Threads per review for findings that do not block; more are listed in the summary note |
@@ -1262,13 +1252,12 @@ File patterns use `*` for any characters within a folder name and `**` for any n
 |---|---|
 | Never fail the pipeline, only comment | `gate.mode: advisory` |
 | Block on `critical` findings only | `gate.fail_on: critical` |
-| Stop reviewing pushes once the gate passes | `triggers.pipeline: until_clear` (fewer tokens) |
 | Stop AI reviews of your project now | `enabled: false` |
 | The code must not leave the company | `external_processing: forbidden` |
 | Add a team rule | A line in `instructions` |
-| Skip one MR | The MR label `ai-review::skip` |
-| Accept a finding (wrong, or a risk you accept) | Reply why in its thread, then rerun the pipeline or press **review now** ([Disputing a finding](#disputing-a-finding)) |
-| A review now, without waiting for a pipeline | The manual job "ai-review: review now", or the comment `/ai-review` (Tier 2). Neither blocks |
+| Skip one MR | The MR label `ai-review::skip`: its pipelines get no AI review job |
+| Accept a finding (wrong, or a risk you accept) | Reply why in its thread, then rerun the pipeline ([Disputing a finding](#disputing-a-finding)) |
+| A review now, without waiting for a pipeline | Rerun the pipeline's `ai-review` job, or comment `/ai-review` (Tier 2; it never blocks) |
 
 For operators:
 
@@ -1276,7 +1265,7 @@ For operators:
 |---|---|---|
 | Use another model of the same provider | Change `AI_REVIEW_MODEL` | `model.model` in `/opt/ai-review/defaults.yaml`, then the setup script's `--upgrade` |
 | Use another provider | Change `AI_REVIEW_MODEL_ADAPTER`, `AI_REVIEW_MODEL` and the provider's variables | Change `model` and `network.allowed_hosts` in `/opt/ai-review/defaults.yaml`, then `--upgrade` with the new key in `AI_REVIEW_MODEL_API_KEY` |
-| Allow larger reviews | `AI_REVIEW_MAX_INPUT_TOKENS`. A review takes at most 30 minutes; a `timeout` of the AI review jobs below 33 minutes shortens it | `budget.per_review` |
+| Allow larger reviews | `AI_REVIEW_MAX_INPUT_TOKENS`. A review takes at most 30 minutes; a `timeout` of the AI review job below 33 minutes shortens it | `budget.per_review` |
 | Limit the spending per day | The provider's spend limit | `budget.daily` |
 | More reviews at the same time | The runner's `limit` | `concurrency.max_reviews`, with more memory for the container |
 | The provider limits your rate | Lower `AI_REVIEW_MAX_CONCURRENCY`, or the runner's `limit` | Lower `model.max_concurrency_per_review` or `concurrency.max_reviews` |
@@ -1284,17 +1273,19 @@ For operators:
 
 ## Using it in a merge request
 
-**When it reviews.** The first pipeline of an MR that is ready gets a full review. If a blocking finding is
-open, the gate is **blocked** and the `ai-review` job fails the pipeline. Every later pipeline reviews again:
+**When it reviews.** Every time the `ai-review` job runs. The first pipeline of an MR gets a full review; drafts
+are reviewed like any MR. If a blocking finding is open, the gate is **blocked** and the job fails the
+pipeline. Every later pipeline reviews again:
 it checks the open findings and reviews the new commits, until no blocking finding is left and the gate is
 **clear**. Such a re-review reads only what changed since the last review — not the whole MR again — plus,
 for each open finding, the MR's change around it; the model fetches any other code it needs. Files that
 changed only because the target branch was merged into the MR are left out. After a rebase or force-push the
 last reviewed commit is gone, so the MR gets a full review. When a review is partial because the MR is too
 large to read whole, the files it could not read closely are remembered in the review's state, and the next
-review reads them with their whole change — also a rerun or "review now" without new commits. "Review now"
-on a commit that was already reviewed reviews the last review's changes again; a pipeline rerun on it only
-checks the open findings.
+review reads them with their whole change. A rerun or **Retry** of the job on a commit that was already reviewed
+reviews the last review's changes again, rechecks every open finding with its code and judges new replies: no
+outcome is ever reused without the model. Only a pipeline for a commit that is no longer the MR's latest ends
+at once ("This pipeline is not for the MR's latest commit"), because the newer pipeline reviews the newer code.
 
 **What blocks.** A finding at or above `gate.fail_on` (default `high`) that is open. A finding stops
 blocking when the reviewer sees the problem is gone and resolves its thread ("✅ Fixed in …"), when the
@@ -1319,9 +1310,8 @@ author, so nobody else sees it, and the next pipeline still reviews only what is
 #### Disputing a finding
 
 If a finding is wrong, or a risk your team accepts, reply in its thread why it needs no fix. You may also
-resolve the thread. A reply or a resolve the reviewer has not answered yet counts as a change, like a new
-commit: the next review — the next pipeline, a rerun of the pipeline on the same commit, or **review now** —
-reads your reply, the finding and its code, together with your team rules:
+resolve the thread. The next review — the next pipeline, a rerun of the job on the same commit, or `/ai-review`
+(Tier 2) — reads your reply, the finding and its code, together with your team rules:
 
 - **The reason holds:** the finding is accepted and never raised again in this MR. The reviewer replies
   "👍 Accepted: …" and resolves the thread.
@@ -1348,18 +1338,17 @@ reviewer raises no finding for a value that looks like a placeholder: it contain
 (`# a fake token`, `placeholder`, `not a real key`). The job log counts them ("placeholder secrets not raised:
 2"); the MR does not list them. A real key named like that is still in the Git history: rotate it.
 
-**Draft MRs** are not reviewed unless the project sets `triggers.review_drafts: true`. The job fails on a draft
-with a message; mark the MR ready, then rerun the pipeline.
+**Draft MRs** are reviewed like any MR.
 
 **MRs from forks.** A fork's pipeline runs the fork's own CI file, so the reviewer cannot gate it: fork reviews
 never block. Tier 1 does not review fork MRs. In Tier 2 a member with the Developer role comments `/ai-review`.
 
-**Reviews on request.** They never block and never change the gate:
+**Reviews on request.** Rerun the `ai-review` job: it reviews again and decides the gate. In Tier 2 the comment
+commands review without a pipeline; they never block and never change the gate:
 
 | How | What it does | Tier |
 |---|---|---|
-| The manual job **ai-review: review now** | Reviews the commits since the last review and checks the open findings. Without new commits it reviews the last review's changes again, and answers new replies in the threads | 1 and 2 |
-| The comment `/ai-review` | The same | 2 |
+| The comment `/ai-review` | Reviews the commits since the last review and checks the open findings. Without new commits it reviews the last review's changes again, and answers new replies in the threads | 2 |
 | The comment `/ai-review full` | Reviews the whole MR again | 2 |
 | The comment `/ai-review retry` | Continues the last failed or partial review where it stopped | 2 |
 | The comment `/ai-review ask <question>` | Answers the question from the MR's code and review, under the comment | 2 |
@@ -1367,8 +1356,8 @@ never block. Tier 1 does not review fork MRs. In Tier 2 a member with the Develo
 Comment commands need the Developer role or higher in the project.
 
 **What the gate cannot enforce.** The review job is part of the MR's own pipeline, which is defined by the CI
-file on the MR's branch. Anyone who can push a branch can remove the job there or add the label
-`ai-review::skip`. This holds for every CI check in GitLab Free: the gate protects against mistakes, not against
+file on the MR's branch. Anyone who can push a branch can remove the job there, and anyone who can label the MR
+can add `ai-review::skip`. This holds for every CI check in GitLab Free: the gate protects against mistakes, not against
 someone who wants to bypass it. To enforce it, keep the CI configuration in a separate, protected project, or use
 GitLab Ultimate's pipeline execution policies.
 
@@ -1386,7 +1375,7 @@ the job, asks again.
 | 💬 Findings posted; none blocks | Findings were posted, none blocks | Read the threads; fix them, or reply why in them |
 | ✅ No findings at or above … | Nothing important found | Nothing |
 | 💬 Advisory review | A review that never blocks: `gate.mode: advisory`, a fork MR, or a review on request | Read the threads |
-| ◐ Partial review: the … limit was reached | The review used its token or time limit; what it found so far is posted, and the message lists what it did not read | Tier 2: `/ai-review retry`. Tier 1: run the manual job. Or raise the limit |
+| ◐ Partial review: the … limit was reached | The review used its token or time limit; what it found so far is posted, and the message lists what it did not read | Tier 2: `/ai-review retry`. Tier 1: rerun the job. Or raise the limit |
 | ◐ Partial review: the merge request is too large | The change does not fit the model at once; the riskiest parts were reviewed | Split the MR, or use a model with a larger context window |
 | ⚠️ AI review could not finish: the model provider … was unavailable | The provider failed four times in a row | Retry later: Retry on the job, or `/ai-review retry` (Tier 2) |
 | ⚠️ … kept rate-limiting it | The provider limited the request rate for too long | Retry later; operators lower the concurrency settings |
@@ -1400,15 +1389,10 @@ the job, asks again.
 | ⚠️ … the model's answer did not have the required format | The model kept answering in a wrong format, or refused | Retry. If it repeats, operators try another model |
 | ⚠️ AI review stopped …: its process crashed / exceeded its memory limit | Tier 2: that review stopped; other reviews go on | `/ai-review retry`. If it repeats, operators raise `review_process.max_memory_mb` and the container's memory |
 | ⚠️ … the repository is larger than its workspace limit | The repository does not fit the review's disk space | Operators raise `AI_REVIEW_MAX_WORKSPACE_MB` (Tier 1) or `review_process.max_workspace_mb` (Tier 2) |
-| ⚠️ AI review stopped 2 minutes before the CI job's time limit | Tier 1: the job stopped itself so a timeout cannot fail the pipeline | Rerun, or raise `timeout` in the AI review jobs |
+| ⚠️ AI review stopped 2 minutes before the CI job's time limit | Tier 1: the job stopped itself so a timeout cannot fail the pipeline | Rerun, or raise `timeout` in the AI review job |
 | AI review service is unreachable | Tier 2: the CI job could not reach the service | Retry when the service is back; operators check `/readyz` |
-| AI review is still running | Tier 2: the job's time ran out, the review goes on in the service | When the review has finished (its threads and summary note appear, or none when nothing is open), Retry the job to apply it |
-| This MR is a draft | Drafts are not reviewed | Mark it ready, rerun the pipeline |
-| AI review skipped: this MR has the label ai-review::skip | The label skips the review; the gate does not change | Remove the label to review again |
+| AI review is still running | Tier 2: the job's time ran out, the review goes on in the service | Its threads and summary note appear when it has finished. Retry the job to set the pipeline's result: the new job waits for that review, then reviews the commit again |
 | AI review is not enabled / not allowed for this project | `enabled: false`, or `external_processing: forbidden` (Tier 2 also: not enabled by default) | Change `ai-review-rules.yaml` on the target branch if you want reviews |
-| AI review does not run in pipelines of this project | `triggers.pipeline: off` | Run the manual job, or comment `/ai-review` (Tier 2) |
-| AI review already passed for this MR | `triggers.pipeline: until_clear` and the gate is clear; new commits are reviewed on request | Run the manual job, or comment `/ai-review` (Tier 2) |
-| This commit was already checked | A rerun without new commits and without a reply or resolve the reviewer has not answered; the earlier outcome counts | Push a fix, or reply why in the threads you dispute and rerun |
 | This pipeline is not for the MR's latest commit | A newer commit's pipeline decides | Nothing |
 | MRs from forks are reviewed on request / are not reviewed | A fork MR (see [Using it in a merge request](#using-it-in-a-merge-request)) | A member comments `/ai-review` (Tier 2) |
 | Only members … with the Developer role … can use the commands | A comment command from someone without the Developer role | A project member comments instead |
@@ -1448,14 +1432,14 @@ for example `docker run --rm <reviewer image>:<image tag> ai-review --help`. `--
 
 | Command | What it does |
 |---|---|
-| `ai-review ci-template [--image <reviewer image>:<image tag>]` | Prints the AI review jobs for your project's `.gitlab-ci.yml`, with the image filled in |
+| `ai-review ci-template [--image <reviewer image>:<image tag>]` | Prints the AI review job for your project's `.gitlab-ci.yml`, with the image filled in |
 | `ai-review deploy-files --output <folder>` | Tier 2: writes the setup scripts (`setup/`), the Docker Compose bundle (`compose/`) and the Helm chart (`helm/ai-review/`) into a new or empty folder |
-| `ai-review ci [--on-demand]` | What the AI review jobs run. Reviews in the job (Tier 1), or asks the service when `AI_REVIEW_SERVICE_URL` is set (Tier 2). `--on-demand`: a review that never blocks |
-| `ai-review run` | Tier 1: reviews an MR. In a CI job every option has its default from GitLab's variables. Options: `--project <id or path>`, `--mr <number>`, `--sha <commit>`, `--on-demand`, `--dry-run` (print the review instead of posting it), `--job-timeout <seconds>`, `--pipeline <id>` (whose Secret Detection and other analyser reports to read) |
-| `ai-review submit` | Tier 2: asks the service for a review. Options: `--project`, `--mr`, `--sha`, `--on-demand`, `--full` (with `--on-demand`: the whole MR), `--wait`, `--job-timeout` |
+| `ai-review ci` | What the AI review job runs. Reviews in the job (Tier 1), or asks the service when `AI_REVIEW_SERVICE_URL` is set (Tier 2) |
+| `ai-review run` | Tier 1: reviews an MR. In a CI job every option has its default from GitLab's variables. Options: `--project <id or path>`, `--mr <number>`, `--sha <commit>`, `--dry-run` (print the review instead of posting it), `--job-timeout <seconds>`, `--pipeline <id>` (whose Secret Detection and other analyser reports to read) |
+| `ai-review submit` | Tier 2: asks the service for the gate check of the pipeline. Options: `--project`, `--mr`, `--sha`, `--wait`, `--job-timeout` |
 | `ai-review config validate <file> [--kind defaults\|project]` | Checks a settings file or a project settings file without contacting anything |
 | `ai-review config init` | Writes the Tier 2 settings file; the setup scripts use it (see [Write the file](#write-the-file)) |
-| `ai-review config show` | Prints the settings a review gets. Settings come from `--defaults <file>` or `AI_REVIEW_DEFAULTS_FILE` (Tier 2), else from the Tier 1 variables. Add a project with `--project-file <file>`, or read an MR from GitLab with `--project <path> --mr <number>` (needs `GITLAB_URL` and `GITLAB_API_TOKEN`). `--label <label>` and `--full` show the effect of a label or of `/ai-review full` |
+| `ai-review config show` | Prints the settings a review gets. Settings come from `--defaults <file>` or `AI_REVIEW_DEFAULTS_FILE` (Tier 2), else from the Tier 1 variables. Add a project with `--project-file <file>`, or read an MR from GitLab with `--project <path> --mr <number>` (needs `GITLAB_URL` and `GITLAB_API_TOKEN`). `--full` shows the effect of `/ai-review full` |
 | `ai-review serve` | Tier 2: runs the service. It refuses to start outside a hardened container |
 | `ai-review secrets check` | Tier 2: loads every secret the service needs and prints each name with `ok` or its problem |
 
@@ -1477,7 +1461,6 @@ repository; a running service serves it at `/v1/openapi.json`. `/healthz` answer
 | POST | `/v1/projects/{project_id}/merge-requests/{mr_iid}/gate-checks` | A pipeline's review: pass, block, or review first | A CI job, with its ID token |
 | GET | `/v1/gate-checks/{check_id}` | The outcome of a gate check; `?wait=` waits up to 60 seconds | The CI job of that MR |
 | GET | `/v1/projects/{project_id}/merge-requests/{mr_iid}/gate` | The MR's gate | The CI job of that MR |
-| POST | `/v1/reviews` | A review on request; never blocks | The CI job of that MR |
 | GET | `/v1/reviews/{review_id}` | One review; `?wait=` waits up to 60 seconds | The CI job of that MR |
 | POST | `/v1/gitlab-events` | GitLab's webhook for comments | GitLab, with the webhook secret |
 
@@ -1560,7 +1543,7 @@ reviewer from a delivered image do not need it.
 | Path | What it is |
 |---|---|
 | `Dockerfile` | The reviewer image. Target `runtime` is the image to deliver |
-| `ai_review/ci_jobs.yml` | The AI review jobs that `ai-review ci-template` prints |
+| `ai_review/ci_jobs.yml` | The AI review job that `ai-review ci-template` prints |
 | `deploy/setup/` | The Tier 2 setup scripts `setup-compose.sh`, `setup-k8s.sh`, `setup-aws.sh` (with `common.sh` and `webhooks.py`) |
 | `deploy/compose/` | The Docker Compose bundle: `compose.yaml`, `Caddyfile.example` |
 | `deploy/helm/ai-review/` | The Helm chart; `values.yaml` describes every value |
@@ -1650,7 +1633,7 @@ project's CI/CD settings:
 The `product-image` job needs a runner with the runner tag `image-build` that may run privileged containers
 (BuildKit needs it). Every other job runs on unprivileged runners.
 
-**The source's own merge requests can be reviewed.** Its `.gitlab-ci.yml` has the AI review jobs, with the image
+**The source's own merge requests can be reviewed.** Its `.gitlab-ci.yml` has the AI review job, with the image
 taken from the CI/CD variable `SELF_REVIEW_IMAGE`. That variable is not set anywhere by default, so there is no
 AI review job until you set it. To switch it on, in the source's GitLab project:
 

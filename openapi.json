@@ -175,48 +175,6 @@
         "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
       }
     },
-    "/v1/reviews": {
-      "post": {
-        "summary": "Create Review",
-        "description": "On-demand review: never blocks, never changes the gate.",
-        "operationId": "create_review_v1_reviews_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReviewBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Create Review V1 Reviews Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
-      }
-    },
     "/v1/reviews/{review_id}": {
       "get": {
         "summary": "Get Review",
@@ -332,56 +290,6 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
-      },
-      "ReviewBody": {
-        "properties": {
-          "project_id": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Project Id"
-          },
-          "merge_request_iid": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Merge Request Iid"
-          },
-          "head_sha": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[0-9a-f]{7,64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Head Sha"
-          },
-          "full": {
-            "type": "boolean",
-            "title": "Full",
-            "default": false
-          },
-          "pipeline_id": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": 1.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Pipeline Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "project_id",
-          "merge_request_iid"
-        ],
-        "title": "ReviewBody"
       },
       "ValidationError": {
         "properties": {

@@ -17,6 +17,18 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
   setup script's `--upgrade`, which checks the file first and restarts the service.
 - **`deploy/compose/README.md`, `service.env.example` and `deploy/aws/README.md`**: the setup scripts write the
   files, and their `--help` and the README describe them.
+- **The manual job "ai-review: review now".** A rerun or Retry of the `ai-review` job reviews again, so the
+  template has one job. Gone with it: `--on-demand` of `ai-review ci`, `run` and `submit`, `--full` of `submit`,
+  and the endpoint `POST /v1/reviews`. In Tier 2 the comments `/ai-review` and `/ai-review full` still ask for a
+  review that never blocks.
+- **Answers without a review.** The gate no longer answers "This commit was already checked" (`reused`), "AI
+  review already passed for this MR" (`not_needed`), "This MR is a draft" or "AI review skipped" from the MR's
+  state: every run of the job reviews.
+- **The settings `triggers.pipeline` (`every_push`, `until_clear`, `off`) and `triggers.review_drafts`.** Every
+  pipeline reviews; `until_clear` let a large change pass unreviewed once a small later commit cleared the gate.
+  A settings file or `ai-review-rules.yaml` that still sets them is refused, and the message names the setting:
+  delete those lines before you upgrade (Tier 2: in `/opt/ai-review/defaults.yaml`, then `--upgrade`).
+- **`ai-review config show --label`**: labels no longer change a setting.
 
 ### Added
 
@@ -30,10 +42,10 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 
 ### Fixed
 
-- **"Review now" on an already reviewed commit reviews it again.** Before, it had no diff and only rechecked the
+- **A review of an already reviewed commit reviews it again.** Before, it had no diff and only rechecked the
   open findings from their title, so the model called 11 Secret Detection findings obsolete ("No longer
   applies") at the very commit they were raised on. It now reviews the last review's range again (kept in the
-  MR's state; the whole MR diff for an MR reviewed before this version). A pipeline rerun still only rechecks.
+  MR's state; the whole MR diff for an MR reviewed before this version).
 - **A recheck reads the whole finding and the replies.** The model gets the finding as it was posted and what
   people replied in its thread, is no longer told that its code changed, and knows that `[REDACTED: …]` is a
   hidden secret, not removed code.
@@ -42,14 +54,19 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
   model saw only the head's code at the old line number: a secret that had moved from line 142 to 208 was called
   fixed, and the next review raised it again ("Reappeared"). Findings posted before this version have no commit
   recorded and are rechecked from the head, as before.
-- **A reply in a finding's thread is a change.** A pipeline rerun on the same commit used to reuse the earlier
-  outcome unless a person had resolved a blocking thread, so a reply alone was never read. A reply or resolve the
-  reviewer has not answered yet, in any open finding's thread, now makes the rerun recheck and judge it.
+- **A rerun reviews again.** A rerun or Retry of the job on the same commit used to reuse the earlier outcome
+  without the model, so a reply in a thread was never read and a fixed or disputed finding stayed as it was. It
+  now reviews the last review's range again, rechecks every open finding with its code and judges new replies.
 
 ### Changed
 
 - **Helm: `seedDefaults` is now `defaults`**, mounted at `/config/defaults.yaml`; Compose mounts it there too, and
   reads the image, port and listen address from `.env` (`AI_REVIEW_LISTEN` is new).
+- **The label `ai-review::skip` is a condition of the job.** The template's `rules` leave the `ai-review` job out
+  of the pipelines of an MR with the label; before, the job ran and passed at once. Paste the new template.
+- **Drafts are reviewed like any MR.** Before, the job failed on a draft without a review.
+- **A review may write 100 000 output tokens** (`budget.per_review.max_output_tokens` and
+  `AI_REVIEW_MAX_OUTPUT_TOKENS`; before: 30 000).
 
 - **A reply in an open thread is answered.** Reply why a finding needs no fix, without resolving the thread,
   and the next review judges it: "👍 Accepted: …" (and the thread resolved) when the reason holds, "↩️ The

@@ -21,9 +21,9 @@ from pydantic import BaseModel, ValidationError
 from ai_review.application import progress
 from ai_review.application.agent_loop import STEP_LABEL
 from ai_review.application.budget_guard import ReviewBudget, ReviewLimitReached
-from ai_review.application.gate import GateVerdict, blocking_findings
+from ai_review.application.gate import GateVerdict
 from ai_review.application.gate import decide as gate_decide
-from ai_review.application.gate_policy import plan_gate_check, plan_on_demand
+from ai_review.application.gate_policy import plan_gate_check
 from ai_review.application.steps import EngineContext, LimitedAdapter, SubmissionFactory, ToolFactory
 from ai_review.application.steps.context import gather
 from ai_review.application.steps.filter import filter_and_compress
@@ -35,7 +35,6 @@ from ai_review.application.steps.model import (
     GatheredContext,
     PartialReview,
     ReviewResult,
-    ScopeResult,
     TokenEstimate,
     TriageResult,
     UsageData,
@@ -48,7 +47,7 @@ from ai_review.application.steps.review import estimate, review_request
 from ai_review.application.steps.review import review as review_step
 from ai_review.application.steps.triage import triage
 from ai_review.application.steps.verify import verify
-from ai_review.application.threads import ThreadPlan, ThreadRules, needs_judgment
+from ai_review.application.threads import ThreadPlan, ThreadRules
 from ai_review.application.user_messages import (
     Message,
     failure_message,
@@ -259,7 +258,6 @@ async def run_whole_review(
             state=state,
             threads=threads,
             secret_report=secret_report,
-            again=config.again,
         ),
     )
     review_data = prepared.review
@@ -286,91 +284,86 @@ async def run_whole_review(
     reviewed: ReviewResult | None = None
     limit: ReviewLimitReached | None = None
     limit_step = ""
-    if review_data.kind != "recheck_only":
-        change = await _cached(
+    change = await _cached(
+        cache,
+        "filter",
+        0,
+        digest("filter", review_data, settings),
+        CompressedChange,
+        lambda: _in(
+            ReviewStep.FILTER,
+            lambda: filter_and_compress(
+                workspace, review_data, prepared.redact, max_file_diff_lines=config.max_file_diff_lines
+            ),
+        ),
+    )
+    context.compressed = change
+    progress.say(progress.filter_line(change))
+    known = already_reported(reports)
+    try:
+        triaged = await _cached(
             cache,
-            "filter",
+            "triage",
             0,
-            digest("filter", review_data, settings),
-            CompressedChange,
+            digest("triage", review_data, change, mr_text, known, settings),
+            TriageResult,
             lambda: _in(
-                ReviewStep.FILTER,
-                lambda: filter_and_compress(
-                    workspace, review_data, prepared.redact, max_file_diff_lines=config.max_file_diff_lines
-                ),
+                ReviewStep.TRIAGE,
+                lambda: triage(context, review_data, change, mr_text=mr_text, already_reported=known),
             ),
         )
-        context.compressed = change
-        progress.say(progress.filter_line(change))
-        known = already_reported(reports)
+    except ReviewLimitReached as reached:
+        limit, limit_step = reached, "triage"
+    if triaged is not None:
+        progress.say(progress.triage_line(triaged))
+        context.tool_scope = ToolScope(triaged.scope.scope(), config.max_expansions)
+        current = triaged
+        scope_now = context.tool_scope
+        gathered = await _cached(
+            cache,
+            "context",
+            0,
+            digest("context", review_data, change, current, settings),
+            GatheredContext,
+            lambda: _in(
+                ReviewStep.CONTEXT,
+                lambda: gather(workspace, change, current, scope_now, prepared.redact, review_data),
+            ),
+        )
+        children = Investigations(
+            context,
+            ReviewRange(base=review_data.base_sha, head=review_data.head_sha),
+            current.summary,
+            key=lambda question, hints: digest(
+                "investigate", review_data.head_sha, question, hints, settings
+            ),
+            cache=cache,
+            step_scope=lambda number: _attributed(
+                ReviewStep.INVESTIGATE,
+                BatchRef(number=number, total=config.investigations.max_per_review),
+            ),
+        )
+        if reserve is not None:  # the whole first request, which each turn sends again (design §4.4)
+            request = review_request(context, review_data, current, change, gathered, children)
+            await reserve(estimate(request.tokens()))
         try:
-            triaged = await _cached(
+            reviewed = await _cached(
                 cache,
-                "triage",
+                "review",
                 0,
-                digest("triage", review_data, change, mr_text, known, settings),
-                TriageResult,
+                digest("review", review_data, change, current, gathered, known, settings),
+                ReviewResult,
                 lambda: _in(
-                    ReviewStep.TRIAGE,
-                    lambda: triage(context, review_data, change, mr_text=mr_text, already_reported=known),
+                    ReviewStep.REVIEW,
+                    lambda: review_step(context, review_data, current, change, gathered, children),
                 ),
+                # a review cut short by the token or time limit is not saved: a retry reviews again
+                save=lambda result: result.forced_by not in ("input_tokens", "output_tokens", "time"),
             )
         except ReviewLimitReached as reached:
-            limit, limit_step = reached, "triage"
-        if triaged is not None:
-            progress.say(progress.triage_line(triaged))
-            context.tool_scope = ToolScope(triaged.scope.scope(), config.max_expansions)
-            current = triaged
-            scope_now = context.tool_scope
-            gathered = await _cached(
-                cache,
-                "context",
-                0,
-                digest("context", review_data, change, current, settings),
-                GatheredContext,
-                lambda: _in(
-                    ReviewStep.CONTEXT,
-                    lambda: gather(workspace, change, current, scope_now, prepared.redact, review_data),
-                ),
-            )
-            children = Investigations(
-                context,
-                ReviewRange(base=review_data.base_sha, head=review_data.head_sha),
-                current.summary,
-                key=lambda question, hints: digest(
-                    "investigate", review_data.head_sha, question, hints, settings
-                ),
-                cache=cache,
-                step_scope=lambda number: _attributed(
-                    ReviewStep.INVESTIGATE,
-                    BatchRef(number=number, total=config.investigations.max_per_review),
-                ),
-            )
-            if reserve is not None:  # the whole first request, which each turn sends again (design §4.4)
-                request = review_request(context, review_data, current, change, gathered, children)
-                await reserve(estimate(request.tokens()))
-            try:
-                reviewed = await _cached(
-                    cache,
-                    "review",
-                    0,
-                    digest("review", review_data, change, current, gathered, known, settings),
-                    ReviewResult,
-                    lambda: _in(
-                        ReviewStep.REVIEW,
-                        lambda: review_step(context, review_data, current, change, gathered, children),
-                    ),
-                    # a review cut short by the token or time limit is not saved: a retry reviews again
-                    save=lambda result: result.forced_by not in ("input_tokens", "output_tokens", "time"),
-                )
-            except ReviewLimitReached as reached:
-                limit, limit_step = reached, "review"
-            if reviewed is not None:
-                progress.say(progress.review_line(reviewed))
-    else:
-        context.tool_scope = ToolScope(
-            ScopeResult(affected=(), excluded=(), changed_files=()).scope(), config.max_expansions
-        )
+            limit, limit_step = reached, "review"
+        if reviewed is not None:
+            progress.say(progress.review_line(reviewed))
     if budget is not None:
         budget.confirming()
     candidates = list(reviewed.candidates) if reviewed else []
@@ -404,12 +397,8 @@ async def run_whole_review(
     if (verified.unverified or verified.unrechecked) and limit is None:
         limit_step = "verify"
     not_read = reviewed.not_read if reviewed else ()
-    if reviewed is not None:
-        unread = not_read
-    elif context.compressed is not None:  # stopped before or during the review: nothing was read closely
-        unread = tuple(f.path for f in context.compressed.files)
-    else:
-        unread = ()
+    # stopped before or during the review: nothing was read closely
+    unread = not_read if reviewed is not None else tuple(f.path for f in change.files)
     if not_read and not limit_step:
         limit_step = "review"
     early = (
@@ -472,33 +461,6 @@ class GateCheckResult:
     published: PublishOutcome | None = None
 
 
-def blocker_accepted(state: ReviewState | None, threads: Sequence[BotThread], config: GateConfig) -> bool:
-    """Whether a person resolved or deleted the thread of an open blocking finding since the last check — or
-    a blocked gate has no open blocking finding left: an on-demand review, which never changes the gate,
-    already wrote the person's acceptance into the state block (found by I-RACE-03). A gate is blocked only
-    by open blocking findings (``gate.decide``), so a blocked gate without one is a recheck, never a reuse."""
-    if state is None:
-        return False
-    by_finding = {t.finding_id: t for t in threads}
-    for finding_id in blocking_findings(state.findings, config):
-        if state.findings[finding_id].has_thread:
-            thread = by_finding.get(finding_id)
-            if thread is None or (thread.resolved and not thread.resolved_by_bot):
-                return True
-    return state.gate is GateState.BLOCKED and not blocking_findings(state.findings, config)
-
-
-def awaiting_answer(state: ReviewState | None, threads: Sequence[BotThread]) -> bool:
-    """Whether a person replied in, or resolved, the thread of an open finding and the reviewer has not
-    answered yet (``threads.needs_judgment``): a change like a new commit, so a rerun of the same commit
-    rechecks instead of reusing its outcome (UAT 2026-12-13). Once the reviewer answers, it has the last
-    word."""
-    if state is None:
-        return False
-    by_finding = {t.finding_id: t for t in threads}
-    return any(needs_judgment(f, by_finding.get(i)) for i, f in state.findings.items())
-
-
 def _visible(body: str) -> str:
     """A summary note's text without the reviewer's hidden lines."""
     return "\n".join(line for line in body.split("\n") if not line.startswith("<!-- ai-review:")).strip()
@@ -532,36 +494,25 @@ async def run_gate_check(
     reports: Sequence[AnalyserReport] = (),
     secret_report: AnalyserReport | None = None,
     reference: str = "unknown",
-    on_demand: bool = False,
     cache: StepCache | None = None,
 ) -> GateCheckResult:
-    """One pipeline's ai-review job, or an on-demand review (``on_demand``: never blocks, keeps the gate)."""
+    """One pipeline's ai-review job (Tier 1): the gate decision, the review, the verdict."""
     snapshot = await gitlab.get_merge_request(mr_ref)
     threads = await gitlab.list_bot_threads(mr_ref)
     loaded = await store.load(mr_ref, threads)
     state = loaded.state
-    if on_demand:
-        plan = plan_on_demand(gate_config)
-    else:
-        plan = plan_gate_check(
-            config=gate_config,
-            state=state,
-            head_sha=snapshot.head_sha,
-            pipeline_sha=pipeline_sha,
-            draft=snapshot.draft,
-            from_fork=snapshot.from_fork,
-            blocker_accepted=blocker_accepted(state, threads, gate_config),
-            replied=awaiting_answer(state, threads),
-        )
+    plan = plan_gate_check(
+        config=gate_config,
+        state=state,
+        head_sha=snapshot.head_sha,
+        pipeline_sha=pipeline_sha,
+        from_fork=snapshot.from_fork,
+    )
     if plan.review is None:
         assert plan.outcome is not None and plan.message_id is not None
-        return GateCheckResult(
-            plan.outcome, plan.decision, gate_message(plan.message_id, outcome=plan.outcome)
-        )
-    changes_gate = not on_demand and plan.review != "advisory"
-    config = dataclasses.replace(
-        review_config, full=review_config.full or plan.review == "full", again=on_demand
-    )
+        return GateCheckResult(plan.outcome, plan.decision, gate_message(plan.message_id))
+    changes_gate = plan.review != "advisory"
+    config = dataclasses.replace(review_config, full=review_config.full or plan.review == "full")
     started_ms = clock.monotonic_ms()
     progress.say(
         progress.start_line(
@@ -569,7 +520,6 @@ async def run_gate_check(
             head_sha=snapshot.head_sha,
             model=config.model,
             timeout_min=config.timeout_min,
-            on_demand=on_demand,
         )
     )
     budget = ReviewBudget(

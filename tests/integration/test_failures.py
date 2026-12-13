@@ -167,7 +167,7 @@ def test_i_fail_04_the_job_stops_before_its_time_limit_and_the_retry_gets_the_ou
     mr = it.mr("tier2", project=project)
     it.wait_pipeline(mr)
     # GitLab may start two MR pipelines for a new project's first MR (seen in batch 2): the second waits for
-    # the MR's resource_group and then reuses the outcome — the job that stopped itself is the first one's
+    # the MR's resource_group and then reviews again — the job that stopped itself is the first one's
     pipelines = [_finished_pipeline(it, p) for p in it.pipelines(mr)]
     jobs = [(p, it.jobs(mr, p)["ai-review"]) for p in pipelines]
     stopped = [(p, j, log) for p, j in jobs if STILL_RUNNING in (log := it.job_log(mr, j))]
@@ -179,9 +179,8 @@ def test_i_fail_04_the_job_stops_before_its_time_limit_and_the_retry_gets_the_ou
     retried = it._ok(it.dev.post(f"/projects/{job['pipeline']['project_id']}/jobs/{job['id']}/retry"))
     done = it.until(lambda: _finished_job(it, retried), 600, "the retried job never finished")
     log = it.job_log(mr, done)
-    # GitLab's Retry is a new job (a new check of the commit): the finished outcome comes back as "reused"
-    reused = "already checked by AI review: blocked" in log
-    assert done["status"] == "failed" and "exit code 1" in log and (reused or BLOCKED in log), log[-3000:]
+    # GitLab's Retry is a new job, a new check of the commit: it reviews the commit again (2026-12-13)
+    assert done["status"] == "failed" and "exit code 1" in log and BLOCKED in log, log[-3000:]
 
 
 def test_i_fail_05_a_policy_blocking_the_model_fails_only_the_review(

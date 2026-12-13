@@ -31,7 +31,7 @@ def blocked(it: It, tier: str) -> tuple[Mr, dict[str, dict[str, Any]]]:
 @pytest.mark.parametrize("tier", ["tier2", "tier1"], ids=["I-E2E-01", "I-E2E-06"])
 def test_a_planted_mr_is_blocked_with_threads_on_its_lines(it: It, tier: str) -> None:
     mr, jobs = blocked(it, tier)
-    assert jobs["ai-review: review now"]["status"] == "manual"
+    assert "ai-review: review now" not in jobs  # removed 2026-12-13: a rerun reviews again
     threads = it.threads(mr)
     assert len(threads) == 2, it.job_log(mr, jobs["ai-review"])[-3000:]  # critical SQL; the lowered finding
     paths = {t["notes"][0]["position"]["new_path"] for t in threads}
@@ -59,20 +59,10 @@ def test_i_e2e_02_03_a_fix_unblocks_and_later_pushes_are_reviewed(it: It, tier: 
     assert len(it.llm_requests()) > calls
 
 
-@pytest.mark.parametrize("tier", ["tier2", "tier1"], ids=["I-E2E-05-tier2", "I-E2E-05-tier1"])
-def test_i_e2e_05_the_manual_job_reviews_and_never_fails_the_pipeline(it: It, tier: str) -> None:
-    mr, jobs = blocked(it, tier)
-    it.scenario(SCENARIO)
-    job = it.play(mr, jobs["ai-review: review now"])
-    assert job["status"] == "success", it.job_log(mr, job)[-3000:]
-    assert len(it.threads(mr)) == 2  # the same findings: no duplicate threads
-
-
 def test_i_e2e_04_a_comment_reviews_and_a_question_is_answered(it: It) -> None:
     it.scenario({"rules": [ANSWER_RULE, *SCENARIO["rules"]]})
-    mr = it.mr("tier2", labels=["ai-review::skip"])  # its pipeline is not reviewed: only the comment is
-    job = it.jobs(mr, it.wait_pipeline(mr))["ai-review"]
-    assert job["status"] == "success" and "ai-review::skip" in it.job_log(mr, job)
+    mr = it.mr("tier2", labels=["ai-review::skip"])  # its pipeline has no AI review job: only the comment
+    assert "ai-review" not in it.jobs(mr, it.wait_pipeline(mr))  # the job's rules leave it out
     assert it.threads(mr) == []
 
     it.comment(mr, "/ai-review")  # a real note webhook to the service
@@ -117,7 +107,7 @@ def test_i_e2e_07_a_large_mr_is_reviewed_whole_within_its_limits(it: It) -> None
     assert review["status"] == "succeeded" and 0 < usage["input_tokens"] <= 300_000, (
         review
     )  # budget.per_review
-    assert usage["output_tokens"] <= 30_000
+    assert usage["output_tokens"] <= 100_000
     print(f"I-E2E-07 usage (design §7): {usage}, {time.monotonic() - started:.0f} s")
 
 

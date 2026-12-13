@@ -54,25 +54,20 @@ class ReviewConfig:
     max_output_tokens: int
     timeout_min: int
     full: bool  # a full review of the whole MR was asked for
-    # a review on request: on a commit already reviewed, the last review's range is reviewed again
-    again: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
 class GateConfig:
-    """What a gate check decides with (design §3.5): project switches, triggers and the gate settings."""
+    """What a gate check decides with (design §3.5): project switches, forks and the gate settings."""
 
     enabled: bool  # the project's switch, or projects.enabled_by_default
     external_processing_allowed: bool  # external_processing is not "forbidden"
-    pipeline: str  # triggers.pipeline: every_push | until_clear | off
-    review_drafts: bool  # triggers.review_drafts
     forks: str  # triggers.forks: on_request | auto | off
     mode: str  # gate.mode: blocking | advisory
     fail_on: Severity  # gate.fail_on
     severity_threshold: Severity  # review.severity_threshold
     max_inline_comments: int  # review.max_inline_comments
     focus: tuple[str, ...]  # review.focus
-    skip: bool  # the MR carries the ai-review::skip label
 
     @property
     def blocking(self) -> bool:

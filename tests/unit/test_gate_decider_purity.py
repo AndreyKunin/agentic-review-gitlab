@@ -117,7 +117,7 @@ def test_the_gate_policy_is_pure() -> None:
 
     plan = assert_pure(
         lambda: plan_gate_check(config=CONFIG, state=None, head_sha="a" * 40, pipeline_sha="a" * 40,
-                                draft=False, from_fork=False)
+                                from_fork=False)
     )  # fmt: skip
     assert plan.decision is not None
 

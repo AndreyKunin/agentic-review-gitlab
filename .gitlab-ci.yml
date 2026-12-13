@@ -37,22 +37,24 @@ stages: [test, image]
 include:
   - template: Jobs/Secret-Detection.gitlab-ci.yml
 
-# AI review of this project's own merge requests: the jobs `ai-review ci-template` prints (ai_review/ci_jobs.yml),
+# AI review of this project's own merge requests: the job `ai-review ci-template` prints (ai_review/ci_jobs.yml),
 # with the image from SELF_REVIEW_IMAGE, a project CI/CD variable that is not set by default: the reviewer's
 # image with its image tag, e.g. registry.example.com/platform/ai-review:1.0.0-rc.1. Without it there is no AI
 # review job. With it, the project also needs the Tier 1 CI/CD variables (README "Building from the reviewer's
 # repository").
-.ai-review:
+ai-review:
   image:
     name: $SELF_REVIEW_IMAGE
     entrypoint: [""]
   inherit:
-    default: false # the project's default: section (before_script, cache, ...) is not for these jobs
+    default: false # the project's default: section (before_script, cache, ...) is not for this job
   stage: test
   timeout: 35m
   tags: [ai-review]
   resource_group: ai-review-$CI_MERGE_REQUEST_IID
   rules:
+    - if: $CI_MERGE_REQUEST_LABELS =~ /(^|,)ai-review::skip(,|$)/
+      when: never # the MR's label ai-review::skip: no AI review in its pipelines
     - if: $SELF_REVIEW_IMAGE && $CI_PIPELINE_SOURCE == "merge_request_event"
   needs:
     - job: secret_detection
@@ -61,27 +63,15 @@ include:
   id_tokens:
     AI_REVIEW_ID_TOKEN:
       aud: ai-review
-  # CI/CD variables scoped to the environment ai-review reach these jobs only; access: no deployment
+  # CI/CD variables scoped to the environment ai-review reach this job only; access: no deployment
   environment: { name: ai-review, action: access }
   variables:
     GIT_STRATEGY: none
     GITLAB_URL: $CI_SERVER_URL
-
-ai-review:
-  extends: .ai-review
   allow_failure:
     exit_codes: [2]
   script:
     - ai-review ci
-
-"ai-review: review now":
-  extends: .ai-review
-  rules:
-    - if: $SELF_REVIEW_IMAGE && $CI_PIPELINE_SOURCE == "merge_request_event"
-      when: manual
-  allow_failure: true
-  script:
-    - ai-review ci --on-demand
 
 lint:
   stage: test

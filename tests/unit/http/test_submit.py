@@ -14,7 +14,6 @@ from ai_review.adapters.config.env import Role, load_environment
 from ai_review.ci_client import submit_job
 from ai_review.cli import build_parser
 from ai_review.domain.review_state import GateOutcome, GateState
-from ai_review.ports.state import ReviewStatus
 from tests.support.fakes import FakeClock
 from tests.unit.http.conftest import SERVICE, Api
 
@@ -53,11 +52,12 @@ async def submit(
     return code, out.getvalue(), err.getvalue()
 
 
-async def test_a_clear_gate_passes_at_once(api: Api) -> None:
+async def test_a_new_job_on_a_reviewed_commit_starts_a_review(api: Api) -> None:
+    """User decision 2026-12-13: no outcome is reused; the commit is reviewed again."""
     await api.gate_check()
     await api.finish_running(GateOutcome.PASS, GateState.CLEAR, verdict="passed")
-    code, out, _ = await submit(api, "--wait", env=environ(api, CI_JOB_ID="2"))
-    assert code == 0 and out == "ai-review: reused — This commit was already checked by AI review: passed.\n"
+    code, out, _ = await submit(api, env=environ(api, CI_JOB_ID="2"))
+    assert code == 0 and out.startswith("ai-review: re_review — the outcome will appear in the MR.")
 
 
 async def test_a_review_is_waited_for_and_its_block_fails_the_job(api: Api) -> None:
@@ -91,29 +91,13 @@ async def test_the_request_names_the_pipeline_and_carries_no_report(api: Api, tm
     """The reports stay in GitLab: the service reads them from the pipeline (design §3.7, §5.3)."""
     (tmp_path / "gl-secret-detection-report.json").write_bytes(b'{"vulnerabilities": []}')  # not read
     await submit(api)
-    await api.finish_running(GateOutcome.PASS, GateState.CLEAR, verdict="passed")  # one active review per MR
-    await submit(api, "--on-demand", env=environ(api, CI_JOB_ID="5521874"))
-    gate_review, on_demand = sorted(await api.reviews(), key=lambda r: r.created_at)
-    for review in (gate_review, on_demand):
-        assert review.pipeline is not None
-        assert (review.pipeline.project_id, review.pipeline.pipeline_id) == (api.mr.project_id, 880123)
-        assert set(review.effective_config) == {"review", "gate"}
-    with pytest.raises(SystemExit):  # the report options are gone
-        build_parser().parse_args(["submit", "--secret-report", "x.json"])
-
-
-async def test_an_on_demand_review_never_blocks(api: Api) -> None:
-    async def supervisor() -> None:
-        while not await api.reviews():  # noqa: ASYNC110 — polls the database, not an event
-            await asyncio.sleep(0.05)
-        await api.finish_running(GateOutcome.BLOCK, GateState.BLOCKED)
-
-    worker = asyncio.create_task(supervisor())
-    code, out, _ = await submit(api, "--wait", "--on-demand")
-    await worker
-    assert code == 0 and out == "ai-review: on-demand review succeeded — verdict blocked\n"
     (review,) = await api.reviews()
-    assert review.status is ReviewStatus.SUCCEEDED and review.requested_by == f"project:{api.mr.project_id}"
+    assert review.pipeline is not None
+    assert (review.pipeline.project_id, review.pipeline.pipeline_id) == (api.mr.project_id, 880123)
+    assert set(review.effective_config) == {"review", "gate"}
+    for gone in (["--secret-report", "x.json"], ["--on-demand"]):  # report options and the manual job's
+        with pytest.raises(SystemExit):
+            build_parser().parse_args(["submit", *gone])
 
 
 async def test_a_refused_request_is_a_system_error_with_the_reason(api: Api) -> None:

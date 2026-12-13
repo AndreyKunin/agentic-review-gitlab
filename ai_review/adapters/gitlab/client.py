@@ -257,8 +257,6 @@ class GitLabClient:
             target_branch=data["target_branch"],
             head_sha=data["sha"],
             diff_refs=diff_refs,
-            draft=bool(data.get("draft")),
-            labels=tuple(data.get("labels") or ()),
             state=data.get("state", ""),
             author_username=(data.get("author") or {}).get("username", ""),
             web_url=data.get("web_url", ""),

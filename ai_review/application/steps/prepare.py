@@ -254,25 +254,22 @@ async def prepare(
     state: ReviewState | None,
     threads: Sequence[BotThread],
     secret_report: AnalyserReport | None,
-    again: bool = False,
 ) -> Prepared:
-    """``again``: a review on request ("review now", ``/ai-review``). On a commit already reviewed it reviews
-    the last review's range again — where that diff began, else the whole MR — instead of only rechecking
-    (user decision 2026-12-12: without a diff the model rechecked findings blind)."""
+    """On a commit already reviewed (a rerun, a Retry, ``/ai-review``) the last review's range is reviewed
+    again — where that diff began, else the whole MR — with the open findings rechecked and new replies judged
+    (user decisions 2026-12-12 and 2026-12-13: never a recheck without the diff, never a reused outcome)."""
     head = workspace.head_sha
     last = state.last_reviewed_sha if state is not None else None
     unread = set(state.unread) if state is not None else set()
     if full or last is None or not await workspace.is_ancestor(last):
         kind, base = "full", workspace.merge_base
-    elif last == head and not unread and again:
+    elif last == head and not unread:
         previous = state.last_reviewed_base if state is not None else None
         known = previous is not None and previous != head and await workspace.is_ancestor(previous)
         kind, base = "repeat", previous if known and previous is not None else workspace.merge_base
-    elif last == head and not unread:
-        kind, base = "recheck_only", head
     else:  # new commits, or files a partial review left unread on this very commit
         kind, base = "re_review", last
-    changed = [] if kind == "recheck_only" else await workspace.changed_files(base, head)
+    changed = await workspace.changed_files(base, head)
     from_target: list[str] = []
     carried: list[str] = []
     if kind in ("re_review", "repeat") and base != workspace.merge_base:

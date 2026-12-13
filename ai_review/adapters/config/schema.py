@@ -153,7 +153,6 @@ _BASE_URL = (
 
 SeverityName = Literal["critical", "high", "medium", "low"]
 FailOn = Literal["critical", "high", "medium"]
-PipelineTrigger = Literal["until_clear", "every_push", "off"]
 ForkTrigger = Literal["on_request", "auto", "off"]
 GateMode = Literal["blocking", "advisory"]
 ExternalProcessing = Literal["allowed", "forbidden"]
@@ -442,13 +441,6 @@ class RetentionSettings(_Model):
 
 
 class TriggerSettings(_Model):
-    pipeline: PipelineTrigger = Field(
-        description=(
-            "every_push: review the new commits of every pipeline; "
-            "until_clear: only until the gate is clear; off."
-        )
-    )
-    review_drafts: StrictBool = Field(description="Review draft MRs; false: the gate job fails on a draft.")
     forks: ForkTrigger = Field(description="MRs from forks: on_request, auto or off; always advisory.")
 
 
@@ -603,7 +595,7 @@ class DefaultsFile(_Model):
     concurrency: ConcurrencySettings = Field(description="How many jobs run at the same time (Tier 2).")
     review_process: ReviewProcessSettings = Field(description="Limits of each review process.")
     retention: RetentionSettings = Field(description="How long the service keeps data (Tier 2).")
-    triggers: TriggerSettings = Field(description="When reviews run; projects may override.")
+    triggers: TriggerSettings = Field(description="Which MRs from forks are reviewed; projects may override.")
     review: ReviewSettings = Field(description="How reviews are done; projects may override.")
     gate: GateSettings = Field(description="When the pipeline is blocked; projects may override.")
     ignore: tuple[PathPattern, ...] = Field(
@@ -620,12 +612,6 @@ OPERATOR_ONLY_SECTIONS = frozenset(
 
 
 class TriggerOverrides(_Model):
-    pipeline: PipelineTrigger | None = Field(
-        default=None, description=TriggerSettings.model_fields["pipeline"].description
-    )
-    review_drafts: StrictBool | None = Field(
-        default=None, description=TriggerSettings.model_fields["review_drafts"].description
-    )
     forks: ForkTrigger | None = Field(
         default=None, description=TriggerSettings.model_fields["forks"].description
     )

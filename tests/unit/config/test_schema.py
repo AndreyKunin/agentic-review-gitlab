@@ -75,10 +75,11 @@ def test_a_missing_model_is_named_the_same_way_beside_other_errors() -> None:
 
 def test_builtin_values_match_design_section_1_4() -> None:
     defaults = validate_defaults(complete_defaults())
-    # budget defaults confirmed by the user 2026-12-02 (design §7): twice a large review; ~200 typical a day
+    # budget defaults confirmed by the user 2026-12-02 (design §7): twice a large review; ~200 typical a day;
+    # output raised from 30 000 to 100 000 on 2026-12-13 (user decision)
     assert (defaults.budget.per_review.max_input_tokens, defaults.budget.per_review.max_output_tokens) == (
         300_000,
-        30_000,
+        100_000,
     )
     assert defaults.budget.per_review.timeout_min == 30
     assert (defaults.budget.daily.max_input_tokens, defaults.budget.daily.max_output_tokens) == (
@@ -239,13 +240,6 @@ CASES: list[tuple[str, FieldPath, object, str, str]] = [
         "https://api.anthropic.com",
         "network.allowed_hosts[0]",
         "host name",
-    ),
-    (
-        "pipeline value",
-        ("triggers", "pipeline"),
-        "sometimes",
-        "triggers.pipeline",
-        "'until_clear', 'every_push' or 'off'",
     ),
     ("forks value", ("triggers", "forks"), "always", "triggers.forks", "must be"),
     ("gate mode", ("gate", "mode"), "strict", "gate.mode", "must be 'blocking' or 'advisory'"),
@@ -622,7 +616,16 @@ def test_project_validation_errors(data: dict[str, Any], field: str, fragment: s
 
 def test_off_is_a_valid_trigger_value_in_yaml() -> None:
     # YAML 1.1 would read `off` as false; the loader keeps it as the word the design uses.
-    doc = parse_yaml("version: 1\ntriggers:\n  pipeline: off\n  forks: off\n", "ai-review-rules.yaml")
+    doc = parse_yaml("version: 1\ntriggers:\n  forks: off\n", "ai-review-rules.yaml")
     project = validate_project(doc)
-    assert project.triggers is not None
-    assert (project.triggers.pipeline, project.triggers.forks) == ("off", "off")
+    assert project.triggers is not None and project.triggers.forks == "off"
+
+
+@pytest.mark.parametrize("key", ["pipeline", "review_drafts"])
+def test_the_removed_pipeline_triggers_are_named_as_unknown(key: str) -> None:
+    """Every pipeline reviews and drafts are reviewed like any MR (user decision 2026-12-13): a file that
+    still sets triggers.pipeline or triggers.review_drafts is refused, naming the setting."""
+    doc = parse_yaml(f"version: 1\ntriggers:\n  {key}: off\n", "ai-review-rules.yaml")
+    with pytest.raises(ConfigInvalid) as caught:
+        validate_project(doc)
+    assert any(e.field == f"triggers.{key}" for e in caught.value.errors)

@@ -2,11 +2,11 @@
 
 Later layers win. A project overrides single settings inside ``triggers``, ``review`` (including the engine
 settings, decision Q29) and ``gate``; its ``ignore`` list replaces the installation's (decision Q30);
-``enabled`` falls back to ``projects.enabled_by_default``. MR overrides (the ``ai-review::skip`` label,
-``/ai-review full``) do not change settings — they are carried along for the gate policy and the review kind.
+``enabled`` falls back to ``projects.enabled_by_default``. The MR override (``/ai-review full``) changes no
+setting — it is carried along for the review kind. The ``ai-review::skip`` label is a condition of the CI jobs
+(``ci_jobs.yml``): a skipped MR has no AI review job at all.
 """
 
-from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,19 +47,12 @@ from ai_review.ports.config import (
 )
 from ai_review.ports.gitlab import GitLabPort, MrSnapshot
 
-SKIP_LABEL = "ai-review::skip"
-
 
 @dataclass(frozen=True)
 class MrOverrides:
     """The MR-level layer (design §4.6)."""
 
-    skip: bool = False  # the MR carries the ai-review::skip label (design §3.5)
     full: bool = False  # /ai-review full: review the whole MR again
-
-    @classmethod
-    def from_mr(cls, labels: Iterable[str], *, full: bool = False) -> MrOverrides:
-        return cls(skip=SKIP_LABEL in labels, full=full)
 
 
 class EffectiveConfig(_Model):
@@ -71,7 +64,7 @@ class EffectiveConfig(_Model):
     concurrency: ConcurrencySettings = Field(description="How many jobs run at the same time.")
     review_process: ReviewProcessSettings = Field(description="Limits of each review process.")
     retention: RetentionSettings = Field(description="How long the service keeps data.")
-    triggers: TriggerSettings = Field(description="When reviews run, after the project's overrides.")
+    triggers: TriggerSettings = Field(description="MRs from forks, after the project's overrides.")
     review: ReviewSettings = Field(description="How the review is done, after the project's overrides.")
     gate: GateSettings = Field(description="When the pipeline is blocked, after the project's overrides.")
     ignore: tuple[PathPattern, ...] = Field(description="Path patterns not reviewed.")
@@ -79,7 +72,6 @@ class EffectiveConfig(_Model):
     instructions: str | None = Field(description="The project's team rules, if any.")
     enabled: StrictBool = Field(description="The project's switch, or projects.enabled_by_default.")
     external_processing: ExternalProcessing = Field(description="Whether the code may leave the company.")
-    skip: StrictBool = Field(description="The MR carries the ai-review::skip label.")
     full: StrictBool = Field(description="A full review of the whole MR was asked for.")
 
     @property
@@ -121,7 +113,6 @@ def effective_config(
     merged["instructions"] = chosen.get("instructions")
     merged["enabled"] = chosen.get("enabled", defaults.projects.enabled_by_default)
     merged["external_processing"] = chosen.get("external_processing", "allowed")
-    merged["skip"] = overrides.skip
     merged["full"] = overrides.full
 
     doc = project_doc or LoadedYaml(source="ai-review-rules.yaml", data={}, lines={})
@@ -197,15 +188,12 @@ def gate_config(effective: EffectiveConfig) -> GateConfig:
     return GateConfig(
         enabled=effective.enabled,
         external_processing_allowed=effective.external_processing == "allowed",
-        pipeline=effective.triggers.pipeline,
-        review_drafts=effective.triggers.review_drafts,
         forks=effective.triggers.forks,
         mode=effective.gate.mode,
         fail_on=Severity(effective.gate.fail_on),
         severity_threshold=Severity(effective.review.severity_threshold),
         max_inline_comments=effective.review.max_inline_comments,
         focus=tuple(effective.review.focus),
-        skip=effective.skip,
     )
 
 
@@ -221,7 +209,7 @@ async def read_project_file(gitlab: GitLabPort, mr: MrSnapshot, name: str) -> tu
 
 class GitLabMrSettings:
     """``MrSettingsProvider`` (ports/config.py) for the Tier 2 service: the active defaults, the project file
-    read from GitLab, and the MR's labels."""
+    read from GitLab."""
 
     def __init__(
         self, defaults: DefaultsFile, gitlab: GitLabPort, *, project_file_name: str, config_revision: int
@@ -236,9 +224,7 @@ class GitLabMrSettings:
             project_file, doc = await read_project_file(self.gitlab, mr, self.project_file_name)
         except ConfigInvalid as error:
             raise SettingsInvalid(str(error.errors[0])) from error
-        effective = effective_config(
-            self.defaults, project_file, MrOverrides.from_mr(mr.labels, full=full), project_doc=doc
-        )
+        effective = effective_config(self.defaults, project_file, MrOverrides(full=full), project_doc=doc)
         return MrSettings(
             review=review_config(effective),
             gate=gate_config(effective),

@@ -211,10 +211,10 @@ async def test_unread_files_come_back_with_their_whole_mr_diff(repo: Path) -> No
 async def test_unread_files_are_read_on_the_same_commit_too(repo: Path) -> None:
     head = git_commits.sha_of(repo, "refs/heads/planted")
     prepared = (await _prepared(repo, _state_with_unread(head, "services/pipeline/export.py"))).review
-    assert prepared.kind == "re_review"  # not recheck_only: something is left to read
+    assert prepared.kind == "re_review"  # the files left to read, not the last range again
     assert [f.path for f in prepared.changed_files] == ["services/pipeline/export.py"]
     nothing = (await _prepared(repo, _state_with_unread(head))).review
-    assert nothing.kind == "recheck_only"
+    assert nothing.kind == "repeat"  # nothing left: the last range again (2026-12-13)
 
 
 async def test_a_partial_review_records_what_it_could_not_read_and_the_next_one_reads_it(repo: Path) -> None:

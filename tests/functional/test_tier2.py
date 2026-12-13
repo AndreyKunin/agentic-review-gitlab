@@ -46,13 +46,16 @@ def test_f_gate_01_the_first_pipeline_blocks(service: Harness) -> None:
     assert service.state_block(mr)["gate"] == "blocked"  # type: ignore[index]
 
 
-def test_f_gate_12_a_retried_job_reuses_the_outcome_without_the_model(service: Harness) -> None:
+def test_f_gate_12_a_new_job_on_the_same_commit_reviews_it_again(service: Harness) -> None:
+    """User decision 2026-12-13: no outcome is reused without the model."""
     mr = blocked(service)
     calls = len(service.llm_requests())
-    retry = service.submit(mr)  # the same CI job id: the same check
-    assert retry.code == 1 and len(service.llm_requests()) == calls
-    rerun = service.submit(mr, env={"CI_JOB_ID": "9"})  # a new pipeline, the same commit
-    assert rerun.code == 1 and "reused" in rerun.out and len(service.llm_requests()) == calls
+    repeated = service.submit(mr)  # the client asking again for the same CI job: the same check
+    assert repeated.code == 1 and len(service.llm_requests()) == calls
+    service.scenario(REPEAT_SCENARIO)
+    rerun = service.submit(mr, env={"CI_JOB_ID": "9"})  # Retry or a new pipeline: a new job, the same commit
+    assert rerun.code == 1 and "re_review" in rerun.out, rerun.out
+    assert len(service.llm_requests()) > calls
 
 
 def test_f_gate_04_a_fix_unblocks_and_f_gate_03_later_pipelines_review_the_new_commits(
@@ -68,16 +71,29 @@ def test_f_gate_04_a_fix_unblocks_and_f_gate_03_later_pipelines_review_the_new_c
     assert later.code == 0 and "re_review" in later.out and len(service.llm_requests()) > calls
 
 
-def test_f_gate_05_a_blocker_resolved_without_a_reason_is_reopened_without_the_model(
+def _judged(env: Harness) -> int:
+    return sum("Review step: replies" in str(r) for r in env.llm_requests())
+
+
+def _rerun_script(env: Harness, verdict: str = "") -> None:
+    """The next review repeats the range (nothing new) and, with ``verdict``, judges one thread (R1)."""
+    rules = list(REPEAT_SCENARIO["rules"])
+    if verdict:
+        judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": verdict, "reason": "Checked."}])
+        rules.append(rule("replies", judged))
+    env.scenario({"rules": rules})
+
+
+def test_f_gate_05_a_blocker_resolved_without_a_reason_is_reopened_without_a_judgment(
     service: Harness,
 ) -> None:
     mr = blocked(service)
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
     service.person(mr, sql["id"], "resolve")
-    calls = len(service.llm_requests())
+    _rerun_script(service)
     rerun = service.submit(mr, env={"CI_JOB_ID": "4"})
     assert rerun.code == 1, rerun.out + service.service_logs()[-2000:]
-    assert len(service.llm_requests()) == calls  # asked by code
+    assert _judged(service) == 0  # asked by code
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
     assert not sql["notes"][0]["resolved"] and "please reply why" in sql["notes"][-1]["body"]
 
@@ -87,12 +103,10 @@ def test_f_gate_05_a_reason_that_holds_clears_the_gate(service: Harness) -> None
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
     service.reply(mr, sql["id"], "The id is an integer checked by the router.")
     service.person(mr, sql["id"], "resolve")
-    judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": "valid", "reason": "Checked."}])
-    service.scenario({"rules": [rule("replies", judged)]})
-    calls = len(service.llm_requests())
+    _rerun_script(service, "valid")
     rerun = service.submit(mr, env={"CI_JOB_ID": "4"})
     assert rerun.code == 0, rerun.out + service.service_logs()[-2000:]
-    assert len(service.llm_requests()) == calls + 1  # the one judgment
+    assert _judged(service) == 1  # the one judgment
 
 
 def test_a_reply_without_a_resolve_is_judged_when_the_same_commit_is_rerun(service: Harness) -> None:
@@ -100,21 +114,20 @@ def test_a_reply_without_a_resolve_is_judged_when_the_same_commit_is_rerun(servi
     mr = blocked(service)
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
     service.reply(mr, sql["id"], "The id is an integer checked by the router.")
-    judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": "valid", "reason": "Checked."}])
-    service.scenario({"rules": [rule("replies", judged)]})
+    _rerun_script(service, "valid")
     rerun = service.submit(mr, env={"CI_JOB_ID": "4"})
-    assert rerun.code == 0 and "reused" not in rerun.out, rerun.out + service.service_logs()[-2000:]
+    assert rerun.code == 0 and "re_review" in rerun.out, rerun.out + service.service_logs()[-2000:]
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
     assert sql["notes"][0]["resolved"] and sql["notes"][-1]["body"].startswith("👍 Accepted: Checked.")
-    calls = len(service.llm_requests())
-    again = service.submit(mr, env={"CI_JOB_ID": "5"})  # answered: nothing new
-    assert again.code == 0 and "reused" in again.out and len(service.llm_requests()) == calls
+    again = service.submit(mr, env={"CI_JOB_ID": "5"})  # answered: nothing new to judge
+    assert again.code == 0 and _judged(service) == 1
 
 
-def test_f_gate_10_a_draft_fails_without_a_review(service: Harness) -> None:
+def test_f_gate_10_a_draft_is_reviewed_like_any_mr(service: Harness) -> None:
+    service.scenario(SCENARIO)
     mr = service.mr(draft=True)
     job = service.submit(mr)
-    assert job.code == 1 and "This MR is a draft" in job.out and service.llm_requests() == []
+    assert job.code == 1 and "full_review" in job.out, job.out
 
 
 def test_f_gate_11_an_older_pipeline_is_superseded(service: Harness) -> None:
@@ -123,12 +136,6 @@ def test_f_gate_11_an_older_pipeline_is_superseded(service: Harness) -> None:
     service.push(mr, {"services/pipeline/later.txt": "x\n"})
     job = service.submit(mr, env={"CI_COMMIT_SHA": old}, token=service.id_token(mr, old))
     assert job.code == 0 and "superseded" in job.out and service.llm_requests() == []
-
-
-def test_f_gate_17_the_skip_label(service: Harness) -> None:
-    mr = service.mr(labels=["ai-review::skip"])
-    job = service.submit(mr)
-    assert job.code == 0 and "ai-review::skip" in job.out
 
 
 # ── failures (F-FAIL, Tier 2) ────────────────────────────────────────────────
@@ -226,7 +233,7 @@ def test_f_cmd_02_a_full_review_updates_threads_without_duplicates(service: Harn
     assert len(service.threads(mr)) == 2
 
 
-def test_f_cmd_03_an_on_demand_find_while_clear_never_blocks_the_next_pipeline(service: Harness) -> None:
+def test_f_cmd_03_an_on_demand_find_while_clear_leaves_the_gate_clear(service: Harness) -> None:
     mr = blocked(service)
     fixed(service, mr)
     service.hook(mr)
@@ -236,9 +243,10 @@ def test_f_cmd_03_an_on_demand_find_while_clear_never_blocks_the_next_pipeline(s
     service.wait_reviews_done(mr, count=3)
     sql = next(t for t in service.threads(mr) if "SQL built by concatenation" in t["notes"][0]["body"])
     assert not sql["notes"][0]["resolved"]  # the thread is open again
-    service.set_rules(mr, MONOREPO_RULES + "triggers:\n  pipeline: until_clear\n")
-    job = service.submit(mr, env={"CI_JOB_ID": "5"})
-    assert job.code == 0 and "not_needed" in job.out  # until_clear: the gate stays clear
+    gate = service.service_api(
+        "GET", f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate", mr=mr
+    ).json()
+    assert gate["state"] == "clear"  # an on-demand review never changes the gate; the next pipeline does
 
 
 def test_f_cmd_06_07_08_09_who_may_ask_help_duplicates_and_secrets(service: Harness) -> None:
@@ -350,19 +358,21 @@ def test_f_api_contract_over_the_network(service: Harness) -> None:
     document = service.service_api("GET", "/v1/openapi.json", token=None).json()
     assert document["openapi"].startswith("3.1")
     assert "/v1/projects/{project_id}/merge-requests/{mr_iid}/gate-checks" in document["paths"]
-    assert service.service_api("GET", "/v1/reviews", token="dev-token").status_code == 405  # no admin list
+    assert service.service_api("GET", "/v1/reviews", token="dev-token").status_code == 404  # no list
+    assert service.service_api("POST", "/v1/reviews", mr=mr, json={}).status_code == 404  # no manual job
     assert service.service_api("GET", "/healthz", token=None).json() == {"status": "ok"}
 
 
-def test_f_sec_06_a_second_review_returns_the_active_one(service: Harness) -> None:
+def test_f_sec_06_a_second_request_while_a_review_runs_gets_the_active_one(service: Harness) -> None:
     service.scenario(SCENARIO)
     service.llm_faults({"kind": "slow", "delay_s": 3, "times": 1})
     mr = service.mr()
-    body = {"project_id": mr.project_id, "merge_request_iid": mr.iid}
-    first = service.service_api("POST", "/v1/reviews", mr=mr, json=body)
-    second = service.service_api("POST", "/v1/reviews", mr=mr, json={**body, "full": True})
-    assert (first.status_code, second.status_code) == (202, 200) and first.json()["id"] == second.json()["id"]
-    service.wait_reviews_done(mr)
+    service.hook(mr)
+    service.command(mr, "/ai-review")
+    service.command(mr, "/ai-review full")
+    assert len(service.wait_reviews_done(mr)) == 1
+    bot = [n["body"] for d in service.inspect(mr)["discussions"] for n in d["notes"]]
+    assert any(b.startswith("An AI review of this MR is already running") for b in bot)
 
 
 def test_f_sec_05_two_projects_reviewed_at_once(service: Harness) -> None:
@@ -483,9 +493,13 @@ def test_f_sec_14_a_waiting_checks_review_reads_its_reports_after_a_restart(serv
     service.llm_faults({"kind": "slow", "delay_s": 4, "times": 1})
     head = service.inspect(mr)["mr"]["sha"]
     pipeline = service.pipeline(mr, head, {"secret_detection": {"secret_detection": report}})
-    body = {"project_id": mr.project_id, "merge_request_iid": mr.iid}
-    # a review runs first: asked without a pipeline, it reads the MR's head pipeline's reports
-    assert service.service_api("POST", "/v1/reviews", mr=mr, json=body).status_code == 202
+    # a review runs first: a comment's review reads the MR's head pipeline's reports
+    service.hook(mr)
+    service.command(mr, "/ai-review")
+    deadline = time.monotonic() + 30
+    while not service.reviews(mr):  # the comment is handled after its webhook was answered
+        assert time.monotonic() < deadline, service.service_logs()[-3000:]
+        time.sleep(0.2)
     path = f"/v1/projects/{mr.project_id}/merge-requests/{mr.iid}/gate-checks"
     check = service.service_api(
         "POST",

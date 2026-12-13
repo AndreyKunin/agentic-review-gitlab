@@ -63,10 +63,11 @@ class Trigger(StrEnum):
     """What started an attempt."""
 
     GATE_CHECK = "gate_check"
-    MANUAL_JOB = "manual_job"
     COMMENT = "comment"
-    ADMIN = "admin"
     RESTART = "restart"
+    # recorded by earlier versions only (the manual job, the admin command); kept so old rows still read
+    MANUAL_JOB = "manual_job"
+    ADMIN = "admin"
 
 
 class AttemptOutcome(StrEnum):

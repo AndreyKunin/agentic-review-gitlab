@@ -8,10 +8,10 @@ from typing import Any
 import httpx
 import pytest
 
+from ai_review.application.service import ReviewRequest
 from ai_review.domain.review_state import GateDecision, GateOutcome, GateState
 from ai_review.ports.state import ReviewKind, ReviewStatus, Trigger
 from tests.emulators.gitlab_emu.webhooks import note_payload
-from tests.fixtures.samples import MONOREPO_RULES
 from tests.support import git_commits
 from tests.unit.http.conftest import WEBHOOK_SECRET, Api, blocker
 
@@ -83,27 +83,13 @@ async def test_f_gate_03_a_clear_gate_reviews_the_new_commits(api: Api) -> None:
     assert again.status_code == 202 and again.json()["decision"] == "re_review", again.text
 
 
-async def test_f_gate_03_until_clear_passes_a_clear_gate_at_once_with_its_message(api: Api) -> None:
-    await api.gate_check()
-    await api.finish_running(GateOutcome.PASS, GateState.CLEAR, verdict="passed")
-    until_clear = MONOREPO_RULES + "triggers:\n  pipeline: until_clear\n"
-    git_commits.commit(api.world.monorepo.repo, "main", {"ai-review-rules.yaml": until_clear})
-    git_commits.commit(api.world.monorepo.repo, "planted", {"later.txt": "x\n"})
-    api.world.emu.state.refresh_head(api.world.mr)  # GitLab's MR head follows the push
-    again = await api.gate_check(job=2)
-    assert again.status_code == 201
-    body = again.json()
-    assert (body["decision"], body["outcome"]) == ("not_needed", "pass")
-    assert body["message"] == "AI review already passed for this MR; later commits are reviewed on request."
-    assert again.headers["location"] == f"/v1/gate-checks/{body['id']}"
-
-
-async def test_f_gate_12_the_same_commit_reuses_the_outcome(api: Api) -> None:
+async def test_f_gate_12_the_same_commit_is_reviewed_again(api: Api) -> None:
+    """User decision 2026-12-13: a new job on the same commit (Retry, rerun) reviews it again."""
     await api.gate_check()
     await api.finish_running(GateOutcome.BLOCK, GateState.BLOCKED)
-    retry = (await api.gate_check(job=2)).json()
-    assert (retry["decision"], retry["outcome"]) == ("reused", "block")
-    assert retry["message"] == "This commit was already checked by AI review: blocked."
+    retry = await api.gate_check(job=2)
+    assert retry.status_code == 202 and retry.json()["decision"] == "re_review", retry.text
+    assert retry.json()["review"] is not None
 
 
 async def test_a_check_waits_for_the_running_review_and_is_decided_after_it(api: Api) -> None:
@@ -115,33 +101,9 @@ async def test_a_check_waits_for_the_running_review_and_is_decided_after_it(api:
     assert decider is not None
     await api.store.decide_waiting_check(api.mr, decider)
     decided = (await api.client.get(f"/v1/gate-checks/{retry.json()['id']}", headers=api.ci())).json()
-    assert (decided["decision"], decided["outcome"]) == ("reused", "pass") and first["id"] != decided["id"]
-
-
-@pytest.mark.parametrize(
-    ("labels", "draft", "decision", "outcome", "message"),
-    [
-        (
-            ["ai-review::skip"],
-            False,
-            "skipped",
-            "pass",
-            "AI review skipped: this MR has the label ai-review::skip.",
-        ),
-        ([], True, "draft", "block", "This MR is a draft"),
-    ],
-)
-async def test_skip_label_and_draft(
-    api: Api, labels: list[str], draft: bool, decision: str, outcome: str, message: str
-) -> None:
-    mr = api.new_mr(labels=labels, draft=draft)
-    from ai_review.ports.gitlab import MrRef
-
-    response = await api.gate_check(mr=MrRef(api.world.monorepo.id, mr.iid))
-    body = response.json()
-    assert response.status_code == 201 and (body["decision"], body["outcome"]) == (decision, outcome)
-    assert body["message"].startswith(message) and body["review"] is None
-    assert (await api.service.mr_gate(MrRef(api.world.monorepo.id, mr.iid))).state is GateState.NONE
+    # its turn: the commit is reviewed again (user decision 2026-12-13), not answered from the first check
+    assert decided["decision"] == "re_review" and decided["review"] is not None
+    assert first["id"] != decided["id"]
 
 
 async def test_f_proj_a_disabled_project_passes(api: Api) -> None:
@@ -193,16 +155,6 @@ async def test_the_review_of_a_gate_check_keeps_only_its_pipeline(api: Api) -> N
     assert (review.pipeline.project_id, review.pipeline.pipeline_id) == (api.world.monorepo.id, 103)
     assert set(review.effective_config) == {"review", "gate"}  # no reports, so no secret values stored
     assert review.effective_config["review"]["full"] is True  # a full review: the gate was none
-    assert review.effective_config["review"]["again"] is False  # a pipeline's review: a rerun only rechecks
-
-
-async def test_a_review_on_request_reviews_a_reviewed_commit_again(api: Api) -> None:
-    """User decision 2026-12-12: "review now" on a commit already reviewed reviews the last range again."""
-    body = {"project_id": api.mr.project_id, "merge_request_iid": api.mr.mr_iid, "head_sha": api.head}
-    created = await api.client.post("/v1/reviews", json=body, headers=api.ci())
-    assert created.status_code == 202, created.text
-    review = await api.store.get_review(created.json()["id"])
-    assert review is not None and review.effective_config["review"]["again"] is True
 
 
 async def test_an_invalid_body_lists_its_errors(api: Api) -> None:
@@ -220,7 +172,7 @@ async def test_unknown_resources_are_404_problems(api: Api) -> None:
     problem_ok(await api.client.get("/v1/gate-checks/gc_none", headers=api.ci()), 404, "not-found")
     problem_ok(await api.client.get("/v1/reviews/rev_none", headers=api.ci()), 404, "not-found")
     problem_ok(await api.client.get("/v1/nothing", headers=api.ci()), 404, "not-found")
-    problem_ok(await api.client.delete("/v1/reviews", headers=api.ci()), 405, "method-not-allowed")
+    problem_ok(await api.client.post("/v1/reviews", json={}, headers=api.ci()), 404, "not-found")  # removed
 
 
 async def test_the_mr_gate(api: Api) -> None:
@@ -255,7 +207,8 @@ async def test_the_gate_survives_losing_the_database(api: Api, tmp_path: Any) ->
             GateCheckRequest(mr=api.mr, head_sha=api.head, pipeline_id=200, job_id=9,
                              pipeline_project_id=api.mr.project_id)
         )  # fmt: skip
-        assert (check.decision, check.outcome) == (GateDecision.REUSED, GateOutcome.BLOCK)
+        # decided from GitLab's state alone: the commit is reviewed again (2026-12-13), from the last range
+        assert check.decision is GateDecision.RE_REVIEW and check.review_id is not None
 
 
 # ── authentication (F-API-02, F-SEC-12) ────────────────────────────
@@ -333,50 +286,23 @@ async def test_f_api_03_idempotency_keys(api: Api) -> None:
 # ── reviews (design §5.3) ────────────────────────────────────────────────────
 
 
-async def test_on_demand_reviews(api: Api) -> None:
-    body = {"project_id": api.mr.project_id, "merge_request_iid": api.mr.mr_iid, "head_sha": api.head}
-    created = await api.client.post("/v1/reviews", json=body, headers=api.ci())
-    assert created.status_code == 202 and created.headers["location"] == f"/v1/reviews/{created.json()['id']}"
-    view = created.json()
-    assert (view["kind"], view["status"], view["requested_by"]) == (
-        "on_demand",
-        "queued",
-        f"project:{api.mr.project_id}",
-    )
-    again = await api.client.post("/v1/reviews", json={**body, "full": True}, headers=api.ci())
-    assert again.status_code == 200 and again.json()["id"] == view["id"]  # F-SEC-06: the active one
-    problem_ok(
-        await api.client.post("/v1/reviews", json={**body, "head_sha": "2" * 40}, headers=api.ci()),
-        409,
-        "conflict",
-    )
-
-
-async def test_an_on_demand_review_of_a_forbidden_project_is_422(api: Api) -> None:
+async def test_a_comment_on_a_forbidden_project_is_answered_and_not_reviewed(api: Api) -> None:
     git_commits.commit(
         api.world.monorepo.repo,
         "main",
         {"ai-review-rules.yaml": "version: 1\nexternal_processing: forbidden\n"},
     )
-    response = await api.client.post(
-        "/v1/reviews",
-        json={"project_id": api.mr.project_id, "merge_request_iid": api.mr.mr_iid},
-        headers=api.ci(),
-    )
-    body = problem_ok(response, 422, "review-not-allowed")
-    assert body["detail"] == "AI review is not allowed for this project."
+    await api.comment("/ai-review")
+    assert api.replies() == ["AI review is not allowed for this project."] and await api.reviews() == []
 
 
 async def test_a_review_resource_shows_steps_usage_and_failure(api: Api) -> None:
     from ai_review.ports.state import AttemptOutcome, ReviewOutcome, StepRecord, StepStatus
 
-    created = (
-        await api.client.post(
-            "/v1/reviews",
-            json={"project_id": api.mr.project_id, "merge_request_iid": api.mr.mr_iid},
-            headers=api.ci(),
-        )
-    ).json()
+    review = await api.service.create_review(
+        ReviewRequest(mr=api.mr, full=False, trigger=Trigger.COMMENT, requested_by="dev")
+    )
+    created = {"id": review.id}
     attempt = await api.store.start_next_attempt(5, "2026-11-29", None)
     assert attempt is not None
     await api.store.save_step(
@@ -570,9 +496,7 @@ async def test_retry_by_comment(api: Api) -> None:
     await api.comment("/ai-review retry")
     assert api.replies() == ["Nothing to retry: the last AI review of this MR did not fail."]
     created = await api.service.create_review(
-        __import__("ai_review.application.service", fromlist=["x"]).ReviewRequest(
-            mr=api.mr, head_sha=None, full=False, trigger=Trigger.MANUAL_JOB, requested_by="project:1"
-        )
+        ReviewRequest(mr=api.mr, full=False, trigger=Trigger.COMMENT, requested_by="dev")
     )
     attempt = await api.store.start_next_attempt(5, "2026-11-29", None)
     assert attempt is not None
@@ -607,7 +531,6 @@ async def test_f_api_06_openapi_lists_every_endpoint(api: Api) -> None:
         ("post", "/v1/projects/{project_id}/merge-requests/{mr_iid}/gate-checks"),
         ("get", "/v1/gate-checks/{check_id}"),
         ("get", "/v1/projects/{project_id}/merge-requests/{mr_iid}/gate"),
-        ("post", "/v1/reviews"),
         ("get", "/v1/reviews/{review_id}"),
         ("post", "/v1/gitlab-events"),
     }

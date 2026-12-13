@@ -23,26 +23,23 @@ def _shipped() -> dict[str, Any]:
     return cast(dict[str, Any], yaml.safe_load(ci_template_text()))
 
 
-def test_the_pipeline_has_the_shipped_jobs_with_the_image_from_the_variable() -> None:
-    """The jobs `ai-review ci-template` prints; only the image and the switch differ. No component, no
-    release tag (the user's decision, 2026-12-09: the reviewer reaches projects as an image only)."""
+def test_the_pipeline_has_the_shipped_job_with_the_image_from_the_variable() -> None:
+    """The job `ai-review ci-template` prints; only the image and the switch differ. No component, no release
+    tag (the user's decision, 2026-12-09: the reviewer reaches projects as an image only)."""
     ci, shipped = _ci(), _shipped()
-    for name in (".ai-review", "ai-review", "ai-review: review now"):
-        own, theirs = dict(ci[name]), dict(shipped[name])
-        own.pop("rules", None), theirs.pop("rules", None)
-        if name == ".ai-review":
-            assert own.pop("image") == {"name": "$SELF_REVIEW_IMAGE", "entrypoint": [""]}
-            theirs.pop("image")
-        assert own == theirs, name
+    assert "ai-review: review now" not in ci and ".ai-review" not in ci
+    own, theirs = dict(ci["ai-review"]), dict(shipped["ai-review"])
+    own.pop("rules"), theirs.pop("rules")
+    assert own.pop("image") == {"name": "$SELF_REVIEW_IMAGE", "entrypoint": [""]}
+    theirs.pop("image")
+    assert own == theirs
     assert not any(isinstance(i, dict) and "component" in i for i in ci["include"])
 
 
 def test_the_review_is_off_unless_the_image_variable_is_set() -> None:
-    ci, shipped = _ci(), _shipped()
-    for name in (".ai-review", "ai-review: review now"):
-        (own,), (theirs,) = ci[name]["rules"], shipped[name]["rules"]
-        assert own["if"] == "$SELF_REVIEW_IMAGE && " + theirs["if"]
-        assert {k: v for k, v in own.items() if k != "if"} == {k: v for k, v in theirs.items() if k != "if"}
+    own, theirs = _ci()["ai-review"]["rules"], _shipped()["ai-review"]["rules"]
+    assert own[0] == theirs[0]  # the skip label
+    assert own[1:] == [{"if": "$SELF_REVIEW_IMAGE && " + theirs[1]["if"]}]
 
 
 def test_secret_detection_runs_in_merge_request_pipelines() -> None:

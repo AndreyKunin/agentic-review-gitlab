@@ -25,7 +25,7 @@ def test_built_in_defaults() -> None:
     assert config.verify == VerifyLimits(max_items_per_call=10, max_tokens_per_call=20_000)
     assert config.triage_model == "claude-sonnet-5-5"  # not set: the review model
     assert (config.max_expansions, config.ignore) == (5, ("**/*.lock", "**/generated/**"))
-    assert (config.max_input_tokens, config.max_output_tokens, config.timeout_min) == (300_000, 30_000, 30)
+    assert (config.max_input_tokens, config.max_output_tokens, config.timeout_min) == (300_000, 100_000, 30)
     assert (config.components, config.instructions, config.full) == ((), None, False)
 
 

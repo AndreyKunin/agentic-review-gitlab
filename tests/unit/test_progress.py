@@ -69,14 +69,8 @@ def _prepared(kind: str = "full", **changes: Any) -> PreparedReview:
 
 
 def test_the_start_line_names_the_mr_commit_model_and_time_limit() -> None:
-    line = progress.start_line(
-        mr_iid=4, head_sha="78788f34abcdef", model="m-1", timeout_min=32, on_demand=False
-    )
+    line = progress.start_line(mr_iid=4, head_sha="78788f34abcdef", model="m-1", timeout_min=32)
     assert line == "reviewing !4 at 78788f34 with m-1 (time limit 32m)"
-    on_demand = progress.start_line(
-        mr_iid=4, head_sha="78788f34", model="m-1", timeout_min=32, on_demand=True
-    )
-    assert on_demand.startswith("on-demand review !4 ")
 
 
 def test_prepare_counts_files_and_lines() -> None:
@@ -103,13 +97,6 @@ def test_a_re_review_says_what_the_merged_target_branch_brought() -> None:
     assert progress.prepare_line(prepared) == (
         "prepare — 2 changed files since the last review, +15 -2 lines, "
         "2 only from the target branch left out"
-    )
-
-
-def test_a_recheck_only_review_says_there_is_nothing_new() -> None:
-    prepared = _prepared("recheck_only", changed_files=(), open_findings=(_open("f1"), _open("f2")))
-    assert progress.prepare_line(prepared) == (
-        "prepare — no new changes since the last review; 2 open findings to recheck"
     )
 
 

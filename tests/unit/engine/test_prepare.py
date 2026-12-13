@@ -92,12 +92,6 @@ async def test_full_was_asked_for(repo: Path) -> None:
     assert prepared.kind == "full"
 
 
-async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
-    head = git_commits.sha_of(repo, "refs/heads/planted")
-    prepared = (await _prepare(repo, state=review_state(head))).review
-    assert (prepared.kind, prepared.base_sha, prepared.changed_files) == ("recheck_only", head, ())
-
-
 def _reviewed_from(base: str | None, head: str) -> ReviewState:
     s = review_state(head)
     return ReviewState(
@@ -105,37 +99,31 @@ def _reviewed_from(base: str | None, head: str) -> ReviewState:
     )
 
 
-async def test_review_now_on_a_reviewed_commit_reviews_the_last_range_again(repo: Path) -> None:
-    """UAT 2026-12-12: "review now" without new commits had no diff, so the model rechecked findings blind.
-    It reviews the last review's range again (user decision 2026-12-12)."""
+async def test_a_reviewed_commit_reviews_the_last_range_again(repo: Path) -> None:
+    """UAT 2026-12-12/13: a review without new commits had no diff, so the model rechecked findings blind, or
+    a rerun reused the outcome. Every review of a reviewed commit (a rerun, a Retry, ``/ai-review``) reviews
+    the last review's range again (user decisions 2026-12-12 and 2026-12-13)."""
     base = git_commits.sha_of(repo, "refs/heads/planted")
     git_commits.commit(repo, "planted", {"services/pipeline/later.py": "x = 1\n"})
     head = git_commits.sha_of(repo, "refs/heads/planted")
-    prepared = (await _prepare(repo, state=_reviewed_from(base, head), again=True)).review
+    prepared = (await _prepare(repo, state=_reviewed_from(base, head))).review
     assert (prepared.kind, prepared.base_sha) == ("repeat", base)
     assert [f.path for f in prepared.changed_files] == ["services/pipeline/later.py"]
 
 
-async def test_review_now_without_a_known_range_reviews_the_whole_mr_again(repo: Path) -> None:
+async def test_without_a_known_range_the_whole_mr_is_reviewed_again(repo: Path) -> None:
     """A state written before the range was kept: the whole MR diff is the range."""
     head = git_commits.sha_of(repo, "refs/heads/planted")
-    prepared = (await _prepare(repo, state=_reviewed_from(None, head), again=True)).review
+    prepared = (await _prepare(repo, state=_reviewed_from(None, head))).review
     assert (prepared.kind, prepared.base_sha) == ("repeat", prepared.merge_base)
     assert len(prepared.changed_files) == 4
 
 
-async def test_review_now_after_a_range_that_is_gone_reviews_the_whole_mr_again(repo: Path) -> None:
+async def test_after_a_range_that_is_gone_the_whole_mr_is_reviewed_again(repo: Path) -> None:
     head = git_commits.sha_of(repo, "refs/heads/planted")
     unrelated = git_commits.sha_of(repo, "refs/heads/small")  # rebased away: not in the head's history
-    prepared = (await _prepare(repo, state=_reviewed_from(unrelated, head), again=True)).review
+    prepared = (await _prepare(repo, state=_reviewed_from(unrelated, head))).review
     assert (prepared.kind, prepared.base_sha) == ("repeat", prepared.merge_base)
-
-
-async def test_a_pipeline_rerun_on_a_reviewed_commit_still_only_rechecks(repo: Path) -> None:
-    base = git_commits.sha_of(repo, "refs/heads/main")
-    head = git_commits.sha_of(repo, "refs/heads/planted")
-    prepared = (await _prepare(repo, state=_reviewed_from(base, head))).review
-    assert (prepared.kind, prepared.changed_files) == ("recheck_only", ())
 
 
 async def test_a_rebased_branch_gets_a_full_review(repo: Path) -> None:

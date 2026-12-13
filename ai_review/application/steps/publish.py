@@ -227,9 +227,7 @@ def summary_note(
     files = len(prepared.changed_files)
     added = sum(f.added_lines for f in prepared.changed_files)
     removed = sum(f.removed_lines for f in prepared.changed_files)
-    title = f"### 🤖 AI review — `{head[:7]}`"
-    if prepared.kind != "recheck_only":
-        title += f" ({files} file{'s' * (files != 1)}, +{added} / -{removed})"
+    title = f"### 🤖 AI review — `{head[:7]}` ({files} file{'s' * (files != 1)}, +{added} / -{removed})"
     rows = open_rows(plan)
     if not note_shown(result, plan):
         return f"{title}\n\nNo open issues."  # kept out of sight: only the state needs it
@@ -322,12 +320,7 @@ async def publish(
         last_reviewed_sha=prepared.head_sha,
         findings=plan.findings,
         unread=result.unread,  # read by the next review (user decision 2026-12-09)
-        # where this review's diff began; a recheck read no diff and keeps the one before
-        last_reviewed_base=(
-            prepared.base_sha
-            if prepared.kind != "recheck_only"
-            else (loaded.state.last_reviewed_base if loaded.state is not None else None)
-        ),
+        last_reviewed_base=prepared.base_sha,  # where this review's diff began
     )
     notes = extras.notes
     if loaded.origin == "rebuilt":

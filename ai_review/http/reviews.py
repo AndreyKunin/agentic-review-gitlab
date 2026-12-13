@@ -15,12 +15,12 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
-from ai_review.application.service import GateCheckRequest, ReviewRequest, ReviewService
-from ai_review.application.user_messages import failure_message, gate_message
+from ai_review.application.service import GateCheckRequest, ReviewService
+from ai_review.application.user_messages import CATALOGUE, failure_message, gate_message
 from ai_review.domain.failures import Failure, FailureKind
 from ai_review.http.auth import CI_TOKEN, Authenticator, CiCaller, authorize_project
 from ai_review.http.problem import Problem
-from ai_review.ports.gitlab import MrRef, PipelineRef
+from ai_review.ports.gitlab import MrRef
 from ai_review.ports.state import (
     GateCheckRecord,
     IdempotentRequest,
@@ -29,7 +29,6 @@ from ai_review.ports.state import (
     ReviewStatus,
     StateStore,
     StepStatus,
-    Trigger,
 )
 
 MAX_BODY_BYTES = 64 * 1024
@@ -45,15 +44,6 @@ class GateCheckBody(BaseModel):
     head_sha: str = Field(pattern=SHA)
     pipeline_id: int = Field(ge=1)
     job_id: int = Field(ge=1)
-
-
-class ReviewBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    project_id: int = Field(ge=1)
-    merge_request_iid: int = Field(ge=1)
-    head_sha: str | None = Field(default=None, pattern=SHA)
-    full: bool = False
-    pipeline_id: int | None = Field(default=None, ge=1)  # the manual job's pipeline (CI ID token only)
 
 
 def _time(moment: datetime | None) -> str | None:
@@ -133,8 +123,8 @@ class Views:
     async def gate_check(self, check: GateCheckRecord) -> dict[str, Any]:
         review = await self.store.get_review(check.review_id) if check.review_id else None
         message: str | None = None
-        if check.message_id is not None:
-            message = gate_message(check.message_id, outcome=check.outcome).text
+        if check.message_id in CATALOGUE:  # a check recorded before 2026-12-13 may name a message gone since
+            message = gate_message(check.message_id).text
         elif check.failure:
             message = failure_message(
                 _FAILURE.validate_python(check.failure), reference=review.id if review else check.id
@@ -324,38 +314,6 @@ def router(
             "since": _time(record.finished_at) if record else None,
             "last_review": last.id if last else None,
         }
-
-    @api.post("/reviews", status_code=202, dependencies=[Depends(body_size)], openapi_extra=CI_TOKEN)
-    async def create_review(
-        body: Annotated[ReviewBody, Body()], request: Request, response: Response
-    ) -> dict[str, Any]:
-        """On-demand review: never blocks, never changes the gate."""
-        caller = await auth.ci_caller(request.headers)
-        mr = MrRef(project_id=body.project_id, mr_iid=body.merge_request_iid)
-        await check_access(caller, mr)
-        pipeline = (
-            PipelineRef(project_id=caller.project_id, pipeline_id=body.pipeline_id)
-            if body.pipeline_id is not None
-            else None
-        )
-
-        async def create() -> tuple[str, int]:
-            review = await service.create_review(
-                ReviewRequest(
-                    mr=mr,
-                    head_sha=body.head_sha,
-                    full=body.full,
-                    trigger=Trigger.MANUAL_JOB,
-                    requested_by=caller.key,
-                    pipeline=pipeline,
-                )
-            )
-            return review.id, 202 if review.created else 200
-
-        review_id, status = await idempotent(request, caller, "review", create)
-        response.status_code = status
-        response.headers["Location"] = f"/v1/reviews/{review_id}"
-        return await views.review(await service.get_review(review_id))
 
     @api.get("/reviews/{review_id}", openapi_extra=CI_TOKEN)
     async def get_review(

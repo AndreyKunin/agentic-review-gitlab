@@ -1,4 +1,4 @@
-"""``ai-review run`` (Tier 1, design §2, §5.5): the gate check — or an on-demand review — inside the CI job.
+"""``ai-review run`` (Tier 1, design §2, §5.5): the gate check inside the CI job.
 
 The installation's settings are CI/CD variables (config/variables.py). Defaults come from GitLab's predefined
 CI variables: the project (``CI_MERGE_REQUEST_PROJECT_ID``), the MR (``CI_MERGE_REQUEST_IID``), the commit
@@ -16,7 +16,7 @@ review then ends ``SELF_STOP_S + PUBLISH_MARGIN_S`` (3 min) before the job's lim
 (partial). The job stops itself ``SELF_STOP_S`` (2 min) before its limit, so GitLab's own timeout — which
 would fail the pipeline — is never reached, and anything still running ends with exit 2 (design §4.7).
 
-Exit codes (design §5.5): 0 pass, 1 block (gate job only), 2 system error.
+Exit codes (design §5.5): 0 pass, 1 block, 2 system error.
 """
 
 import argparse
@@ -52,7 +52,6 @@ from ai_review.application.analyser_reports import ReportsUnavailable, fetch_rep
 from ai_review.application.review_orchestrator import report_failure, run_gate_check
 from ai_review.application.user_messages import failure_message, gate_message, job_time_limit_message
 from ai_review.domain.failures import Failure, FailureKind
-from ai_review.domain.review_state import GateOutcome
 from ai_review.ports.clock import Clock
 from ai_review.ports.gitlab import GitLabError, GitLabErrorKind, GitLabPort, MrRef, PipelineRef
 
@@ -64,7 +63,7 @@ EXIT_OK, EXIT_BLOCK, EXIT_ERROR = 0, 1, 2
 def add_parser(commands: Any) -> None:
     run = commands.add_parser(
         "run",
-        help="Gate check (or on-demand review) of an MR, inside its CI job (Tier 1).",
+        help="Gate check of an MR, inside its CI job (Tier 1).",
         description="Review the MR in this CI job and gate the pipeline. Defaults come from GitLab's CI "
         "variables.",
         epilog="Exit codes: 0 pass, 1 block, 2 system error (the AI review job may fail with 2: "
@@ -73,9 +72,6 @@ def add_parser(commands: Any) -> None:
     run.add_argument("--project", help="Target project id or path; default: CI_MERGE_REQUEST_PROJECT_ID.")
     run.add_argument("--mr", type=int, help="Merge request iid; default: CI_MERGE_REQUEST_IID.")
     run.add_argument("--sha", help="The pipeline's commit; default: CI_COMMIT_SHA, else the MR's head.")
-    run.add_argument(
-        "--on-demand", action="store_true", help="Review without gating: never blocks, keeps the gate."
-    )
     run.add_argument("--dry-run", action="store_true", help="Print the review instead of posting it.")
     run.add_argument(
         "--job-timeout",
@@ -160,9 +156,7 @@ async def run_job(
             file=out,
         )
         return EXIT_ERROR
-    effective = effective_config(
-        defaults, project_file, MrOverrides.from_mr(snapshot.labels), project_doc=project_doc
-    )
+    effective = effective_config(defaults, project_file, MrOverrides(), project_doc=project_doc)
     review, gate = review_config(effective), gate_config(effective)
     job_timeout = args.job_timeout or (
         int(environ["CI_JOB_TIMEOUT"]) if environ.get("CI_JOB_TIMEOUT", "").isdigit() else None
@@ -207,7 +201,6 @@ async def run_job(
         reports=found.reports,
         secret_report=found.secret_report,
         reference=reference,
-        on_demand=args.on_demand,
     )
     try:
         if job_timeout is not None:
@@ -221,8 +214,7 @@ async def run_job(
     print(f"ai-review: {result.decision.value} — {result.message.text}", file=out)
     if isinstance(gitlab, DryRunGitLab):
         print(gitlab.report(), file=out)
-    exit_code = result.outcome.exit_code
-    return EXIT_OK if args.on_demand and result.outcome is not GateOutcome.ERROR else exit_code
+    return result.outcome.exit_code
 
 
 def fork_message() -> str:

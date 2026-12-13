@@ -447,7 +447,9 @@ async def _run(repo: Path, adapter: ScriptedAdapter, head: str = "planted", **op
     )
 
 
-async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
+async def test_a_rerun_without_new_commits_reviews_the_range_again_and_rechecks(repo: Path) -> None:
+    """User decision 2026-12-13: a rerun on the same commit reviews the last range again (before: it only
+    rechecked, with no triage and no review)."""
     head = git_commits.sha_of(repo, "refs/heads/planted")
     evidence = 'conn.execute("SELECT'
     finding = TrackedFinding(
@@ -462,9 +464,9 @@ async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
     )  # fmt: skip
     adapter = ScriptedAdapter(routes=_routes())
     outcome = await _run(repo, adapter, state=state)
-    assert outcome.prepared.kind == "recheck_only" and outcome.scope is None and outcome.triage is None
-    assert [r.status for r in outcome.verify.rechecked] == ["still_present"]
-    assert adapter.requests == []
+    assert outcome.prepared.kind == "repeat" and outcome.triage is not None
+    assert [r.status for r in outcome.verify.rechecked] == ["still_present"]  # its code is unchanged
+    assert adapter.requests != []
 
 
 async def test_a_changed_setting_invalidates_saved_steps(repo: Path) -> None:

@@ -79,8 +79,6 @@ class MrSnapshot:
     target_branch: str
     head_sha: str
     diff_refs: DiffRefs | None  # None right after the MR is created: GitLab fills it in asynchronously
-    draft: bool
-    labels: tuple[str, ...]
     state: str
     author_username: str
     web_url: str

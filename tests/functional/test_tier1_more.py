@@ -62,7 +62,7 @@ def test_f_gate_07_advisory_mode_posts_the_critical_finding_and_passes(env: Harn
 def test_f_gate_08_every_push_reviews_new_commits_while_clear(env: Harness) -> None:
     env.scenario(FIX_SCENARIO)
     mr = env.mr(branch="small")
-    env.set_rules(mr, MONOREPO_RULES + "triggers:\n  pipeline: every_push\n")
+    env.set_rules(mr, MONOREPO_RULES)  # every pipeline reviews: triggers.pipeline is gone (2026-12-13)
     assert env.run(mr).code == 0
     assert env.state_block(mr)["gate"] == "clear"  # type: ignore[index]
     env.push(mr, {"web/later.ts": "export const later = 1;\n"}, branch="small")
@@ -70,15 +70,6 @@ def test_f_gate_08_every_push_reviews_new_commits_while_clear(env: Harness) -> N
     job = env.run(mr)
     assert job.code == 0 and "re_review" in job.out, job.out
     assert len(env.llm_requests()) > calls  # reviewed again, although the gate was clear
-
-
-def test_f_gate_09_pipelines_off_never_review(env: Harness) -> None:
-    env.scenario(SCENARIO)
-    mr = env.mr()
-    env.set_rules(mr, MONOREPO_RULES + "triggers:\n  pipeline: off\n")
-    job = env.run(mr)
-    assert job.code == 0, job.out
-    assert env.llm_requests() == [] and env.threads(mr) == []
 
 
 # ── projects (F-PROJ-02) ─────────────────────────────────────────────────────

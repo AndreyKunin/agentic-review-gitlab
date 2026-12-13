@@ -160,7 +160,7 @@ def test_show_the_installation_file(installation: dict[str, str]) -> None:
     shown = yaml.safe_load(out)
     assert shown["model"]["adapter"] == TEST_MODEL["adapter"]
     assert shown["enabled"] is False
-    assert shown["triggers"]["pipeline"] == "every_push"
+    assert shown["triggers"] == {"forks": "on_request"}
 
 
 def test_show_applies_project_and_overrides(tmp_path: Path, installation: dict[str, str]) -> None:
@@ -168,17 +168,13 @@ def test_show_applies_project_and_overrides(tmp_path: Path, installation: dict[s
         tmp_path / "ai-review-rules.yaml", {"version": 1, "enabled": True, "gate": {"mode": "advisory"}}
     )
     code, out, _ = _run(
-        ["config", "show", "--project-file", str(project), "--label", "ai-review::skip", "--full"],
+        ["config", "show", "--project-file", str(project), "--full"],
         installation,
     )
     shown = yaml.safe_load(out)
     assert code == EXIT_OK
-    assert (shown["enabled"], shown["gate"]["mode"], shown["skip"], shown["full"]) == (
-        True,
-        "advisory",
-        True,
-        True,
-    )
+    assert (shown["enabled"], shown["gate"]["mode"], shown["full"]) == (True, "advisory", True)
+    assert "skip" not in shown  # the label is a rule of the CI job since 2026-12-13
 
 
 def test_show_uses_the_defaults_file_from_the_environment(tmp_path: Path) -> None:

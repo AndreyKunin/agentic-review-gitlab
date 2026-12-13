@@ -30,7 +30,7 @@ def _errors(text: str) -> tuple[ConfigError, ...]:
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("v: off", "off"),  # YAML 1.1 would give False — the design's `pipeline: off`
+        ("v: off", "off"),  # YAML 1.1 would give False — `forks: off`
         ("v: on", "on"),
         ("v: yes", "yes"),
         ("v: no", "no"),
@@ -207,4 +207,4 @@ def test_builtin_defaults_load() -> None:
     doc = builtin_defaults()
     assert doc.source == BUILTIN_DEFAULTS_SOURCE
     assert doc.data["version"] == 1
-    assert doc.data["triggers"]["pipeline"] == "every_push"
+    assert doc.data["triggers"] == {"forks": "on_request"}  # pipeline and review_drafts removed 2026-12-13

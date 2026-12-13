@@ -40,8 +40,7 @@ async def test_merge_request_snapshot() -> None:
     raw = recorded("get_merge_request")["response"]["body"]
     assert snapshot.head_sha == raw["sha"]
     assert snapshot.diff_refs is not None and snapshot.diff_refs.base_sha == raw["diff_refs"]["base_sha"]
-    assert snapshot.labels == ("ai-review::skip", "backend")
-    assert (snapshot.draft, snapshot.from_fork, snapshot.target_branch) == (False, False, "main")
+    assert (snapshot.from_fork, snapshot.target_branch) == (False, "main")
     assert replay.seen[0].headers["private-token"] == "glpat-test-token"
     assert snapshot.target_project_path == "ai-review-bot/ai-review-recordings"  # from references.full
     assert raw["description"] is None and snapshot.description == ""  # GitLab sends null: no description

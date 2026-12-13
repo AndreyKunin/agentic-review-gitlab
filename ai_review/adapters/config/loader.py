@@ -1,7 +1,7 @@
 """Loads defaults.yaml and the project file (design §4.6) into plain data, with line numbers for errors.
 
 YAML is read with YAML 1.2 rules: only ``true``/``false`` are booleans (YAML 1.1, PyYAML's default, would read
-the design's ``pipeline: off`` as ``False``), ``12:30`` stays text, dates stay text. Duplicate keys,
+``forks: off`` as ``False``), ``12:30`` stays text, dates stay text. Duplicate keys,
 anchors/aliases and non-text keys are rejected; files are limited in size. Errors name the file, the line
 and the field — never a value, which could be a secret pasted by mistake.
 """

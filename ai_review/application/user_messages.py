@@ -13,7 +13,6 @@ from ai_review.application.agent_loop import AgentLoopError
 from ai_review.application.gate import GateVerdict
 from ai_review.application.steps.model import PartialReview
 from ai_review.domain.failures import BatchRef, Failure, FailureKind, ReviewStep
-from ai_review.domain.review_state import GateOutcome
 from ai_review.domain.verdict import Verdict
 from ai_review.ports.config import GateConfig
 from ai_review.ports.gitlab import GitLabError, GitLabErrorKind
@@ -107,22 +106,12 @@ CATALOGUE: dict[str, str] = {
     ),
     "gate.forbidden": "AI review is not allowed for this project.",
     "gate.disabled": "AI review is not enabled for this project.",
-    "gate.pipeline_off": (
-        "AI review does not run in pipelines of this project (triggers.pipeline: off); run the manual job "
-        "to ask for a review."
-    ),
     "gate.superseded": "This pipeline is not for the MR's latest commit; the newer pipeline decides.",
-    "gate.skipped": "AI review skipped: this MR has the label ai-review::skip.",
     "gate.fork_on_request": (
         "MRs from forks are reviewed on request: a member of this project with Developer access comments "
         "/ai-review."
     ),
     "gate.fork_off": "MRs from forks are not reviewed in this project.",
-    "gate.draft": (
-        "This MR is a draft: the AI review runs when it is ready. Mark it ready, then rerun the pipeline."
-    ),
-    "gate.reused": "This commit was already checked by AI review: {outcome}.",
-    "gate.not_needed": "AI review already passed for this MR; later commits are reviewed on request.",
     "verdict.blocked": (
         "❌ {count} blocking issue{plural} — pipeline failed (gate.mode: blocking, gate.fail_on: {fail_on})"
     ),
@@ -283,9 +272,7 @@ def question_failure_message(failure: Failure, *, reference: str = "unknown") ->
     return _render("question.failed", reason=reason, reference=safe_detail(reference))
 
 
-def gate_message(message_id: str, *, outcome: GateOutcome | None = None) -> Message:
-    if message_id == "gate.reused":
-        return _render(message_id, outcome="blocked" if outcome is GateOutcome.BLOCK else "passed")
+def gate_message(message_id: str) -> Message:
     return _render(message_id)
 
 

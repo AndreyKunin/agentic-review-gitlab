@@ -49,19 +49,25 @@ def _steps(env: Harness) -> list[str]:
 # ── people's actions (F-T1-04 = F-GATE-05, F-THR-04, -07, -10, -13) ───────────
 
 
-def _judging(env: Harness, verdict: str, reason: str) -> None:
-    """From now on the model judges one resolved thread (R1)."""
-    answer = tool("submit_judgments", judgments=[{"id": "R1", "verdict": verdict, "reason": reason}])
-    env.scenario({"rules": [rule("replies", answer)]})
+def _judging(env: Harness, verdict: str = "", reason: str = "") -> None:
+    """The next run on the same commit reviews the last range again (REPEAT_SCENARIO: nothing new) and, with
+    ``verdict``, judges one thread (R1). Every run reviews since 2026-12-13."""
+    rules = list(REPEAT_SCENARIO["rules"])
+    if verdict:
+        answer = tool("submit_judgments", judgments=[{"id": "R1", "verdict": verdict, "reason": reason}])
+        rules.append(rule("replies", answer))
+    env.scenario({"rules": rules})
 
 
-def test_f_t1_04_a_blocker_resolved_without_a_reason_is_reopened_without_the_model(env: Harness) -> None:
+def test_f_t1_04_a_blocker_resolved_without_a_reason_is_reopened_without_a_judgment(env: Harness) -> None:
     mr = blocked_mr(env)
     blocker = _thread(env, mr, "SQL built by concatenation")["id"]
     env.person(mr, blocker, "resolve")
+    _judging(env)
     calls = len(env.llm_requests())
-    job = env.run(mr)  # rerun, no new commits
-    assert job.code == 1 and len(env.llm_requests()) == calls  # still blocked; asked by code
+    job = env.run(mr)  # rerun, no new commits: reviewed again
+    assert job.code == 1, job.out  # still blocked
+    assert "replies" not in _steps(env)[calls:]  # asked by code, not judged
     thread = _thread(env, mr, "SQL built by concatenation")
     assert not thread["notes"][0]["resolved"] and "please reply why" in thread["notes"][-1]["body"]
 
@@ -75,7 +81,7 @@ def test_f_t1_04_a_reason_that_holds_clears_the_gate(env: Harness) -> None:
     calls = len(env.llm_requests())
     job = env.run(mr)  # rerun, no new commits
     assert job.code == 0, job.out + job.err
-    assert _steps(env)[calls:] == ["replies"]  # one call: the judgment
+    assert _steps(env)[calls:].count("replies") == 1  # one judgment, beside the review of the range again
     assert env.state_block(mr)["gate"] == "clear"  # type: ignore[index]
     thread = _thread(env, mr, "SQL built by concatenation")
     assert thread["notes"][-1]["body"].startswith("👍 Accepted: The router only lets integers through.")
@@ -85,8 +91,10 @@ def test_f_t1_04_a_reason_that_holds_clears_the_gate(env: Harness) -> None:
 def test_f_thr_10_a_person_deleting_the_blocking_thread_accepts_it(env: Harness) -> None:
     mr = blocked_mr(env)
     env.person(mr, _thread(env, mr, "SQL built by concatenation")["id"], "delete")
+    _judging(env)
     calls = len(env.llm_requests())
-    assert env.run(mr).code == 0 and len(env.llm_requests()) == calls
+    assert env.run(mr).code == 0
+    assert "replies" not in _steps(env)[calls:]  # deleting accepts at once: nothing to judge
     accepted = [f for f in env.state_block(mr)["findings"].values() if f["state"] == "accepted"]  # type: ignore[index]
     assert [f["title"] for f in accepted] == ["SQL built by concatenation"]
 
@@ -135,7 +143,7 @@ def test_f_thr_13_reopened_threads_are_left_to_the_person(env: Harness) -> None:
     env.person(mr, sql["id"], "unresolve")
     env.push(mr, {"services/pipeline/notes.txt": "x\n"})
     env.scenario(FIX_SCENARIO)
-    env.run(mr, "--on-demand")
+    env.run(mr)
     after = _thread(env, mr, "SQL built by concatenation")
     assert not after["notes"][0]["resolved"] and len(after["notes"]) == len(
         sql["notes"]
@@ -182,8 +190,7 @@ def test_f_thr_03_a_reintroduced_problem_reopens_its_thread(env: Harness) -> Non
     assert env.run(mr).code == 0
     env.push(mr, {"services/pipeline/db.py": PLANTED["services/pipeline/db.py"]})
     env.scenario(SCENARIO)
-    # the manual job finds it again too (pipelines do as well: every_push)
-    assert env.run(mr, "--on-demand").code == 0
+    assert env.run(mr).code == 1  # every pipeline reviews: found again, and it blocks
     sql = _thread(env, mr, "SQL built by concatenation")
     assert not sql["notes"][0]["resolved"] and sql["notes"][-1]["body"].startswith("⚠️ Reappeared in")
     assert len(env.threads(mr)) == 2  # no duplicate
@@ -222,7 +229,7 @@ def test_f_thr_08_findings_below_the_threshold_are_summary_rows(env: Harness) ->
             )
         },
     )
-    assert env.run(mr, "--on-demand").code == 0
+    assert env.run(mr).code == 0
     # fixed: no longer listed (user decision 2026-12-09); the note stays only for the missing Secret Detection
     assert (
         "Swallowed exception"
