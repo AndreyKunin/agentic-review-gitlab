@@ -12,6 +12,7 @@ from ai_review.application.user_messages import (
     failure_message,
     failure_of,
     gate_message,
+    job_time_limit_message,
     partial_message,
     safe_detail,
     verdict_message,
@@ -176,3 +177,19 @@ def test_errors_become_failure_kinds(error: BaseException, kind: FailureKind) ->
     failure = failure_of(error, step=ReviewStep.BATCH_REVIEW, batch=BatchRef(number=2, total=3))
     assert failure.kind is kind and failure.batch == BatchRef(number=2, total=3)
     assert failure_of(error, step=ReviewStep.VERIFY, batch=BatchRef(number=2, total=3)).batch is None
+
+
+def test_the_job_time_limit_names_the_jobs_timeout() -> None:
+    """UAT 2026-12-13: the AI review job is a plain job (no CI component, no inputs) — the message must name
+    the key the README tells people to raise, the job's ``timeout``."""
+    text = job_time_limit_message("ref-1").text
+    assert "component" not in text and "input" not in text
+    assert "raise `timeout` in the AI review job" in text
+
+
+def test_no_text_points_to_removed_features() -> None:
+    """The manual "review now" job is gone (user decision 2026-12-13): no text of the module may offer it."""
+    import ai_review.application.user_messages as module
+
+    texts = [*CATALOGUE.values(), *(v for v in vars(module).values() if isinstance(v, str))]
+    assert not [t for t in texts if "manual job" in t or "component" in t]

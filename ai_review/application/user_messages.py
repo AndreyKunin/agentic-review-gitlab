@@ -102,7 +102,7 @@ CATALOGUE: dict[str, str] = {
     ),
     "job.time_limit": (
         "⚠️ AI review stopped 2 minutes before the CI job's time limit (reference {reference}). Your "
-        "pipeline is not blocked by this; rerun the job, or raise the component's timeout input."
+        "pipeline is not blocked by this; rerun the job, or raise `timeout` in the AI review job."
     ),
     "gate.forbidden": "AI review is not allowed for this project.",
     "gate.disabled": "AI review is not enabled for this project.",
@@ -136,12 +136,6 @@ CATALOGUE: dict[str, str] = {
     "question.footer": "<sub>🤖 AI answer ({model}) — it can be wrong; check before you rely on it.</sub>",
     "question.failed": "⚠️ The AI could not answer this question: {reason}. Reference: `{reference}`.",
 }  # fmt: skip
-
-RETRY_T2 = (
-    "Tier 2: comment `/ai-review retry` or press Retry on the job — the review resumes after its last "
-    "saved step."
-)
-RETRY_T1 = "Tier 1: press Retry on the job, or run the manual job."
 
 
 @dataclass(frozen=True)

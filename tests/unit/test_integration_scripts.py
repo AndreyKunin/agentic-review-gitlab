@@ -283,3 +283,35 @@ def test_make_help_lists_every_target() -> None:
 def test_the_scripts_have_lf_line_endings() -> None:
     for name in ("check.sh", "cycle.sh"):
         assert b"\r" not in (INTEGRATION / name).read_bytes(), name
+
+
+# ── setup.sh and the chart ───────────────────────────────────────────────────
+
+
+def _chart_keys() -> dict[str, object]:
+    import yaml
+
+    chart = REPO / "deploy" / "helm" / "ai-review" / "values.yaml"
+    keys: dict[str, object] = yaml.safe_load(chart.read_text(encoding="utf-8"))
+    return keys
+
+
+def test_every_value_setup_sh_gives_the_chart_exists_in_the_chart() -> None:
+    """2026-12-13: the chart's ``seedDefaults`` became ``defaults`` (install redesign), but setup.sh still
+    passed ``--set-file seedDefaults=…``; Helm ignores an unknown value, so the chart failed with "defaults is
+    required" and the integration cycle never installed the service."""
+    import re
+
+    script = (INTEGRATION / "setup.sh").read_text(encoding="utf-8")
+    install = script[script.index("helm upgrade --install ai-review") :].split(">/dev/null", 1)[0]
+    given = re.findall(r"--set(?:-file|-string)?\s+\"?([A-Za-z][\w]*)", install)
+    assert given, "setup.sh gives the chart no --set values"
+    assert [key for key in given if key not in _chart_keys()] == []
+
+
+def test_every_top_level_value_of_the_integration_values_exists_in_the_chart() -> None:
+    """A value the chart no longer has (``admins``: the admin API was removed) is silently ignored by Helm."""
+    import yaml
+
+    values = yaml.safe_load((INTEGRATION / "service-values.yaml").read_text(encoding="utf-8"))
+    assert [key for key in values if key not in _chart_keys()] == []

@@ -1,12 +1,12 @@
 # The ai-review chart (deploy/helm/ai-review) as the integration suite installs it: the image imported into
 # k3d, the small profile (2 reviews at once, test plan §5.2), llm-emu as the model. setup.sh adds what depends
-# on the run: gitlabUrl and the GitLab CIDR (the WSL VM's address), and the seed (provision.py's defaults).
+# on the run: gitlabUrl and the GitLab CIDR (the WSL VM's address), and the settings file (provision.py's
+# defaults.yaml, as `--set-file defaults=`).
 image:
   repository: ai-review
   tag: it
   pullPolicy: Never
 
-admins: [review-it-ops]
 existingSecret: ai-review-secrets   # GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET (provision.py)
 
 extraEnv:

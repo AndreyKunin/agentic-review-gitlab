@@ -4,7 +4,8 @@
 ``python -m tests.integration.provision create`` — idempotent; everything lives under the group ``IT_GROUP``:
 
 - users ``review-it-bot`` (the reviewer's bot), ``review-it-dev`` (a Developer opening MRs) and
-  ``review-it-ops`` (Maintainer, the AI review administrator), each with a fresh 7-day personal access token;
+  ``review-it-ops`` (Maintainer: makes the scenarios' own projects, variables and pipelines), each with a
+  fresh 7-day personal access token;
 - groups ``<group>``, ``<group>/tier1`` (CI-native: the job reviews by itself), ``<group>/tier2`` (the jobs
   call the service), ``<group>/platform`` (the projects' pipeline: the AI review jobs);
 - the sample repositories (test plan §2.4) pushed into both tier groups, their pipeline read from the

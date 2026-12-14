@@ -78,7 +78,7 @@ kubectl -n ai-review create secret generic ai-review-secrets --from-env-file=/de
 say "the ai-review chart"
 helm upgrade --install ai-review /charts/ai-review -n ai-review -f /it/service-values.yaml \
     --set gitlabUrl="$GITLAB" --set "networkPolicy.egress.gitlab.cidrs[0]=$HOST/32" \
-    --set-file seedDefaults=/state/defaults.yaml --wait --timeout 5m >/dev/null
+    --set-file defaults=/state/defaults.yaml --wait --timeout 5m >/dev/null
 kubectl -n ai-review rollout restart deployment/ai-review >/dev/null    # a rebuilt image is picked up
 kubectl -n ai-review rollout status deployment/ai-review --timeout=300s >/dev/null
 

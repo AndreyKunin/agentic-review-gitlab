@@ -355,7 +355,7 @@ def test_i_cmp_13_a_comment_while_gitlab_is_unreachable_is_handled_once_it_answe
         time.sleep(10)
         it.comment(mr, "/ai-review")  # GitLab delivers it; the service cannot call GitLab back
         time.sleep(45)
-        assert it.threads(mr) == []  # the pointer waits, pending (the admin API needs GitLab too: 503)
+        assert it.threads(mr) == []  # the pointer waits, pending, until GitLab answers again
     finally:
         reopened = json.dumps({"spec": {"egress": egress}})
         it.kubectl("-n", "ai-review", "patch", "networkpolicy", "ai-review", "--type=merge", "-p", reopened)

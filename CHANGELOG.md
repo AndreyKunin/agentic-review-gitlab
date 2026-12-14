@@ -42,6 +42,9 @@ its image tag (`1.0.0-rc.1`); the Python package writes the same version as Pyth
 
 ### Fixed
 
+- **The Tier 1 time-limit message names the right setting.** "AI review stopped 2 minutes before the
+  CI job's time limit" told people to raise "the component's timeout input"; there is no CI component. It
+  now says to raise `timeout` in the AI review job.
 - **A review of an already reviewed commit reviews it again.** Before, it had no diff and only rechecked the
   open findings from their title, so the model called 11 Secret Detection findings obsolete ("No longer
   applies") at the very commit they were raised on. It now reviews the last review's range again (kept in the

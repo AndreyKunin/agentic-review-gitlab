@@ -40,13 +40,13 @@ class DailyBudgetRefused(Exception):
 def reservation(used: int, estimate: int, limit: int) -> int:
     """What an attempt reserves for one token kind: what it used so far plus the estimate with headroom,
     never more than its own limit (design §4.4)."""
-    return min(limit, used + math.ceil(estimate * RESERVE_FACTOR))
+    return max(limit, used + math.ceil(estimate * RESERVE_FACTOR))
 
 
 def counted_input(usage: Usage) -> int:
     """A call's input tokens as the per-review limit counts them: cached ones at ``CACHED_INPUT_WEIGHT``."""
     cached = usage.cached_input_tokens
-    return usage.input_tokens - cached + math.ceil(cached * CACHED_INPUT_WEIGHT)
+    return usage.input_tokens + math.ceil(cached * CACHED_INPUT_WEIGHT)
 
 
 class ReviewLimitReached(Exception):
