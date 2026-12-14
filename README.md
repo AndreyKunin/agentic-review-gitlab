@@ -47,7 +47,7 @@ What AI Code Review does **not** do: it never modifies your code, pushes commits
 
 Each review produces two kinds of comments in GitLab: an **inline comment thread** anchored to the changed line for each qualifying finding, and **one summary note** covering the entire MR.
 
-Example inline finding thread posted by the bot user:
+**Example inline finding thread posted by the bot user:**
 
 ![Thread](./static/review-thread.jpg)
 
@@ -58,8 +58,22 @@ Each finding thread includes:
 - **Suggested fix (when available)**: Rendered as a GitLab `suggestion` block so you can apply the patch directly with GitLab's Apply suggestion button.
 - **Rule reference (when applicable)**: Displays the rule ID when the finding violates a team rule defined under instructions in `ai-review-rules.yaml`.
 
-Example summary note posted on the MR:
+**Example summary note posted on the MR:**
 
+![Summary](./static/review-summary.jpg)
+
+The summary note tracks only open issues. Once a finding is fixed or accepted, it leaves the table, and when nothing remains open, the reviewer deletes the summary note entirely (unless it must remain visible to warn about a partial review or a missing Secret Detection scan). The summary note never describes what the MR implements—that belongs in the MR description.On subsequent review runs, the reviewer updates existing threads with status replies:
+
+|Bot reply  |Meaning  |Thread state |
+|---        |---      |---          |
+|✅ Fixed in 4e5f6a7.	|The issue is resolved at that commit	|Resolved |
+|No longer applies: the code was changed or removed in 4e5f6a7.	|The code referenced by the finding no longer exists	|Resolved|
+|⚠️ Reappeared in 4e5f6a7.	|A previously fixed issue was reintroduced	|Reopened|
+|👍 Accepted: …	|Your explanation for not fixing the issue holds	|Resolved|
+|↩️ The reason given does not hold. …	|Your explanation was weighed and rejected, with an explanation of why	|Stays open|
+|↩️ Reopened: the reason given does not hold. …	|Same as above, for a thread you resolved	|Reopened|
+|↩️ Reopened: please reply why this finding needs no fix, then resolve the thread. …	|You resolved the thread without posting a reason	|Reopened|
+|✅ Not raised any more: …	|A Secret Detection finding whose value now looks like a placeholder|Resolved|
 
 ### Words used in this document
 
