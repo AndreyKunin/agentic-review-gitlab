@@ -4,11 +4,11 @@ Commands so far:
 
 - ``ai-review config validate FILE`` — check a defaults.yaml or ai-review-rules.yaml offline.
 - ``ai-review config show`` — print the effective settings from local files, or for an MR with
-  ``--project P --mr N``: its project file is read from the target branch and its labels from GitLab
+  ``--project P --mr N``: its project file is read from the target branch in GitLab
   (needs GITLAB_URL and GITLAB_API_TOKEN).
-- ``ai-review run`` — Tier 1: the gate check (or ``--on-demand`` review) inside the MR's CI job
+- ``ai-review run`` — Tier 1: the gate check inside the MR's CI job
   (``ci_job.py``).
-- ``ai-review submit`` — Tier 2: the CI client asking the service for a gate check or an on-demand review
+- ``ai-review submit`` — Tier 2: the CI client asking the service for a gate check
   (``ci_client.py``).
 - ``ai-review serve`` — Tier 2: the Review Service (REST API, supervisor, review processes).
 - ``ai-review review-process`` — internal, not listed in the help: one Tier 2 review process, started by
@@ -23,25 +23,27 @@ Exit codes of ``run``: 0 pass, 1 block, 2 system error (design §5.5).
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
-import logging
 import os
 import random
+import shutil
 import sys
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib import resources
 from pathlib import Path
-from typing import Any, BinaryIO, TextIO
+from typing import Any, BinaryIO, Protocol, TextIO
 
 import httpx
 import uvicorn
 import yaml
 
-from ai_review import __version__, admin_client, ci_client, ci_job, sandbox
+from ai_review import __version__, ci_client, ci_job, logs, sandbox
 from ai_review.adapters.clock import SystemClock
-from ai_review.adapters.config.candidate import ConfigCandidateChecker
+from ai_review.adapters.config import template
 from ai_review.adapters.config.env import (
     Environment,
     EnvironmentInvalid,
@@ -52,14 +54,21 @@ from ai_review.adapters.config.env import (
 )
 from ai_review.adapters.config.layering import GitLabMrSettings, MrOverrides, effective_config
 from ai_review.adapters.config.loader import (
+    ConfigError,
     ConfigInvalid,
     LoadedYaml,
-    builtin_defaults,
     parse_text,
     read_yaml_file,
 )
-from ai_review.adapters.config.schema import DefaultsFile, ProjectFile, validate_defaults, validate_project
-from ai_review.adapters.config.store import ConfigFiles
+from ai_review.adapters.config.schema import (
+    ADAPTERS,
+    DefaultsFile,
+    ProjectFile,
+    model_environment_names,
+    validate_defaults,
+    validate_project,
+)
+from ai_review.adapters.config.variables import settings_from_variables
 from ai_review.adapters.gitlab.client import GitLabClient
 from ai_review.adapters.llm import registry
 from ai_review.adapters.llm.retry import RetryingAdapter
@@ -82,8 +91,8 @@ from ai_review.application.question_handler import (
     QuestionSpec,
     run_question,
 )
-from ai_review.application.reconfigure import Reconfiguration, plan_start, start_failed, start_succeeded
 from ai_review.application.retention import RetentionPolicy, run_daily
+from ai_review.application.review_orchestrator import CURRENT_STEP
 from ai_review.application.review_process import ChildPorts, JobSpec, encode, run_job
 from ai_review.application.service import ReviewService
 from ai_review.application.supervisor import (
@@ -94,9 +103,7 @@ from ai_review.application.supervisor import (
 )
 from ai_review.domain.secrets import SecretValue
 from ai_review.http.app import create_app
-from ai_review.http.auth import AdminVerifier, Authenticator, IdTokenVerifier
-from ai_review.http.report import ReportSources
-from ai_review.ports.config import RevisionUnavailable
+from ai_review.http.auth import Authenticator, IdTokenVerifier
 from ai_review.ports.gitlab import GitLabError, MrRef
 from ai_review.ports.secrets import SecretsUnavailable
 from ai_review.ports.state import TokenAmounts
@@ -116,7 +123,10 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     config = commands.add_parser(
-        "config", help="Check and show configuration.", description="Check and show configuration."
+        "config",
+        help="Check and show configuration.",
+        description="Check and show configuration.",
+        epilog="Exit codes: 0 valid, 1 invalid configuration, 2 an environment, GitLab or usage problem.",
     )
     config_commands = config.add_subparsers(dest="config_command", required=True, metavar="SUBCOMMAND")
 
@@ -133,6 +143,30 @@ def build_parser() -> argparse.ArgumentParser:
         "(AI_REVIEW_PROJECT_FILE, default ai-review-rules.yaml), else 'defaults'.",
     )
 
+    init = config_commands.add_parser(
+        "init",
+        help="Write an installation's defaults.yaml for one model adapter.",
+        description="Write the installation's defaults.yaml: the built-in template (which chooses no model) "
+        "with a model section for the adapter and models given, and the hosts that adapter calls in "
+        "network.allowed_hosts. The result is checked before it is written. Edit it afterwards as you like.",
+    )
+    init.add_argument("--adapter", required=True, choices=ADAPTERS, help="The model adapter.")
+    init.add_argument("--model", required=True, help="The review model, as the provider names it.")
+    init.add_argument("--verifier-model", help="The model that verifies findings; default: --model.")
+    init.add_argument(
+        "--region", help="bedrock: the AWS region; vertex: the Vertex AI location, e.g. europe-west4."
+    )
+    init.add_argument(
+        "--endpoint-host",
+        help="azure_openai and openai_compatible: the host of the endpoint their variable will hold.",
+    )
+    init.add_argument(
+        "--context-window", type=int, help="openai_compatible: the served model's context window, in tokens."
+    )
+    init.add_argument(
+        "--output", type=Path, help="The file to write (never overwritten); default: standard output."
+    )
+
     show = config_commands.add_parser(
         "show",
         help="Print the effective settings of a review.",
@@ -142,7 +176,8 @@ def build_parser() -> argparse.ArgumentParser:
     show.add_argument(
         "--defaults",
         type=Path,
-        help="defaults.yaml to use; default: AI_REVIEW_DEFAULTS_FILE, else the built-in defaults.",
+        help="Tier 2: the service's defaults.yaml; default: AI_REVIEW_DEFAULTS_FILE. Without either, the "
+        "Tier 1 variables (AI_REVIEW_MODEL_ADAPTER …) give the settings.",
     )
     source = show.add_mutually_exclusive_group()
     source.add_argument(
@@ -153,17 +188,43 @@ def build_parser() -> argparse.ArgumentParser:
         help="Project id or path (group/name) in GitLab; with --mr, read the MR's settings from GitLab.",
     )
     show.add_argument("--mr", type=int, help="Merge request iid; requires --project.")
-    show.add_argument(
-        "--label", action="append", default=[], help="An MR label, e.g. ai-review::skip; may be repeated."
-    )
     show.add_argument("--full", action="store_true", help="As if /ai-review full was asked for.")
+    commands.add_parser(
+        "ci",
+        help="The AI review job's command: review in the job (Tier 1) or ask the service (Tier 2).",
+        description="What the AI review job runs (ai-review ci-template prints it). With "
+        "AI_REVIEW_SERVICE_URL set, this is ai-review submit --wait (Tier 2); otherwise ai-review run "
+        "(Tier 1).",
+        epilog="Exit codes: 0 pass, 1 block, 2 system error (the job may fail with 2: the "
+        "pipeline passes with a warning).",
+    )
+    ci_template = commands.add_parser(
+        "ci-template",
+        help="Print the AI review job for a project's .gitlab-ci.yml.",
+        description="Print the AI review job to paste into a project's .gitlab-ci.yml.",
+    )
+    ci_template.add_argument(
+        "--image",
+        help="The reviewer image with its image tag, written into the job; default: a placeholder",
+    )
+    deploy_files = commands.add_parser(
+        "deploy-files",
+        help="Write the setup scripts, the Compose bundle and the Helm chart (Tier 2) into a folder.",
+        description="Write the files that install the Review Service: setup/ (setup-compose.sh, "
+        "setup-k8s.sh, setup-aws.sh), compose/ and helm/ai-review/. Never overwrites: the folder must be new "
+        "or empty.",
+        epilog="Exit codes: 0 written, 2 the folder is not empty or cannot be written.",
+    )
+    deploy_files.add_argument("--output", type=Path, required=True, help="The folder to write them to.")
     ci_job.add_parser(commands)
     ci_client.add_parser(commands)
-    admin_client.add_parser(commands)
     commands.add_parser(
         "serve",
         help="Run the Review Service (Tier 2).",
-        description="Run the Review Service: REST API, supervisor and review processes (design §4.7, §5).",
+        description="Run the Review Service: REST API, supervisor and review processes. It refuses to start "
+        "outside the hardened container (sandbox: … lines).",
+        epilog="Exit codes: 0 stopped (after finishing the running steps), 2 refused to start: sandbox, "
+        "configuration or secrets problem.",
     )
     # internal, started by the supervisor: they run, but are not listed (argparse shows a subcommand whose
     # help is SUPPRESS as "==SUPPRESS==", so it is taken out of the listing)
@@ -171,8 +232,9 @@ def build_parser() -> argparse.ArgumentParser:
         "secrets",
         help="Check the service's secrets (Tier 2).",
         description="Load the service's secrets with the provider defaults.yaml names (secrets.provider), "
-        "as ai-review serve does at start, and print each name with ok or its problem — never a value "
-        "(design §8.8). Run it in the service's container.",
+        "as ai-review serve does at start, and print each name with ok or its problem — never a value. "
+        "Run it in the service's container.",
+        epilog="Exit codes: 0 every required secret is there, 2 a secret or the store has a problem.",
     )
     secrets_commands = secrets_parser.add_subparsers(
         dest="secrets_command", required=True, metavar="SUBCOMMAND"
@@ -187,6 +249,45 @@ def build_parser() -> argparse.ArgumentParser:
         commands.add_parser(name)
     commands._choices_actions = [a for a in commands._choices_actions if a.dest not in internal]
     return parser
+
+
+CI_JOBS_PLACEHOLDER = "<reviewer image>:<image tag>"
+
+# the installed package's copy (pyproject's force-include), or the source's deploy/ folder when run from it
+DEPLOY_PARTS = ("setup", "compose", "helm/ai-review")  # the scripts find the others next to themselves
+COMPILED = shutil.ignore_patterns("__pycache__", "*.pyc")  # the image compiles webhooks.py; never shipped
+
+
+def deploy_source() -> Path:
+    """The installed package's copy (the image), else the repository's deploy/."""
+    packaged = Path(__file__).parent / "deploy"
+    return packaged if packaged.is_dir() else Path(__file__).resolve().parents[1] / "deploy"
+
+
+def _deploy_files(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    """``ai-review deploy-files``: the setup scripts, the bundle and the chart, into a new or empty folder."""
+    target: Path = args.output
+    if target.exists() and (not target.is_dir() or any(target.iterdir())):
+        print(f"{target} is not empty: nothing written", file=err)
+        return EXIT_ENVIRONMENT
+    source = deploy_source()
+    try:
+        for part in DEPLOY_PARTS:
+            shutil.copytree(source / part, target / part, dirs_exist_ok=True, ignore=COMPILED)
+        for script in (target / "setup").glob("*.sh"):
+            script.chmod(0o755)
+    except OSError as error:
+        print(f"ai-review deploy-files: {target}: {error.strerror or error}", file=err)
+        return EXIT_ENVIRONMENT
+    written = sum(1 for p in target.rglob("*") if p.is_file())
+    print(f"wrote {written} files to {target}", file=out)
+    return EXIT_OK
+
+
+def ci_template_text(image: str | None = None) -> str:
+    """The AI review job for a project's .gitlab-ci.yml (``ai_review/ci_jobs.yml``), the image filled in."""
+    text = resources.files("ai_review").joinpath("ci_jobs.yml").read_bytes().decode()
+    return text if image is None else text.replace(f"name: {CI_JOBS_PLACEHOLDER}", f"name: {image}")
 
 
 def _print_errors(errors: Sequence[object], stream: TextIO) -> None:
@@ -206,16 +307,50 @@ def _validate(args: argparse.Namespace, project_file_name: str, out: TextIO) -> 
     return EXIT_OK
 
 
+def _init(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    """``ai-review config init``: the template with the chosen model, to a new file or standard output."""
+    path: Path | None = args.output
+    if path is not None and path.exists():
+        print(f"{path} already exists: not overwritten", file=err)
+        return EXIT_ENVIRONMENT
+    try:
+        text = template.installation_file(
+            args.adapter,
+            args.model,
+            args.verifier_model,
+            region=args.region,
+            endpoint_host=args.endpoint_host,
+            context_window=args.context_window,
+        )
+    except template.InitProblem as problem:
+        print(f"ai-review config init: {problem}", file=err)
+        return EXIT_ENVIRONMENT
+    if path is None:
+        out.write(text)
+        return EXIT_OK
+    path.write_bytes(text.encode())
+    names = [
+        name
+        for _, name, _, _ in model_environment_names(
+            validate_defaults(parse_text(text.encode(), str(path))).model
+        )
+    ]
+    print(f"{path}: written for the {args.adapter} adapter, model {args.model}", file=out)
+    if names:
+        print(f"set before running ai-review: {', '.join(names)}", file=out)
+    return EXIT_OK
+
+
 async def _from_gitlab(
     args: argparse.Namespace, env: Environment, http: httpx.AsyncClient | None
-) -> tuple[ProjectFile | None, LoadedYaml | None, list[str]]:
-    """The MR's project file (from its target branch) and its labels."""
+) -> tuple[ProjectFile | None, LoadedYaml | None]:
+    """The MR's project file, from its target branch."""
     if http is None:
         async with httpx.AsyncClient(timeout=30) as own:
             return await _from_gitlab(args, env, own)
     token = env.secret("GITLAB_API_TOKEN")
     url = env.text("GITLAB_URL")
-    assert token is not None and url is not None  # required by Role.RUN
+    assert token is not None and url is not None  # required by Role.READ
     client = GitLabClient(base_url=url, token=token, http=http, clock=SystemClock())
     mr = await client.get_merge_request(
         MrRef(project_id=await client.project_id(str(args.project)), mr_iid=args.mr)
@@ -223,30 +358,40 @@ async def _from_gitlab(
     name = env.text("AI_REVIEW_PROJECT_FILE") or "ai-review-rules.yaml"
     raw = await client.read_repository_file(mr.target_project_id, name, mr.target_branch)
     if raw is None:
-        return None, None, list(mr.labels)
+        return None, None
     doc = parse_text(raw, f"{name}@{mr.target_branch}")
-    return validate_project(doc), doc, list(mr.labels)
+    return validate_project(doc), doc
 
 
-def _show(args: argparse.Namespace, env: Environment, out: TextIO, http: httpx.AsyncClient | None) -> int:
+SHOW_NEEDS_DEFAULTS = (
+    "needs the installation's settings: give --defaults FILE or set AI_REVIEW_DEFAULTS_FILE (Tier 2), or set "
+    "the Tier 1 variables AI_REVIEW_MODEL_ADAPTER, AI_REVIEW_MODEL and the adapter's connection"
+)
+
+
+def _show(
+    args: argparse.Namespace,
+    env: Environment,
+    environ: Mapping[str, str],
+    out: TextIO,
+    http: httpx.AsyncClient | None,
+) -> int:
     defaults_file = env.text("AI_REVIEW_DEFAULTS_FILE")
     defaults_path: Path | None = args.defaults or (Path(defaults_file) if defaults_file else None)
-    defaults_doc = (
-        read_yaml_file(defaults_path, source=str(defaults_path)) if defaults_path else builtin_defaults()
-    )
-    defaults = validate_defaults(defaults_doc)
+    if defaults_path is not None:
+        defaults = validate_defaults(read_yaml_file(defaults_path, source=str(defaults_path)))
+    elif environ.get("AI_REVIEW_MODEL_ADAPTER"):
+        defaults = settings_from_variables(environ, need_key=False)
+    else:
+        raise ConfigInvalid([ConfigError("ai-review config show", "", None, SHOW_NEEDS_DEFAULTS)])
     project: ProjectFile | None = None
     project_doc: LoadedYaml | None = None
-    labels: list[str] = list(args.label)
     if args.project is not None:
-        project, project_doc, mr_labels = asyncio.run(_from_gitlab(args, env, http))
-        labels += mr_labels
+        project, project_doc = asyncio.run(_from_gitlab(args, env, http))
     elif args.project_file is not None:
         project_doc = read_yaml_file(args.project_file, source=str(args.project_file))
         project = validate_project(project_doc)
-    effective = effective_config(
-        defaults, project, MrOverrides.from_mr(labels, full=args.full), project_doc=project_doc
-    )
+    effective = effective_config(defaults, project, MrOverrides(full=args.full), project_doc=project_doc)
     print(
         yaml.safe_dump(effective.model_dump(mode="json"), sort_keys=False, allow_unicode=True),
         end="",
@@ -269,48 +414,22 @@ def _run(
         print(message, file=err)
     try:
         env = load_environment(environ, Role.RUN)
+        defaults = settings_from_variables(environ)  # Tier 1: the settings are CI/CD variables
     except EnvironmentInvalid as error:
         _print_errors(error.errors, err)
         return ci_job.EXIT_ERROR
 
     async def go() -> int:
         if http is not None:
-            return await ci_job.run_job(args, env, environ, out, err, http)
+            return await ci_job.run_job(args, env, defaults, environ, out, err, http)
         async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=180)) as own:
-            return await ci_job.run_job(args, env, environ, out, err, own)
+            return await ci_job.run_job(args, env, defaults, environ, out, err, own)
 
     try:
         return asyncio.run(go())
     except ConfigInvalid as error:  # the installation's defaults.yaml
         _print_errors(error.errors, err)
         return ci_job.EXIT_ERROR
-
-
-def _admin(
-    args: argparse.Namespace,
-    environ: Mapping[str, str],
-    out: TextIO,
-    err: TextIO,
-    http: httpx.AsyncClient | None,
-) -> int:
-    """``ai-review admin …`` on an operator's machine (design §5.4, §8.4)."""
-    try:
-        load_environment(environ, Role.ADMIN)
-    except EnvironmentInvalid as error:
-        _print_errors(error.errors, err)
-        return admin_client.EXIT_ERROR
-
-    async def go() -> int:
-        if http is not None:
-            return await admin_client.run_admin(args, environ, out, http)
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=120)) as own:
-            return await admin_client.run_admin(args, environ, out, own)
-
-    try:
-        return asyncio.run(go())
-    except admin_client.AdminError as error:
-        print(f"ai-review admin: {error}", file=err)
-        return error.code
 
 
 def main(
@@ -325,6 +444,23 @@ def main(
     err = err or sys.stderr
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "ci-template":
+        out.write(ci_template_text(args.image))
+        return EXIT_OK
+    if args.command == "deploy-files":
+        return _deploy_files(args, out, err)
+    if args.command == "ci":  # the job's one command: the tier follows AI_REVIEW_SERVICE_URL
+        tier_2 = bool(collect_environment(environ).get("AI_REVIEW_SERVICE_URL"))
+        command = ["submit", "--wait"] if tier_2 else ["run"]
+        return main(command, environ=environ, out=out, err=err, http=http)
+    if args.command in (
+        "run",
+        "submit",
+        "secrets",
+    ):  # people read these lines in a job log or terminal; a Tier 1 review shows its steps (INFO)
+        level = "INFO" if args.command == "run" else "WARNING"
+        logs.configure(collect_environment(environ), stream=err, json_lines=False, default_level=level)
+        logs.protect_environment(collect_environment(environ))
     if args.command == "run":
         return _run(args, collect_environment(environ), out, err, http)
     if args.command == "review-process":
@@ -340,8 +476,6 @@ def main(
         return ci_client.run_submit(
             args, submit_env, collect_environment(environ), out, err, http, SystemClock()
         )
-    if args.command == "admin":
-        return _admin(args, collect_environment(environ), out, err, http)
     if args.command == "secrets":
         return secrets_check_main(collect_environment(environ), out, err)
     if args.command == "serve":
@@ -350,14 +484,22 @@ def main(
     if from_gitlab != (getattr(args, "mr", None) is not None):
         parser.error("--project and --mr go together")
     try:
-        env = load_environment(collect_environment(environ), Role.RUN if from_gitlab else Role.OFFLINE)
+        collected = collect_environment(environ)
+        if getattr(args, "defaults", None) is not None:  # --defaults stands for AI_REVIEW_DEFAULTS_FILE
+            collected = {**collected, "AI_REVIEW_DEFAULTS_FILE": str(args.defaults)}
+        env = load_environment(collected, Role.READ if from_gitlab else Role.OFFLINE)
     except EnvironmentInvalid as error:
         _print_errors(error.errors, err)
         return EXIT_ENVIRONMENT
     try:
         if args.config_command == "validate":
             return _validate(args, env.text("AI_REVIEW_PROJECT_FILE") or "ai-review-rules.yaml", out)
-        return _show(args, env, out, http)
+        if args.config_command == "init":
+            return _init(args, out, err)
+        return _show(args, env, collected, out, http)
+    except EnvironmentInvalid as error:  # the Tier 1 variables
+        _print_errors(error.errors, err)
+        return EXIT_ENVIRONMENT
     except ConfigInvalid as error:
         _print_errors(error.errors, err)
         return EXIT_INVALID
@@ -369,11 +511,54 @@ def main(
 # ── ai-review review-process (Tier 2, internal) ──────────────────────────────
 
 
+def _file_defaults(env: Environment) -> DefaultsFile:
+    """The service's configuration a review or question process runs with: the service passes the active
+    revision's file as AI_REVIEW_DEFAULTS_FILE, required for this role."""
+    path = env.text("AI_REVIEW_DEFAULTS_FILE")
+    assert path is not None  # required for Role.CHILD (config/env.py)
+    return validate_defaults(read_yaml_file(Path(path), source=path))
+
+
+class _Lines(Protocol):
+    def readline(self) -> bytes: ...
+
+
+class _FdLines:
+    """Lines from a file descriptor, read with ``os.read`` — not through Python's buffered reader, whose lock
+    a thread blocked in ``readline`` would hold while the interpreter shuts down, which aborts the process
+    ("Fatal Python error: _enter_buffered_busy"; found by plan step 18)."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd = fd
+        self._buffer = bytearray()
+
+    def readline(self) -> bytes:
+        while b"\n" not in self._buffer:
+            chunk = os.read(self._fd, 65_536)
+            if not chunk:
+                break
+            self._buffer += chunk
+        end = self._buffer.find(b"\n")
+        end = len(self._buffer) if end < 0 else end + 1
+        line = bytes(self._buffer[:end])
+        del self._buffer[:end]
+        return line
+
+
+def _line_reader(stdin: BinaryIO) -> _Lines:
+    """The process's standard input as lines: from its file descriptor when it has one (a pipe), so the
+    spec and the control messages after it come from one reader and nothing read ahead is lost."""
+    try:
+        return _FdLines(stdin.fileno())
+    except OSError, ValueError, AttributeError:  # an in-memory stream (tests)
+        return stdin
+
+
 class _StdioChannel:
     """The review process's pipes: messages out on standard output, control messages in on standard input.
     Standard input is read by a daemon thread, so a blocked read never keeps the process from exiting."""
 
-    def __init__(self, stdin: BinaryIO, stdout: BinaryIO) -> None:
+    def __init__(self, stdin: _Lines, stdout: BinaryIO) -> None:
         self._stdout = stdout
         self._lines: asyncio.Queue[bytes] = asyncio.Queue()
         loop = asyncio.get_running_loop()
@@ -398,14 +583,24 @@ class _StdioChannel:
         return None
 
 
+def _stdio_channel(stdin: _Lines, stdout: BinaryIO) -> _StdioChannel:
+    return _StdioChannel(stdin, stdout)
+
+
+def _current_step() -> str | None:
+    """The review step the current task is in, as the engine records it — for its log lines."""
+    current = CURRENT_STEP.get()
+    return current[0].value if current is not None else None
+
+
 def review_process_main(
     environ: Mapping[str, str], stdin: BinaryIO | None = None, stdout: BinaryIO | None = None
 ) -> int:
     """One review process: the job spec is the first line of standard input (design §4.7)."""
-    stdin = stdin or sys.stdin.buffer
+    lines = _line_reader(stdin or sys.stdin.buffer)
     stdout = stdout or sys.stdout.buffer
     sys.stdout = sys.stderr  # nothing but protocol messages may reach standard output
-    first = stdin.readline()
+    first = lines.readline()
     if not first:
         print("review-process: no job spec on standard input", file=sys.stderr)
         return EXIT_ENVIRONMENT
@@ -416,12 +611,15 @@ def review_process_main(
         return EXIT_ENVIRONMENT
     # its secrets come with the spec, never from the environment (design §8.8)
     secrets = {name: SecretValue(value.get_secret_value()) for name, value in spec.secrets.items()}
+    logs.configure(environ, step=_current_step)
+    logs.protect_environment(environ)
+    logs.protect(value.reveal() for value in secrets.values())
     try:
-        env = load_environment(with_secrets(environ, secrets), Role.RUN)
+        env = load_environment(with_secrets(environ, secrets), Role.CHILD)
     except EnvironmentInvalid as error:
         _print_errors(error.errors, sys.stderr)
         return EXIT_ENVIRONMENT
-    defaults = ci_job.defaults_of(env)
+    defaults = _file_defaults(env)
     problems = check_model_environment(defaults, env.secrets)
     if problems:
         _print_errors(problems, sys.stderr)
@@ -455,7 +653,8 @@ def review_process_main(
                 tool_factory=read_only_tools,
                 submission_factory=SubmitTool,
             )
-            await run_job(spec, ports, _StdioChannel(stdin, stdout))
+            with logs.bound(review_id=spec.review_id, project=spec.project_id, mr=spec.mr_iid):
+                await run_job(spec, ports, _stdio_channel(lines, stdout))
 
     asyncio.run(go())
     return EXIT_OK
@@ -465,10 +664,10 @@ def question_process_main(
     environ: Mapping[str, str], stdin: BinaryIO | None = None, stdout: BinaryIO | None = None
 ) -> int:
     """One question process: the question spec is the first line of standard input (plan step 15)."""
-    stdin = stdin or sys.stdin.buffer
+    lines = _line_reader(stdin or sys.stdin.buffer)
     stdout = stdout or sys.stdout.buffer
     sys.stdout = sys.stderr  # nothing but protocol messages may reach standard output
-    first = stdin.readline()
+    first = lines.readline()
     if not first:
         print("question-process: no question spec on standard input", file=sys.stderr)
         return EXIT_ENVIRONMENT
@@ -479,12 +678,15 @@ def question_process_main(
         return EXIT_ENVIRONMENT
     # its secrets come with the spec, never from the environment (design §8.8)
     secrets = {name: SecretValue(value.get_secret_value()) for name, value in spec.secrets.items()}
+    logs.configure(environ)
+    logs.protect_environment(environ)
+    logs.protect(value.reveal() for value in secrets.values())
     try:
-        env = load_environment(with_secrets(environ, secrets), Role.RUN)
+        env = load_environment(with_secrets(environ, secrets), Role.CHILD)
     except EnvironmentInvalid as error:
         _print_errors(error.errors, sys.stderr)
         return EXIT_ENVIRONMENT
-    defaults = ci_job.defaults_of(env)
+    defaults = _file_defaults(env)
     problems = check_model_environment(defaults, env.secrets)
     if problems:
         _print_errors(problems, sys.stderr)
@@ -517,7 +719,8 @@ def question_process_main(
                 tool_factory=read_only_tools,
                 submission_factory=SubmitTool,
             )
-            await run_question(spec, ports, _StdioChannel(stdin, stdout))
+            with logs.bound(step="question", project=spec.project_id, mr=spec.mr_iid):
+                await run_question(spec, ports, _stdio_channel(lines, stdout))
 
     asyncio.run(go())
     return EXIT_OK
@@ -534,13 +737,27 @@ class _Server(uvicorn.Server):
         yield
 
 
-RESTART = -1  # _serve's answer when a new configuration was submitted: re-execute in place (design §5.4)
+SEED_MISSING = (
+    "AI_REVIEW_DEFAULTS_FILE is not set: the service needs the installation's defaults.yaml, which chooses "
+    "the model adapter — there is no default"
+)
 
 
-def _seed(environ: Mapping[str, str]) -> bytes:
-    """The seed defaults.yaml: AI_REVIEW_DEFAULTS_FILE, or the built-in file (design §9.1)."""
+class DefaultsMissing(Exception):
+    """AI_REVIEW_DEFAULTS_FILE is not set or cannot be read."""
+
+
+def _defaults_content(environ: Mapping[str, str]) -> bytes:
+    """The installation's defaults.yaml, AI_REVIEW_DEFAULTS_FILE (design §9.1): read once, at start. A change
+    is applied by restarting the service (the setup scripts' --upgrade). Required: the built-in file is a
+    template that chooses no model."""
     path = environ.get("AI_REVIEW_DEFAULTS_FILE") or None
-    return Path(path).read_bytes() if path else yaml.safe_dump(builtin_defaults().data).encode()
+    if path is None:
+        raise DefaultsMissing(SEED_MISSING)
+    try:
+        return Path(path).read_bytes()
+    except OSError as error:
+        raise DefaultsMissing(f"AI_REVIEW_DEFAULTS_FILE {path}: {error.strerror or error}") from None
 
 
 def _data_dir(environ: Mapping[str, str]) -> Path:
@@ -549,7 +766,7 @@ def _data_dir(environ: Mapping[str, str]) -> Path:
 
 @dataclass
 class _Prepared:
-    """What one start needs from a configuration revision: its settings, its secrets, the environment."""
+    """What the start needs from defaults.yaml: its settings, its secrets, the environment."""
 
     defaults: DefaultsFile
     secrets: dict[str, SecretValue]
@@ -577,25 +794,14 @@ async def _prepare(environ: Mapping[str, str], content: bytes) -> _Prepared | li
     return _Prepared(defaults, secrets, env)
 
 
-async def _active_content(environ: Mapping[str, str]) -> bytes:
-    """The configuration the service runs with: the active revision on the volume, else the seed."""
-    database = _data_dir(environ) / "ai-review.db"
-    if database.exists():
-        async with SqliteStateStore(database) as store:
-            for revision in await store.config_revisions():
-                if revision.status.value == "active":
-                    return ConfigFiles(_data_dir(environ)).read(revision.revision, revision.content_sha256)
-    return _seed(environ)
-
-
 def secrets_check_main(environ: Mapping[str, str], out: TextIO, err: TextIO) -> int:
-    """``ai-review secrets check``: load the service's secrets as ``serve`` would, with the configuration it
-    runs with; print each name and ok — never a value."""
+    """``ai-review secrets check``: load the service's secrets as ``serve`` would, with its defaults.yaml;
+    print each name and ok — never a value."""
 
     async def go() -> int:
         try:
-            defaults = validate_defaults(parse_text(await _active_content(environ), "defaults.yaml"))
-        except (ConfigInvalid, RevisionUnavailable) as error:
+            defaults = validate_defaults(parse_text(_defaults_content(environ), "defaults.yaml"))
+        except (ConfigInvalid, DefaultsMissing) as error:
             print(error, file=err)
             return EXIT_ENVIRONMENT
         try:
@@ -614,69 +820,48 @@ def secrets_check_main(environ: Mapping[str, str], out: TextIO, err: TextIO) -> 
 
 
 def serve_main(environ: Mapping[str, str]) -> int:
-    """The Review Service: REST API, supervisor and one process per running review. After a configuration
-    change it re-executes itself in place (same container, same PID) and starts with the new revision."""
+    """The Review Service: REST API, supervisor and one process per running review."""
     # the hardened container first: no secret is read outside it (design §8.1, plan step 16 part C)
     verdict = sandbox.check(environ, strict=True)
     for message in verdict.messages:
         print(message, file=sys.stderr)
     if not verdict.allowed:
         return EXIT_ENVIRONMENT
-    logging.basicConfig(
-        level=environ.get("LOG_LEVEL") or "INFO",
-        stream=sys.stderr,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    code = asyncio.run(_serve(environ))
-    if code == RESTART:
-        logging.getLogger("ai_review.serve").info("restarting with the new configuration")
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.execv(sys.executable, [sys.executable, "-m", "ai_review.cli", "serve"])  # pragma: no cover
-    return code
+    logs.configure(environ)
+    logs.protect_environment(environ)
+    return asyncio.run(_serve(environ))
 
 
 async def _serve(environ: Mapping[str, str]) -> int:
+    try:
+        content = _defaults_content(environ)
+    except DefaultsMissing as error:
+        print(f"configuration: {error}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
+    prepared = await _prepare(environ, content)
+    if not isinstance(prepared, _Prepared):
+        for problem in prepared:
+            print(f"configuration: {problem}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
     data = _data_dir(environ)
     async with SqliteStateStore(data / "ai-review.db", backup_dir=data / "backups") as store:
-        files = ConfigFiles(data)
-        try:
-            plan = await plan_start(store, files, _seed(environ))
-        except RevisionUnavailable as error:
-            print(f"configuration: {error}", file=sys.stderr)
-            return EXIT_ENVIRONMENT
-        while True:
-            prepared = await _prepare(environ, plan.content)
-            if isinstance(prepared, _Prepared):
-                break
-            for problem in prepared:
-                print(f"configuration revision {plan.revision}: {problem}", file=sys.stderr)
-            fallback = await start_failed(store, files, plan, prepared)
-            if fallback is None:
-                return EXIT_ENVIRONMENT
-            print(f"configuration revision {plan.revision} rejected; starting with revision "
-                  f"{fallback.revision}", file=sys.stderr)  # fmt: skip
-            plan = fallback
-        await start_succeeded(store, plan)
-        return await _run_service(environ, store, files, plan.revision, prepared)
+        revision = await store.record_config(hashlib.sha256(content).hexdigest())
+        return await _run_service(environ, store, revision, prepared)
 
 
 async def _run_service(
     environ: Mapping[str, str],
     store: SqliteStateStore,
-    files: ConfigFiles,
     revision: int,
     prepared: _Prepared,
 ) -> int:
     defaults, service_secrets, env = prepared.defaults, prepared.secrets, prepared.env
+    logs.protect(value.reveal() for value in service_secrets.values())  # from its provider (design §8.8)
     clock = SystemClock()
     url, token = env.text("GITLAB_URL"), env.secret("GITLAB_API_TOKEN")
     secret = env.secret("GITLAB_WEBHOOK_SECRET")
     assert url is not None and token is not None and secret is not None  # required for this role
     work = Path(env.text("AI_REVIEW_WORK_DIR") or "/work")
-    admins = frozenset(
-        name.strip() for name in (env.text("AI_REVIEW_ADMINS") or "").split(",") if name.strip()
-    )
     async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=180)) as http:
         gitlab = GitLabClient(base_url=url, token=token, http=http, clock=clock)
         settings = GitLabMrSettings(
@@ -739,22 +924,12 @@ async def _run_service(
         service.notify = supervisor.notify
         auth = Authenticator(
             ci=IdTokenVerifier(
-                gitlab_url=url, audience=env.text("AI_REVIEW_OIDC_AUDIENCE") or "ai-review", http=http
+                gitlab_url=url,
+                issuer=env.text("AI_REVIEW_OIDC_ISSUER"),
+                audience=env.text("AI_REVIEW_OIDC_AUDIENCE") or "ai-review",
+                http=http,
             ),
-            admin=AdminVerifier(gitlab=gitlab, admins=admins),
             webhook_secret=secret,
-        )
-        restart: list[bool] = []
-
-        def reconfigured() -> None:  # a new revision is pending: drain at a step boundary, then re-execute
-            restart.append(True)
-            supervisor.request_drain()
-
-        reconfiguration = Reconfiguration(
-            store=store,
-            files=files,
-            checker=ConfigCandidateChecker(environ, http=http, clock=clock),
-            restart=reconfigured,
         )
         started: list[bool] = []
         kept = defaults.retention
@@ -764,8 +939,7 @@ async def _run_service(
             store=store,
             auth=auth,
             ready=lambda: bool(started) and not supervisor.draining,
-            reconfiguration=reconfiguration,
-            report=ReportSources(gitlab=gitlab, mr_state=mr_state, policy=policy),
+            draining=lambda: supervisor.draining,
         )
         await supervisor.start()
         started.append(True)
@@ -776,6 +950,7 @@ async def _run_service(
                 host="0.0.0.0",
                 port=int(env.text("PORT") or 8080),
                 log_level=(env.text("LOG_LEVEL") or "INFO").lower(),
+                log_config=None,  # its lines go through our handler: JSON and redacted (design §3.7)
                 lifespan="off",
             )
         )
@@ -794,7 +969,7 @@ async def _run_service(
         await asyncio.gather(serving, loop_task, comments_task, daily_task, return_exceptions=True)
         drained.cancel()
         supervisor.remove_signal_handlers()
-    return RESTART if restart else EXIT_OK
+    return EXIT_OK
 
 
 if __name__ == "__main__":  # pragma: no cover

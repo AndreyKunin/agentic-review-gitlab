@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from ai_review.adapters.config.loader import builtin_defaults
 from ai_review.adapters.config.schema import DefaultsFile, validate_defaults
 from ai_review.adapters.secrets import registry
 from ai_review.adapters.secrets.aws import AwsSecretProvider
@@ -16,7 +15,7 @@ from ai_review.adapters.secrets.kubernetes import KubernetesSecretProvider
 from ai_review.adapters.secrets.vault import VaultSecretProvider
 from ai_review.domain.secrets import SecretValue
 from ai_review.ports.secrets import SecretProblem, SecretsUnavailable
-from tests.unit.config.helpers import changed, defaults_data, to_doc
+from tests.unit.config.helpers import changed, complete_defaults, defaults_data, to_doc
 
 VAULT = {
     "address": "https://vault.test:8200",
@@ -38,10 +37,10 @@ def defaults(**secrets: Any) -> DefaultsFile:
 
 
 def test_the_secrets_of_the_service() -> None:
-    required, optional = registry.secret_names(validate_defaults(builtin_defaults()))
+    required, optional = registry.secret_names(validate_defaults(complete_defaults()))
     assert required == ("GITLAB_API_TOKEN", "GITLAB_WEBHOOK_SECRET", "ANTHROPIC_API_KEY")
     assert optional == ("GITLAB_READ_TOKEN",)
-    assert registry.child_secret_names(validate_defaults(builtin_defaults())) == (
+    assert registry.child_secret_names(validate_defaults(complete_defaults())) == (
         "GITLAB_API_TOKEN",
         "ANTHROPIC_API_KEY",
         "GITLAB_READ_TOKEN",

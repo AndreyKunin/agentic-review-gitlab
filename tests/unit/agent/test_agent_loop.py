@@ -11,10 +11,12 @@ from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.application.agent_loop import (
     FINAL_CALLS,
     MAX_CALLS_PER_TURN,
+    STEP_LABEL,
     AgentLoopError,
     AgentLoopErrorKind,
     AgentResult,
     LoopLimits,
+    call_line,
     run_agent_loop,
 )
 from ai_review.domain.failures import FailureKind
@@ -286,8 +288,29 @@ async def test_after_the_last_tool_round_the_model_must_submit() -> None:
         "Call submit_findings now with what you have found so far.",
         is_error=True,
     )
-    assert _tool_names(adapter.requests[3]) == ["submit_findings"]  # only submitting is offered
+    # the same tools as before, so the provider's prompt cache still serves the request
+    assert _tool_names(adapter.requests[3]) == ["read_file", "submit_findings"]
     assert outcome.forced and outcome.tool_rounds == 2
+
+
+async def test_after_submit_now_tool_calls_are_not_run_and_the_last_call_offers_only_submitting() -> None:
+    tool = EchoTool()
+    limits = LoopLimits(
+        max_turns=1, max_input_tokens=100_000, max_output_tokens=10_000, max_output_tokens_per_call=1000
+    )
+    assert FINAL_CALLS == 3
+    adapter = ScriptedAdapter(
+        result(call("read_file", "c1")),
+        result(call("read_file", "c2")),  # the round limit is reached: told to submit, not run
+        result(call("read_file", "c3")),  # final call 1: still not submitting, not run
+        result(call("read_file", "c4")),  # final call 2: not run
+        result(submit()),  # final call 3, the last one
+    )
+    outcome = await loop(adapter, tools=[tool], limits=limits)
+    assert len(tool.seen) == 1
+    both = ["read_file", "submit_findings"]
+    assert [_tool_names(r) for r in adapter.requests] == [both, both, both, both, ["submit_findings"]]
+    assert outcome.forced
 
 
 async def test_the_input_token_share_is_projected_from_the_last_call() -> None:
@@ -350,7 +373,7 @@ async def test_no_time_at_all_means_submit_from_the_start() -> None:
         TextPart("Here is the diff."),
         TextPart("This step has used its time. Call submit_findings now with what you have found so far."),
     )
-    assert _tool_names(first) == ["submit_findings"] and outcome.forced
+    assert _tool_names(first) == ["read_file", "submit_findings"] and outcome.forced
 
 
 async def test_text_replies_use_up_rounds_too() -> None:
@@ -596,3 +619,55 @@ async def test_without_shortening_context_too_long_passes_through_at_once() -> N
     with pytest.raises(LlmError):
         await loop(adapter, tools=[LongTool()])  # the previous engine splits its batch instead
     assert len(adapter.requests) == 2
+
+
+# ── the log: one line per call ───────────────────────────────────────────────
+
+
+def test_a_call_line_names_the_step_tokens_and_tools() -> None:
+    usage = Usage(81_149, 412, cached_input_tokens=73_209)
+    asked = [call("read_file", "c1"), call("read_file", "c2"), call("git_diff", "c3")]
+    assert call_line("review", 2, usage, asked, "submit_review") == (
+        "review call 2 — 81.1k input (73.2k cached), 412 output; asks for read_file x2, git_diff"
+    )
+
+
+def test_a_call_line_for_submitting_text_and_no_step() -> None:
+    assert call_line("verify", 1, Usage(900, 50), [call("submit_verdicts")], "submit_verdicts") == (
+        "verify call 1 — 900 input, 50 output; submits"
+    )
+    assert (
+        call_line(None, 3, Usage(10, 5), [], "submit_review")
+        == "model call 3 — 10 input, 5 output; no tool call"
+    )
+
+
+async def test_every_call_is_logged_at_info_with_its_step(caplog: pytest.LogCaptureFixture) -> None:
+    adapter = ScriptedAdapter(result(call("read_file", "c1", path="secret/path.py")), result(submit()))
+    token = STEP_LABEL.set("review")
+    try:
+        with caplog.at_level("INFO", logger="ai_review.progress"):
+            await loop(adapter, tools=[EchoTool()])
+    finally:
+        STEP_LABEL.reset(token)
+    lines = [r.getMessage() for r in caplog.records if r.name == "ai_review.progress"]
+    assert [r.levelname for r in caplog.records if r.name == "ai_review.progress"] == ["INFO", "INFO"]
+    assert lines[0].startswith("review call 1 — ") and lines[0].endswith("; asks for read_file")
+    assert lines[1].startswith("review call 2 — ") and lines[1].endswith("; submits")
+    assert not any("secret/path.py" in line for line in lines)  # names only, never a tool's arguments
+
+
+async def test_the_step_share_counts_cached_input_at_a_tenth() -> None:
+    limits = LoopLimits(
+        max_turns=10, max_input_tokens=250, max_output_tokens=10_000, max_output_tokens_per_call=1000
+    )
+    cached = Usage(100, 10, cached_input_tokens=100)  # counted as 10
+    adapter = ScriptedAdapter(
+        result(call("read_file", "c1"), usage=cached),
+        result(call("read_file", "c2"), usage=cached),
+        result(call("read_file", "c3"), usage=cached),
+        result(submit(), usage=cached),
+    )
+    outcome = await loop(adapter, tools=[EchoTool()], limits=limits)
+    # 300 raw input tokens would cross the share of 250 (test_the_input_token_share_is_projected_…); 30 do not
+    assert not outcome.forced and outcome.tool_rounds == 3

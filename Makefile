@@ -1,21 +1,59 @@
-# Developer and CI entry points (plan step 0, test plan §9).
+# Developer and CI entry points: tests, the image, deployments (INSTALL.md "Building and deploying from the source with make").
 # Works from PowerShell, cmd and sh: recipes are plain commands, no shell syntax. Rules about where a
-# level may run live in tests/support/levels.py, not here.
+# test level may run live in tests/support/levels.py, not here.
+#
+# Parameters come from .env.local in the repository root (gitignored; template: .env.example). A value on
+# the command line wins over the file, the file over the environment. CI has no .env.local: its values come
+# from .gitlab-ci.yml and the project's CI/CD variables. A target stops with the name of any parameter it
+# needs that is not set.
+
+MAKE_ENV_FILE ?= .env.local
+-include $(MAKE_ENV_FILE)
 
 UV ?= uv
 
-.PHONY: help sync lint format test-unit test-functional test-integration test-all test-live readme
+# require NAMES: stops with the first of NAMES that is empty; expands to nothing otherwise
+require = $(strip $(foreach name,$(1),$(if $(strip $($(name))),,$(error $(name) is not set: add it to $(MAKE_ENV_FILE) (template .env.example) or give it as make $(name)=...))))
+
+# The Docker targets and the functional and integration levels run in Linux, where Docker (and the local
+# GitLab) are: on Windows through the WSL distro WSL_DISTRO, elsewhere directly.
+ifeq ($(OS),Windows_NT)
+# a 32-bit make (e.g. ezwinports') sees SysWOW64 as System32, which has no wsl.exe: Sysnative is the real one
+WSL_EXE := $(or $(wildcard $(subst \,/,$(SystemRoot))/Sysnative/wsl.exe),wsl.exe)
+IN_LINUX = $(call require,WSL_DISTRO)$(WSL_EXE) -d $(WSL_DISTRO) --
+else
+IN_LINUX =
+endif
+
+# The image: local IMAGE_NAME:IMAGE_TAG, the same in IMAGE_REGISTRY, and what a deployment runs. `make image`
+# builds from a fresh base without the layer cache, as CI does: a cached `apt-get upgrade` layer would keep
+# security fixes out (the scan found that 2026-12-08).
+IMAGE = $(call require,IMAGE_NAME IMAGE_TAG)$(IMAGE_NAME):$(IMAGE_TAG)
+REGISTRY_IMAGE = $(call require,IMAGE_REGISTRY)$(IMAGE_REGISTRY)/$(IMAGE)
+DEPLOYED = $(or $(DEPLOY_IMAGE),$(if $(IMAGE_REGISTRY),$(REGISTRY_IMAGE),$(IMAGE)))
+# Tier 2: the setup script of SETUP (compose, k8s or aws), with SETUP_ARGS; secrets never pass through make
+SETUP_SCRIPT = $(call require,SETUP)$(IN_LINUX) sh deploy/setup/setup-$(SETUP).sh
+
+.PHONY: help sync lint format test-unit test-functional test-env-check test-integration test-all test-live openapi image image-scan image-push image-ci service-install service-upgrade service-uninstall
 
 help:
 	@echo sync              install the locked dependencies into .venv
 	@echo lint              ruff lint, ruff format check, mypy
 	@echo format            apply ruff formatting and safe fixes
-	@echo test-unit         level 1, unit tests - Windows or Linux; linux_only tests skipped off Linux
-	@echo test-functional   level 2, functional tests - in Docker: sh tests/functional/run.sh (Windows: in WSL)
-	@echo test-integration  level 3, integration tests - Linux only, WSL distro ai-review-it
+	@echo test-unit         level 1, unit tests - Windows or Linux, linux_only tests skipped off Linux
+	@echo test-functional   level 2, functional tests in their Docker environment - on Windows in WSL_DISTRO
+	@echo test-env-check    is this machine ready for the integration level - read-only
+	@echo test-integration  level 3: setup, integration tests, teardown - k3d in Docker, on Windows in WSL_DISTRO
 	@echo test-all          levels 1, 2, 3 in order, stopping at the first failing level
 	@echo test-live         by hand only: one adapter against its real provider - needs AI_REVIEW_LIVE=1
-	@echo readme            regenerate the root README.md - available from plan step 22
+	@echo openapi           write openapi.json - the API description of the Tier 2 service
+	@echo image             build the runtime image IMAGE_NAME:IMAGE_TAG with Docker
+	@echo image-scan        scan that image with Trivy - fails on a fixable HIGH or CRITICAL vulnerability
+	@echo image-push        tag the image into IMAGE_REGISTRY and push it - after docker login
+	@echo image-ci          CI only: build without a Docker daemon - BuildKit - and scan, into image.tar
+	@echo service-install   Tier 2: install the service with deploy/setup/setup-SETUP.sh SETUP_ARGS
+	@echo service-upgrade   Tier 2: apply a changed image, /opt/ai-review/defaults.yaml, env or secrets, then restart
+	@echo service-uninstall Tier 2: remove the service - its data and /opt/ai-review/defaults.yaml are kept
 
 sync:
 	$(UV) sync --locked
@@ -24,6 +62,7 @@ lint:
 	$(UV) run --locked ruff check .
 	$(UV) run --locked ruff format --check .
 	$(UV) run --locked mypy
+	$(UV) run --locked mypy --platform linux
 
 format:
 	$(UV) run --locked ruff format .
@@ -33,10 +72,13 @@ test-unit:
 	$(UV) run --locked pytest tests/unit
 
 test-functional:
-	$(UV) run --locked pytest tests/functional
+	$(IN_LINUX) sh tests/functional/run.sh
+
+test-env-check:
+	$(IN_LINUX) sh tests/integration/check.sh
 
 test-integration:
-	$(UV) run --locked pytest tests/integration
+	$(IN_LINUX) sh tests/integration/cycle.sh
 
 test-all: test-unit test-functional test-integration
 
@@ -44,5 +86,34 @@ test-all: test-unit test-functional test-integration
 test-live:
 	$(UV) run --locked pytest tests/live -s
 
-readme:
-	$(error 'ai-review docs readme' is built in plan step 22, design section 11)
+openapi:
+	$(UV) run --locked python -m ai_review.http.app > openapi.json
+
+# image and image-push end with the image's full name (echo runs on the host: it is in cmd and sh); make stops
+# before it when a command fails
+image:
+	$(IN_LINUX) docker build --pull --no-cache --target runtime -t $(IMAGE) .
+	@echo built $(IMAGE)
+
+image-scan:
+	$(call require,TRIVY_IMAGE)$(IN_LINUX) docker run --rm -v /var/run/docker.sock:/var/run/docker.sock $(TRIVY_IMAGE) image --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 $(IMAGE)
+
+image-push:
+	$(IN_LINUX) docker tag $(IMAGE) $(REGISTRY_IMAGE)
+	$(IN_LINUX) docker push $(REGISTRY_IMAGE)
+	@echo pushed $(REGISTRY_IMAGE)
+
+# In CI's BuildKit image (no Docker daemon): image.tar and trivy-report.json
+image-ci:
+	$(call require,TRIVY_IMAGE)sh ci/image-ci.sh $(IMAGE) $(TRIVY_IMAGE)
+
+# Tier 2 (INSTALL.md "Install Tier 2"): the image is the deployed one; the scripts ask for secrets or read them from
+# the environment
+service-install:
+	$(SETUP_SCRIPT) --install --image $(DEPLOYED) $(SETUP_ARGS)
+
+service-upgrade:
+	$(SETUP_SCRIPT) --upgrade --image $(DEPLOYED) $(SETUP_ARGS)
+
+service-uninstall:
+	$(SETUP_SCRIPT) --uninstall

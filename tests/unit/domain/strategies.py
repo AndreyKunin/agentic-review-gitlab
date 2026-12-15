@@ -40,6 +40,8 @@ def tracked_findings(draw: st.DrawFn) -> tuple[FindingId, TrackedFinding]:
         evidence=evidence,
         has_thread=has_thread,
         state_changed_sha=None if state is FindingState.OPEN else draw(st.none() | shas),
+        # one line of anything, or none: findings posted before briefs existed
+        brief=draw(st.just("") | free_texts.map(lambda s: " ".join(s.split())).filter(bool)),
     )
     return fingerprint(file, key, evidence), finding
 
@@ -54,4 +56,5 @@ def review_states(draw: st.DrawFn) -> ReviewState:
         gate_sha=gate_sha,
         last_reviewed_sha=draw(st.none() | shas),
         findings=findings,
+        unread=tuple(draw(st.lists(clean_paths, max_size=4, unique=True))),
     )

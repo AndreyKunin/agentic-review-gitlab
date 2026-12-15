@@ -18,7 +18,7 @@ import httpx
 import pytest
 
 from ai_review.adapters.config.layering import effective_config, review_config
-from ai_review.adapters.config.loader import builtin_defaults, parse_text
+from ai_review.adapters.config.loader import parse_text
 from ai_review.adapters.config.schema import validate_defaults, validate_project
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
@@ -32,6 +32,7 @@ from tests.emulators.llm_emu.engine import Scenario
 from tests.fixtures.samples import MONOREPO_RULES
 from tests.support import git_commits
 from tests.support.fakes import FakeClock
+from tests.unit.config.helpers import complete_defaults
 from tests.unit.llm.test_adapters_with_emu import _adapter
 
 SQL_LINE = '    return conn.execute("SELECT * FROM users WHERE id = \'" + user_id + "\'")'
@@ -74,9 +75,7 @@ def verdicts(*items: dict[str, Any], rechecks: list[dict[str, Any]] | None = Non
 
 FINDINGS = [
     finding("critical", "services/pipeline/db.py", 2, "SQL built by concatenation", SQL_LINE),
-    finding(
-        "critical", "services/pipeline/routes/exports.py", 2, "User id from the query string", QUERY_LINE
-    ),
+    finding("high", "services/pipeline/routes/exports.py", 2, "User id from the query string", QUERY_LINE),
     finding("low", "services/pipeline/export.py", 9, "Swallowed exception", "pass", "correctness"),
     finding("high", "README.md", 1, "Readme title", "# sample-monorepo", "docs"),
 ]
@@ -106,7 +105,6 @@ SCENARIO = {
             tool(
                 "submit_review",
                 findings=FINDINGS,
-                what_changed="Exports by user, a status column, safer stream writing.",
             ),
         ),
         rule(
@@ -120,6 +118,17 @@ SCENARIO = {
     ]
 }
 
+# SCENARIO again on an MR that already has its threads: the SQL and query-string findings are tracked and the
+# README one is outside the diff: all three are filtered before the verifier; the swallowed exception is C1.
+# (The verifier may raise a severity since 2026-12-11, so its verdicts must match what it is asked.)
+REPEAT_SCENARIO = {
+    "rules": [
+        SCENARIO["rules"][0],
+        SCENARIO["rules"][1],
+        rule("verify", verdicts(verdict("C1", "rejected", "low", "Intended."))),
+    ]
+}
+
 
 # the next pipeline after the fix: nothing new; the SQL finding's code changed, so it is rechecked (O1)
 FIX_SCENARIO = {
@@ -129,7 +138,7 @@ FIX_SCENARIO = {
             tool("submit_triage", affected=[], excluded=[], focus=[], context=[], trivial=[],
                  summary="Parameterised the query."),
         ),
-        rule("review", tool("submit_review", findings=[], what_changed="Uses a parameterised query.")),
+        rule("review", tool("submit_review", findings=[])),
         rule(
             "verify",
             tool("submit_verdicts", verdicts=[],
@@ -159,7 +168,7 @@ def repo(sample_repos: dict[str, Path], tmp_path: Path) -> Path:
 
 def _config() -> ReviewConfig:
     project = validate_project(parse_text(MONOREPO_RULES.encode(), "ai-review-rules.yaml"))
-    config = review_config(effective_config(validate_defaults(builtin_defaults()), project))
+    config = review_config(effective_config(validate_defaults(complete_defaults()), project))
     return dataclasses.replace(config, model="qwen", verifier_model="qwen")
 
 
@@ -204,7 +213,6 @@ async def test_the_planted_mr_becomes_verified_findings(
     assert confirmed == {"SQL built by concatenation": "critical", "User id from the query string": "high"}
     reasons = {r.reason for r in result.verify.rejected}
     assert reasons == {"Intended.", "outside the review range"}
-    assert result.summary.what_changed == "Exports by user, a status column, safer stream writing."
     assert result.usage.input_tokens > 0 and result.usage.output_tokens > 0
     steps = [entry["body"]["messages"][0]["content"] for entry in emulator.state.log]
     assert sum("Review step: verify" in s for s in steps) == 1  # all three in one call (D3)
@@ -236,7 +244,7 @@ async def test_a_resumed_review_reuses_saved_steps(
 async def test_a_secret_never_reaches_the_model(
     emulator: Emulator, http: httpx.AsyncClient, repo: Path
 ) -> None:
-    value = "AKIAZZZZEXAMPLESECRET1"
+    value = "AKIAQX4RZ7TW2YB3NM5K"  # random-looking: a placeholder (EXAMPLE) is not raised
     git_commits.branch_from(repo, "with-secret", "refs/heads/planted")
     commit = git_commits.commit(
         repo, "with-secret", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"}

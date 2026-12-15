@@ -9,14 +9,18 @@ alternate, which every provider requires. The loop is bounded:
 - **Turns, tokens, time.** When the step's tool rounds (``max_turns``) are used up, the next call would cross
   the step's token share (projected from the last call: the next input is at least as long, the next reply
   about as long), or the step's deadline has
-  passed, the model is told to submit now: calls of that turn are not run, and from then on only the submit
-  tool is offered, for at most ``FINAL_CALLS`` more calls.
+  passed, the model is told to submit now: calls of that turn are not run, and at most ``FINAL_CALLS`` more
+  calls follow. They offer the same tools as before, so the provider's prompt cache still serves the request
+  (a changed tool list starts the cache anew); tool calls in them are not run. The last of them offers only
+  the submit tool.
 - **Schema.** A submit that fails the schema is returned to the model with the problems, at most
   ``max_corrections`` times; one more invalid submit ends the step.
 - **Output limit.** A reply cut off at the output limit (``max_tokens``) stays in the conversation, and the
   model is asked to answer more briefly ("compaction"); the ``MAX_CUT_OFFS + 1``-th cut-off ends the step.
 - **Budget.** ``CallBudget.before_call`` runs before every LLM call and may stop the review (the per-review
   limit, plan step 10); ``record`` gets every call's usage.
+- **Log.** Every call is logged at INFO on ``ai_review.progress``: the step (``STEP_LABEL``), its number,
+  its tokens and which tools the model asked for (names only) — ``call_line``.
 
 A step that cannot end with valid output raises ``AgentLoopError`` (failure kind ``invalid_model_output``).
 ``LlmError`` (after the adapter's own retries) and errors of the budget pass through unchanged.
@@ -24,11 +28,15 @@ A step that cannot end with valid output raises ``AgentLoopError`` (failure kind
 
 import asyncio
 import json
+import logging
+from collections import Counter
 from collections.abc import Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Protocol
 
+from ai_review.application.budget_guard import counted_input
 from ai_review.domain.failures import FailureKind
 from ai_review.ports.clock import Clock
 from ai_review.ports.llm import (
@@ -49,6 +57,33 @@ from ai_review.ports.tools import Submission, Tool
 FINAL_CALLS = 3  # calls allowed after "submit now"
 MAX_CUT_OFFS = 2  # replies cut off at the output limit that are answered with "be brief"
 MAX_CALLS_PER_TURN = 8  # tool calls run from one reply; further ones are answered "not run"
+
+# the step a call belongs to, for its log line ("review", "investigate 2", …); set by the orchestrator
+STEP_LABEL: ContextVar[str | None] = ContextVar("ai_review_step_label", default=None)
+progress_log = logging.getLogger("ai_review.progress")
+
+
+def _tokens(count: int) -> str:
+    return f"{count / 1000:.1f}k" if count >= 1000 else str(count)
+
+
+def call_line(
+    label: str | None, number: int, usage: Usage, calls: Sequence[ToolCallPart], submit: str
+) -> str:
+    """One model call for the log: its tokens, the cached part, and what the model asked for (tool names
+    only, never their arguments)."""
+    cached = f" ({_tokens(usage.cached_input_tokens)} cached)" if usage.cached_input_tokens else ""
+    line = (
+        f"{label or 'model'} call {number} — {_tokens(usage.input_tokens)} input{cached}, "
+        f"{_tokens(usage.output_tokens)} output"
+    )
+    names = Counter(c.tool_name for c in calls)
+    if submit in names:
+        return line + "; submits"
+    if names:
+        asked = ", ".join(f"{name} x{n}" if n > 1 else name for name, n in names.items())
+        return f"{line}; asks for {asked}"
+    return line + "; no tool call"
 
 
 class AgentLoopErrorKind(StrEnum):
@@ -202,6 +237,7 @@ class _Loop[T]:
         self.submit_name = submission.spec.name
         self.messages: list[Message] = []
         self.usage = Usage(0, 0)
+        self.counted_input = 0  # the step's input tokens as the limits count them (cached at a tenth)
         self.last_input = self.last_output = 0
         self.calls = self.rounds = self.corrections = self.cut_offs = self.final_calls = 0
         self.forced_by: str | None = None
@@ -218,7 +254,7 @@ class _Loop[T]:
         headroom = getattr(self.budget, "headroom", lambda: None)()
         if self.rounds >= limits.max_turns:
             found = ("turns", f"This step has used all {limits.max_turns} tool rounds.")
-        elif self.usage.input_tokens + self.last_input > limits.max_input_tokens:
+        elif self.counted_input + self.last_input > limits.max_input_tokens:
             found = ("input_tokens", "This step has used its share of input tokens.")
         elif self.usage.output_tokens + self.last_output > limits.max_output_tokens:
             found = ("output_tokens", "This step has used its share of output tokens.")
@@ -240,10 +276,11 @@ class _Loop[T]:
     # ── one call ─────────────────────────────────────────────────────────────
 
     async def _complete(self) -> CompletionResult:
+        # the same tools on every call keep the provider's prompt cache valid; only the last call allowed
+        # after "submit now" narrows them to the submit tool
+        last = self.final and self.final_calls >= FINAL_CALLS - 1
         offered = (
-            [self.submission.spec]
-            if self.final
-            else [*(t.spec for t in self.tools.values()), self.submission.spec]
+            [self.submission.spec] if last else [*(t.spec for t in self.tools.values()), self.submission.spec]
         )
         after = self.limits.shorten_after
         messages = tuple(self.messages) if after is None else shortened(self.messages, after)
@@ -270,9 +307,16 @@ class _Loop[T]:
         if self.final:
             self.final_calls += 1
         self.usage = _add(self.usage, result.usage)
-        self.last_input = result.usage.input_tokens
+        self.counted_input += counted_input(result.usage)
+        self.last_input = counted_input(result.usage)
         self.last_output = result.usage.output_tokens
         self.budget.record(result.usage)
+        progress_log.info(
+            "%s",
+            call_line(
+                STEP_LABEL.get(), self.calls, result.usage, result.message.tool_calls, self.submit_name
+            ),
+        )
         return result
 
     async def _run_tool(self, call: ToolCallPart) -> ToolResultPart:

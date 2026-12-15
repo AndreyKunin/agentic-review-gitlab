@@ -6,7 +6,9 @@
 #            and the Docker CLI to start job containers. Never shipped.
 
 FROM python:3.15-slim AS base
+# Debian's security updates at build time: the base image can lag behind them (plan step 18's image scan)
 RUN apt-get update -qq \
+ && apt-get upgrade -y -qq \
  && apt-get install -y -qq --no-install-recommends git \
  && rm -rf /var/lib/apt/lists/*
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -22,9 +24,19 @@ COPY pyproject.toml uv.lock ./
 COPY README.md README.md
 RUN uv sync --locked --no-dev --no-install-project
 COPY ai_review ai_review
+COPY deploy/setup deploy/setup
+COPY deploy/compose deploy/compose
+COPY deploy/helm/ai-review deploy/helm/ai-review
 RUN uv sync --locked --no-dev --no-editable
 
 FROM base AS runtime
+# no package manager (design §8.1): pip goes, and so do the wheels CPython bundles for ensurepip and its own
+# tests — the product never installs anything, and their vendored copies (urllib3, msgpack, setuptools) only
+# add vulnerabilities (plan step 18's image scan). The build fails if any is left.
+RUN python -m pip uninstall -y -q pip \
+ && lib="$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
+ && rm -rf "$lib/ensurepip" "$lib/test/wheeldata" \
+ && ! find /usr/local -name 'pip' -o -name '*.whl' | grep -q .
 # its own user and group 10001, no login shell; no setuid/setgid file left in the image (design §8.1)
 RUN groupadd --gid 10001 ai-review \
  && useradd --uid 10001 --gid 10001 --create-home --shell /usr/sbin/nologin ai-review \
@@ -41,11 +53,12 @@ CMD ["ai-review", "--help"]
 
 FROM build AS dev
 RUN apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends docker-cli \
+ && apt-get install -y -qq --no-install-recommends docker-cli docker-compose \
  && rm -rf /var/lib/apt/lists/*
 RUN uv sync --locked --no-install-project
 COPY tests tests
-COPY Makefile ./
+COPY deploy deploy
+COPY Makefile openapi.json .env.example ./
 RUN uv sync --locked
 ENV PATH=/app/.venv/bin:$PATH
 CMD ["python", "-m", "pytest", "tests/functional"]

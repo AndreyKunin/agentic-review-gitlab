@@ -37,7 +37,7 @@ class MrStateReader(Protocol):
 
 
 class MrStateStore(MrStateReader, Protocol):
-    async def save(self, mr: MrRef, summary_md: str, state: ReviewState) -> None: ...
+    async def save(self, mr: MrRef, summary_md: str, state: ReviewState, *, shown: bool = True) -> None: ...
 
 
 # ── values of the database's enumerated columns (design §4.8) ────────────────
@@ -63,10 +63,11 @@ class Trigger(StrEnum):
     """What started an attempt."""
 
     GATE_CHECK = "gate_check"
-    MANUAL_JOB = "manual_job"
     COMMENT = "comment"
-    ADMIN = "admin"
     RESTART = "restart"
+    # recorded by earlier versions only (the manual job, the admin command); kept so old rows still read
+    MANUAL_JOB = "manual_job"
+    ADMIN = "admin"
 
 
 class AttemptOutcome(StrEnum):
@@ -104,13 +105,6 @@ class EventOutcome(StrEnum):
     QUEUED = "queued"
     IGNORED = "ignored"
     REJECTED = "rejected"
-
-
-class ConfigStatus(StrEnum):
-    PENDING = "pending"
-    ACTIVE = "active"
-    REJECTED = "rejected"
-    SUPERSEDED = "superseded"
 
 
 class JobKind(StrEnum):
@@ -412,25 +406,6 @@ def reset_text(resets_at: str) -> str:
 
 
 @dataclass(frozen=True, kw_only=True)
-class NewConfigRevision:
-    content_sha256: str
-    submitted_by: str  # GitLab username, or 'seed'
-    summary: str = ""
-
-
-@dataclass(frozen=True, kw_only=True)
-class ConfigRevision:
-    revision: int
-    status: ConfigStatus
-    content_sha256: str
-    summary: str
-    submitted_by: str
-    submitted_at: datetime
-    applied_at: datetime | None
-    error: JsonObject | None
-
-
-@dataclass(frozen=True, kw_only=True)
 class IdempotentRequest:
     caller: str  # 'project:4211' or 'admin:<username>'
     key: str
@@ -468,43 +443,6 @@ class HousekeepingReport:
     folded_usage_rows: int = 0
 
 
-# ── the admin report (design §5.3, plan step 17) ─────────────────────────────
-
-
-@dataclass(frozen=True)
-class ReportReview:
-    kind: ReviewKind
-    status: ReviewStatus
-    failure_kind: str | None
-
-
-@dataclass(frozen=True)
-class ReportCheck:
-    mr: MrRef
-    outcome: str  # pass, block or error
-    reviewed: bool  # it ran a review (decision full_review or re_review)
-    created_at: datetime
-    finished_at: datetime
-
-
-@dataclass(frozen=True)
-class ReportFinding:
-    mr: MrRef
-    finding_id: str
-    severity: Severity
-
-
-@dataclass(frozen=True)
-class ReportFacts:
-    """What the database knows about a period: its own records, never what GitLab keeps (design §4.5)."""
-
-    reviews: list[ReportReview]  # created in the period
-    checks: list[ReportCheck]  # finished checks created in the period, oldest first
-    findings: list[ReportFinding]  # published by reviews created in the period, once per MR and finding
-    review_tokens: list[TokenAmounts]  # per review created in the period that recorded usage
-    tokens_total: TokenAmounts  # usage days in the period; with a project, only usage that names it
-
-
 class StateStore(Protocol):
     """The Tier 2 database (design §4.5, §4.8). Every method is one transaction."""
 
@@ -512,15 +450,6 @@ class StateStore(Protocol):
     async def create_review(self, review: NewReview) -> ReviewRecord: ...
     async def get_review(self, review_id: str) -> ReviewRecord | None: ...
     async def latest_review(self, mr: MrRef) -> ReviewRecord | None: ...
-    async def list_reviews(
-        self,
-        *,
-        project_id: int | None = None,
-        mr_iid: int | None = None,
-        status: ReviewStatus | None = None,
-        before: str | None = None,
-        limit: int = 20,
-    ) -> list[ReviewRecord]: ...
     async def requeue_review(self, review_id: str, trigger: Trigger, requested_by: str) -> ReviewRecord: ...
     async def request_cancel(self, review_id: str) -> None: ...
     async def start_next_attempt(
@@ -557,10 +486,7 @@ class StateStore(Protocol):
         self, check_id: str, outcome: GateOutcome, failure: JsonObject | None = None
     ) -> None: ...
     # configuration, deduplication, idempotency
-    async def add_config_revision(self, revision: NewConfigRevision) -> int: ...
-    async def activate_config_revision(self, revision: int) -> None: ...
-    async def reject_config_revision(self, revision: int, error: JsonObject) -> None: ...
-    async def config_revisions(self) -> list[ConfigRevision]: ...
+    async def record_config(self, content_sha256: str) -> int: ...
     async def remember_event(self, event: GitLabEvent) -> bool: ...
     async def pending_events(self, limit: int) -> list[GitLabEvent]: ...
     async def finish_event(
@@ -572,6 +498,5 @@ class StateStore(Protocol):
     async def housekeep(self, cutoffs: HousekeepingCutoffs) -> HousekeepingReport: ...
 
     # the admin report: [start, end) in UTC; project_id None for all projects
-    async def report_facts(self, start: datetime, end: datetime, project_id: int | None) -> ReportFacts: ...
     async def backup(self, day: str, keep: int) -> str | None: ...
     async def integrity_check(self) -> list[str]: ...

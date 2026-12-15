@@ -5,9 +5,9 @@ from typing import Any
 
 import pytest
 
-from ai_review.adapters.config.loader import ConfigInvalid, builtin_defaults
+from ai_review.adapters.config.loader import ConfigInvalid
 from ai_review.adapters.config.schema import validate_defaults, validate_project
-from tests.unit.config.helpers import defaults_data, to_doc
+from tests.unit.config.helpers import complete_defaults, defaults_data, to_doc
 
 VAULT = {
     "address": "https://vault.example.com:8200",
@@ -36,7 +36,7 @@ def _errors(data: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def test_the_built_in_defaults_read_the_environment() -> None:
-    secrets = validate_defaults(builtin_defaults()).secrets
+    secrets = validate_defaults(complete_defaults()).secrets
     assert (secrets.provider, secrets.kubernetes, secrets.vault, secrets.aws) == (
         "environment",
         None,

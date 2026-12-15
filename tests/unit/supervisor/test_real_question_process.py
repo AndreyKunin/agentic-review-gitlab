@@ -18,7 +18,7 @@ from ai_review.application.question_handler import QuestionRunner, QuestionSetti
 from ai_review.application.service import NoteEvent, ReviewService
 from ai_review.application.supervisor import SubprocessLauncher, proc_memory
 from ai_review.domain.secrets import SecretValue
-from ai_review.ports.state import JobKind, NewConfigRevision, NewQuestion, QuestionStatus, TokenAmounts
+from ai_review.ports.state import JobKind, NewQuestion, QuestionStatus, TokenAmounts
 from tests.emulators.llm_emu.app import Emulator
 from tests.emulators.llm_emu.engine import Scenario
 from tests.support.gitlab_world import TOKENS, World, client_for
@@ -37,8 +37,7 @@ async def test_a_real_question_process_answers_and_the_supervisor_posts_it(
     dev = next(u for u in state.users.values() if u.username == "dev")
     discussion, note = state.add_note(world.mr, QUESTION, dev, individual=True)
     async with SqliteStateStore(tmp_path / "ai-review.db") as store:
-        await store.add_config_revision(NewConfigRevision(content_sha256="0" * 64, submitted_by="seed"))
-        await store.activate_config_revision(1)
+        await store.record_config("0" * 64)
         service = ReviewService(
             store=store,
             gitlab=gitlab,
@@ -62,7 +61,9 @@ async def test_a_real_question_process_answers_and_the_supervisor_posts_it(
                     "AI_REVIEW_DEFAULTS_FILE": str(path),
                     "VLLM_BASE_URL": f"http://{served_llm}/v1",
                 },
-                hidden=("GITLAB_API_TOKEN",),  # on stdin only (design §8.8)
+                # on stdin only (design §8.8); GITLAB_READ_TOKEN hidden as the service does (a CI variable
+                # of that name broke the clone from the emulator, 2026-12-10)
+                hidden=("GITLAB_API_TOKEN", "GITLAB_READ_TOKEN"),
             ),
             settings=QuestionSettings(
                 child_secrets={"GITLAB_API_TOKEN": SecretValue(TOKENS["bot"])},

@@ -1,6 +1,6 @@
 """Typed schema of defaults.yaml and ai-review-rules.yaml (design §4.6, §9.1, §9.2).
 
-Every field carries a description: the README's settings reference is generated from them (design §11).
+Every field carries a description: INSTALL.md's settings reference is written from them (design §11).
 Validation rejects unknown keys, wrong types (no "5" for 5), an unknown adapter, a model endpoint missing from
 ``network.allowed_hosts``, sections a project may not set, and values that look like secrets. Errors name the
 file, line and field, never the value.
@@ -146,14 +146,13 @@ AbsolutePath = Annotated[StrictStr, AfterValidator(_absolute_path)]
 StorePath = Annotated[StrictStr, AfterValidator(_store_path)]
 
 _BASE_URL = (
-    "Replaces the provider's endpoint, e.g. for a proxy or llm-emu in tests (decision Q34); "
+    "Replaces the provider's endpoint, e.g. for a proxy or an emulator in tests; "
     "its host must be in "
     "network.allowed_hosts."
 )
 
 SeverityName = Literal["critical", "high", "medium", "low"]
 FailOn = Literal["critical", "high", "medium"]
-PipelineTrigger = Literal["until_clear", "every_push", "off"]
 ForkTrigger = Literal["on_request", "auto", "off"]
 GateMode = Literal["blocking", "advisory"]
 ExternalProcessing = Literal["allowed", "forbidden"]
@@ -167,17 +166,17 @@ class _Model(BaseModel):
 
 ADAPTERS = ("anthropic", "openai", "gemini", "bedrock", "azure_openai", "vertex", "openai_compatible")
 
-_ADAPTER = "Which access route to the model this installation uses (design §4.2)."
+_ADAPTER = "Which access route to the model this installation uses."
 
 
 class _ModelBase(_Model):
-    model: Token = Field(description="The model id at the provider, e.g. claude-sonnet-5-5.")
+    model: Token = Field(description="The model id, as the adapter's provider names it.")
     verifier_model: Token = Field(
-        description="The model for the sceptical verification pass (design §4.3); same adapter, may differ."
+        description="The model for the sceptical verification pass; same adapter, may differ."
     )
     triage_model: Token | None = Field(
         default=None,
-        description="The model for triage, the review's first call (design §4.3); same adapter, may be "
+        description="The model for triage, the review's first call; same adapter, may be "
         "cheaper. Default: the review model.",
     )
     max_concurrency_per_review: PositiveInt = Field(
@@ -185,8 +184,8 @@ class _ModelBase(_Model):
     )
     context_window_tokens: PositiveInt | None = Field(
         default=None,
-        description="Context window of the model in tokens; sizes the batches (design §4.3). "
-        "Default 128000 for hosted models; openai_compatible sets it in connection.capabilities.",
+        description="Context window of the model in tokens; review.max_review_diff_tokens: auto is half of "
+        "it. Default 128000 for hosted models; openai_compatible sets it in connection.capabilities.",
     )
     max_output_tokens: PositiveInt | None = Field(
         default=None, description="Most output tokens the model can produce in one answer; default 16384."
@@ -383,8 +382,8 @@ def context_window(model: AnyModel) -> int | None:
 
 class NetworkSettings(_Model):
     allowed_hosts: tuple[Hostname, ...] = Field(
-        description="Hosts the container may call besides GitLab; must include the model endpoint "
-        "(design §8.1)."
+        description="Hosts the container may call besides GitLab; must include the model endpoint. The "
+        "platform's egress rules (NetworkPolicy, proxy, firewall) allow the same list."
     )
 
 
@@ -414,9 +413,9 @@ class DailyBudget(_Model):
 
 
 class BudgetSettings(_Model):
-    per_review: JobBudget = Field(description="Limits of one review (design §7).")
+    per_review: JobBudget = Field(description="Limits of one review.")
     per_question: JobBudget = Field(description="Limits of one /ai-review ask answer.")
-    daily: DailyBudget = Field(description="Limits of one day, Tier 2 only (design §4.4).")
+    daily: DailyBudget = Field(description="Limits of one day, Tier 2 only.")
 
 
 class ConcurrencySettings(_Model):
@@ -442,19 +441,12 @@ class RetentionSettings(_Model):
 
 
 class TriggerSettings(_Model):
-    pipeline: PipelineTrigger = Field(
-        description="until_clear: review the first pipeline and while blocked; every_push; off (design §3.5)."
-    )
-    review_drafts: StrictBool = Field(description="Review draft MRs; false: the gate job fails on a draft.")
-    forks: ForkTrigger = Field(
-        description="MRs from forks: on_request, auto or off; always advisory (design §3.5)."
-    )
+    forks: ForkTrigger = Field(description="MRs from forks: on_request, auto or off; always advisory.")
 
 
 class InvestigationSettings(_Model):
     max_per_review: NonNegativeInt = Field(
-        description="Child agents one review may start to answer a question from the code (design §4.3); "
-        "0: none."
+        description="Child agents one review may start to answer a question from the code; 0: none."
     )
     parallel: PositiveInt = Field(description="Child agents running at the same time within one review.")
     max_turns: PositiveInt = Field(
@@ -503,20 +495,18 @@ class ReviewSettings(_Model):
     focus: tuple[Token, ...] = Field(
         description="What the review concentrates on, e.g. security, correctness."
     )
-    max_turns: PositiveInt = Field(
-        description="Tool rounds of the review agent before it must submit (design §4.3)."
-    )
+    max_turns: PositiveInt = Field(description="Tool rounds of the review agent before it must submit.")
     max_file_diff_lines: PositiveInt = Field(
         description="A file whose compressed diff is longer is sent as its change-map line only; the model "
         "can fetch its hunks."
     )
     max_review_diff_tokens: DiffTokens = Field(
         description="The review's first message (focus hunks and their context); auto = half the model's "
-        "context window. Larger: the riskiest hunks first, the review partial (design §4.3)."
+        "context window. Larger: the riskiest hunks first, the review partial."
     )
-    investigations: InvestigationSettings = Field(description="Child agents of the review (design §4.3).")
-    verify: VerifySettings = Field(description="How findings are grouped for verification (design §4.3).")
-    scope: ScopeSettings = Field(description="Limits of the scope step (design §4.3).")
+    investigations: InvestigationSettings = Field(description="Child agents of the review.")
+    verify: VerifySettings = Field(description="How findings are grouped for verification.")
+    scope: ScopeSettings = Field(description="Limits of reading outside the MR.")
     questions: QuestionLimits = Field(description="Limits of /ai-review ask questions and answers (Tier 2).")
 
     @property
@@ -526,7 +516,7 @@ class ReviewSettings(_Model):
 
 class GateSettings(_Model):
     mode: GateMode = Field(description="blocking: an open finding at or above fail_on fails the pipeline.")
-    fail_on: FailOn = Field(description="Lowest severity that blocks the pipeline (design §3.5).")
+    fail_on: FailOn = Field(description="Lowest severity that blocks the pipeline.")
 
     @property
     def fail_on_severity(self) -> Severity:
@@ -595,14 +585,17 @@ class DefaultsFile(_Model):
     """defaults.yaml — the installation's settings. Every section is required."""
 
     version: Literal[1] = Field(description="Format version of the file; 1.")
-    model: ModelSettings = Field(description="The one adapter and model of the installation (design §4.2).")
-    network: NetworkSettings = Field(description="Outbound network settings (design §8.1).")
-    projects: ProjectsSettings = Field(description="Which projects are reviewed (design §3.5).")
-    budget: BudgetSettings = Field(description="Token and time budgets (design §4.4, §7).")
+    model: ModelSettings = Field(
+        description="The one adapter and model of the installation. Required: there is no default adapter "
+        "or model; every installation chooses its own."
+    )
+    network: NetworkSettings = Field(description="Outbound network settings.")
+    projects: ProjectsSettings = Field(description="Which projects are reviewed.")
+    budget: BudgetSettings = Field(description="Token and time budgets.")
     concurrency: ConcurrencySettings = Field(description="How many jobs run at the same time (Tier 2).")
-    review_process: ReviewProcessSettings = Field(description="Limits of each review process (design §4.7).")
-    retention: RetentionSettings = Field(description="How long the service keeps data (Tier 2, design §4.8).")
-    triggers: TriggerSettings = Field(description="When reviews run; projects may override.")
+    review_process: ReviewProcessSettings = Field(description="Limits of each review process.")
+    retention: RetentionSettings = Field(description="How long the service keeps data (Tier 2).")
+    triggers: TriggerSettings = Field(description="Which MRs from forks are reviewed; projects may override.")
     review: ReviewSettings = Field(description="How reviews are done; projects may override.")
     gate: GateSettings = Field(description="When the pipeline is blocked; projects may override.")
     ignore: tuple[PathPattern, ...] = Field(
@@ -619,12 +612,6 @@ OPERATOR_ONLY_SECTIONS = frozenset(
 
 
 class TriggerOverrides(_Model):
-    pipeline: PipelineTrigger | None = Field(
-        default=None, description=TriggerSettings.model_fields["pipeline"].description
-    )
-    review_drafts: StrictBool | None = Field(
-        default=None, description=TriggerSettings.model_fields["review_drafts"].description
-    )
     forks: ForkTrigger | None = Field(
         default=None, description=TriggerSettings.model_fields["forks"].description
     )
@@ -742,7 +729,9 @@ class ProjectFile(_Model):
         default=None, description="Overrides of the installation's gate settings."
     )
     components: tuple[Component, ...] | None = Field(
-        default=None, description="Component map for the scope step; recommended for monorepos (design §4.3)."
+        default=None,
+        description="Which parts of a monorepo exist and depend on each other; triage uses it to find what "
+        "an MR affects. Recommended for monorepos.",
     )
     instructions: Annotated[StrictStr, AfterValidator(_instructions)] | None = Field(
         default=None, description="Plain-language team rules given to the reviewer."
@@ -825,13 +814,22 @@ _BETTER = {
 
 REPLACED_SETTINGS = {
     ("review", "batching"): "was replaced by review.max_turns, review.max_review_diff_tokens and "
-    "review.investigations when the review engine was redesigned (design §4.3): an MR is reviewed as a "
+    "review.investigations when the review engine was redesigned: an MR is reviewed as a "
     "whole, never in batches",
 }
 
 
+MODEL_REQUIRED = (
+    "is required: no model is chosen by default. Add a model section with the adapter ("
+    + ", ".join(ADAPTERS)
+    + "), its models and its connection, and the model endpoint's host in network.allowed_hosts"
+)
+
+
 def _message(error: Any, project_file: bool, path: FieldPath) -> str:
     kind = error["type"]
+    if kind == "missing" and tuple(path) == ("model",) and not project_file:
+        return MODEL_REQUIRED
     if kind == "extra_forbidden" and tuple(path) in REPLACED_SETTINGS:
         return REPLACED_SETTINGS[tuple(path)]  # type: ignore[index]
     if kind == "extra_forbidden" and project_file and len(path) == 1 and path[0] in OPERATOR_ONLY_SECTIONS:

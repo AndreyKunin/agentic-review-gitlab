@@ -92,7 +92,7 @@ def _investigating(answer_evidence: list[dict[str, Any]]) -> dict[str, Any]:
                 "review",
                 questions,
                 tool("read_file", path="services/pipeline/migrations/0001_init.py"),
-                tool("submit_review", findings=FINDINGS, what_changed="Exports by user and a status column."),
+                tool("submit_review", findings=FINDINGS),
             ),
             rule(
                 "investigate",
@@ -202,7 +202,7 @@ def test_f_cmp_04_a_file_over_the_line_limit_is_its_map_line_and_can_be_fetched(
                 rule(
                     "review",
                     tool("git_diff", path="services/pipeline/tables.py", hunks=[1]),
-                    tool("submit_review", findings=[], what_changed="Adds the row table."),
+                    tool("submit_review", findings=[]),
                 ),
             ]
         }
@@ -250,9 +250,7 @@ def test_f_lnt_01_no_formatting_or_naming_finding_is_published(env: Harness) -> 
     triage, _, _ = SCENARIO["rules"]
     reviewing = rule(
         "review",
-        tool(
-            "submit_review", findings=[*FINDINGS, style], what_changed="Exports by user and a status column."
-        ),
+        tool("submit_review", findings=[*FINDINGS, style]),
     )
     checking = rule(
         "verify",

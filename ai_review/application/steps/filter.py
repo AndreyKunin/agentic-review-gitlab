@@ -34,6 +34,7 @@ from ai_review.application.steps.model import (
     NoiseReason,
     PreparedReview,
 )
+from ai_review.application.steps.prepare import range_diff
 from ai_review.domain.diff import Hunk, HunkLine, parse_hunks, similarity, split_diff
 from ai_review.ports.workspace import Workspace
 
@@ -302,10 +303,8 @@ async def filter_and_compress(
     paths = sorted({p for f in shown for p in (f.path, f.old_path) if p})
     diffs, zero = {}, {}
     if paths:
-        diffs = split_diff(
-            (await workspace.diff(review.base_sha, review.head_sha, paths, 3, DIFF_BYTES)).text
-        )
-        zero = split_diff((await workspace.diff(review.base_sha, review.head_sha, paths, 0, DIFF_BYTES)).text)
+        diffs = split_diff(await range_diff(workspace, review, paths, 3, DIFF_BYTES))
+        zero = split_diff(await range_diff(workspace, review, paths, 0, DIFF_BYTES))
 
     # per file: hunks without whitespace-only changes, each from its enclosing function
     per_file: dict[str, list[Hunk]] = {}

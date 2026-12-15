@@ -11,20 +11,50 @@ missing" or "set to a state", so planning again after a crash mid-publish posts 
 - a thread the state does not know is adopted from its hidden details.
 
 People may reopen a thread the reviewer resolved, or one they accepted; the reviewer leaves it as they set it.
+
+**A person resolves an open finding's thread** (user decision 2026-12-09). The reviewer judges why
+(``steps/replies.py``) before it accepts the finding:
+
+- the person replied with a reason that holds → accepted, with a reply saying so;
+- the reason does not hold → the thread is reopened with the reviewer's reason, once: the reply carries
+  ``OBJECTION_MARKER``, and a person who resolves the thread again has the last word (accepted);
+- no reply → the thread is reopened with a request for the reason (``ASKED_MARKER``), each time;
+- no judgment yet (resolved while the review ran) → the finding stays open; the next review judges it.
+
+**A person replies in an open finding's thread without resolving it** (user decision 2026-12-12): the reviewer
+judges the reply the same way, while it is the thread's last word:
+
+- a reason that holds → accepted, the reply says so and resolves the thread;
+- a reason that does not hold → the thread stays open with the reviewer's answer (``rebutted``), which carries
+  ``OBJECTION_MARKER``: a person who then resolves the thread has the last word (accepted);
+- a reply that gives no reason why the finding needs no fix (a question, "will fix") → no answer.
+
+A deleted thread is accepted as before: there is nothing to reopen.
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from ai_review.application.steps.model import FindingData, Recheck
-from ai_review.domain.findings import FindingState, Severity
+from ai_review.application.steps.model import FindingData, Recheck, ReplyJudgment
+from ai_review.domain.findings import FindingState, Severity, brief_of
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import ReviewState, TrackedFinding, decode_finding_details
 from ai_review.ports.gitlab import BotThread
 
-type Change = Literal["new", "reappeared", "still_open", "fixed", "obsolete", "accepted", "unchanged"]
-type ReplyKind = Literal["fixed", "obsolete", "reappeared"]
+type Change = Literal[
+    "new", "reappeared", "still_open", "fixed", "obsolete", "accepted", "unchanged", "reopened"
+]
+# fixed / obsolete / placeholder / accepted: reply and resolve (accepted: resolved again — GitLab unresolves a
+# thread when a reply without "resolve" is published); reappeared / disputed / ask_reason: reply and reopen;
+# rebutted: reply only (an open thread's reply did not hold)
+type ReplyKind = Literal[
+    "fixed", "obsolete", "reappeared", "placeholder", "accepted", "disputed", "ask_reason", "rebutted"
+]
+
+OBJECTION_MARKER = "<!-- ai-review:objection -->"  # the reviewer disagreed with a person's reason, once
+ASKED_MARKER = "<!-- ai-review:asked -->"  # the reviewer asked why a thread was resolved
 
 
 @dataclass(frozen=True)
@@ -39,7 +69,10 @@ class ThreadRules:
 class ThreadReply:
     discussion_id: str
     finding_id: FindingId
-    kind: ReplyKind  # fixed / obsolete: reply and resolve; reappeared: reply and reopen
+    kind: ReplyKind
+    reason: str = (
+        ""  # the reviewer's reason (placeholder, accepted, disputed): model text, made safe when posted
+    )
 
 
 @dataclass(frozen=True)
@@ -99,12 +132,38 @@ def _tracked(finding: FindingData, *, has_thread: bool, state_changed_sha: str |
         evidence=finding.evidence,
         has_thread=has_thread,
         state_changed_sha=state_changed_sha,
+        brief=brief_of(finding.brief or finding.explanation_md),
+        found_sha=finding.commit,
     )
 
 
 def _accepted_by_person(thread: BotThread | None) -> bool:
     """A thread a person resolved, or deleted (no thread with the marker any more)."""
     return thread is None or (thread.resolved and not thread.resolved_by_bot)
+
+
+def objected(thread: BotThread) -> bool:
+    """The reviewer has already disagreed with a reason in this thread: a person's next resolve is final."""
+    return any(note.by_bot and OBJECTION_MARKER in note.body for note in thread.replies)
+
+
+_HIDDEN = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+def awaits_answer(thread: BotThread) -> bool:
+    """A person wrote the thread's last reply (hidden markers alone are no reply)."""
+    said = [note for note in thread.replies if _HIDDEN.sub("", note.body).strip()]
+    return bool(said) and not said[-1].by_bot
+
+
+def needs_judgment(tracked: TrackedFinding, thread: BotThread | None) -> bool:
+    """An open finding whose thread a person resolved, and the reviewer has not objected in it yet — or whose
+    open thread ends with a person's reply (user decision 2026-12-12)."""
+    if tracked.state is not FindingState.OPEN or not tracked.has_thread or thread is None:
+        return False
+    if thread.resolved:
+        return not thread.resolved_by_bot and not objected(thread)
+    return awaits_answer(thread)
 
 
 def plan_threads(
@@ -115,9 +174,11 @@ def plan_threads(
     rechecked: Sequence[Recheck],
     rules: ThreadRules,
     head_sha: str,
+    judgments: Sequence[ReplyJudgment] = (),
 ) -> ThreadPlan:
     by_thread = {t.finding_id: t for t in threads}
     rechecks = {r.id: r for r in rechecked}
+    judged = {j.id: j for j in judgments}
     result: dict[FindingId, TrackedFinding] = {}
     changes: dict[str, Change] = {}
     replies: list[ThreadReply] = []
@@ -129,8 +190,10 @@ def plan_threads(
         if posted.finding_id not in known:
             if not posted.resolved:
                 status = FindingState.OPEN
+            elif posted.resolved_by_bot and not posted.accepted:
+                status = FindingState.FIXED
             else:
-                status = FindingState.FIXED if posted.resolved_by_bot else FindingState.ACCEPTED
+                status = FindingState.ACCEPTED
             adopted = decode_finding_details(posted.body, posted.finding_id, status)
             if adopted is not None:
                 known[posted.finding_id] = adopted
@@ -139,21 +202,46 @@ def plan_threads(
         if tracked.state is not FindingState.OPEN:
             result[finding_id], changes[finding_id] = tracked, "unchanged"
             continue
+        judgment: ReplyJudgment | None = None
         if tracked.has_thread and _accepted_by_person(thread):
+            if thread is None or not needs_judgment(
+                tracked, thread
+            ):  # deleted, or resolved after an objection
+                result[finding_id], changes[finding_id] = (
+                    replace(tracked, state=FindingState.ACCEPTED),
+                    "accepted",
+                )
+                continue
+            judgment = judged.get(finding_id)
+        elif thread is not None and needs_judgment(tracked, thread):  # open, a person's reply unanswered
+            judgment = judged.get(finding_id)
+        if thread is not None and judgment is not None and judgment.outcome == "accepted":
             result[finding_id], changes[finding_id] = (
                 replace(tracked, state=FindingState.ACCEPTED),
                 "accepted",
             )
+            replies.append(ThreadReply(thread.discussion_id, finding_id, "accepted", judgment.reason))
             continue
         recheck = rechecks.get(finding_id)
-        if recheck is not None and recheck.status in ("fixed", "obsolete"):
+        if recheck is not None and recheck.status in ("fixed", "obsolete", "placeholder"):
             new_state = FindingState.FIXED if recheck.status == "fixed" else FindingState.OBSOLETE
             result[finding_id] = replace(tracked, state=new_state, state_changed_sha=head_sha)
-            changes[finding_id] = recheck.status
+            changes[finding_id] = "fixed" if recheck.status == "fixed" else "obsolete"
             if thread is not None and not thread.resolved:
-                replies.append(ThreadReply(thread.discussion_id, finding_id, recheck.status))
+                reason = recheck.reason if recheck.status == "placeholder" else ""
+                replies.append(ThreadReply(thread.discussion_id, finding_id, recheck.status, reason))
             continue
         line = recheck.line if recheck is not None and recheck.line is not None else tracked.line
+        if judgment is not None and thread is not None and not thread.resolved:  # an open thread's reply
+            result[finding_id], changes[finding_id] = replace(tracked, line=line), "still_open"
+            if judgment.outcome == "disputed":
+                replies.append(ThreadReply(thread.discussion_id, finding_id, "rebutted", judgment.reason))
+            continue
+        if judgment is not None and thread is not None:  # disputed, or resolved without a reason: reopened
+            result[finding_id], changes[finding_id] = replace(tracked, line=line), "reopened"
+            kind: ReplyKind = "disputed" if judgment.outcome == "disputed" else "ask_reason"
+            replies.append(ThreadReply(thread.discussion_id, finding_id, kind, judgment.reason))
+            continue
         if recheck is not None and thread is not None and thread.resolved_by_bot:
             # resolved as fixed by a review that crashed before saving, yet still in the code: reopen
             result[finding_id] = replace(tracked, line=line, state_changed_sha=head_sha)

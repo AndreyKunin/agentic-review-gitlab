@@ -6,11 +6,11 @@ before a submission is accepted, so a wrong path or an empty field goes back to 
 Secret values never appear here — only where a secret is and which rule found it.
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from ai_review.domain.findings import Finding, Severity, Side
+from ai_review.domain.findings import BRIEF_CHARS, Finding, Severity, Side
 from ai_review.domain.fingerprints import FindingId, check_evidence
 from ai_review.domain.scope import AffectedComponent, ExcludedComponent, Scope, is_clean_repository_path
 from ai_review.ports.llm import Usage
@@ -88,6 +88,11 @@ class OpenFinding(_Data):
     key: str
     evidence: str
     has_thread: bool
+    found_sha: str | None = None  # the commit it was raised on: the recheck shows that code too
+    # the finding as the reviewer posted it, and what people replied in its thread ("@user: text"): the
+    # recheck reads them (UAT 2026-12-12: a title and a one-line evidence were not enough)
+    note: str = ""
+    replies: tuple[str, ...] = ()
 
 
 class SecretLocation(_Data):
@@ -97,6 +102,7 @@ class SecretLocation(_Data):
     file: str
     line: int | None
     commit: str | None
+    placeholder: str | None = None  # why it looks like a placeholder (domain/placeholders.py): not raised
 
 
 # ── step 1: filter and compress (redesign, plan R1) ─────────────────────────
@@ -142,13 +148,18 @@ class CompressedChange(_Data):
 
 
 class PreparedReview(_Data):
-    kind: Literal["full", "re_review", "recheck_only"]
+    kind: Literal["full", "re_review", "repeat"]
     head_sha: str
     base_sha: str  # start of the review range
     merge_base: str
     target_sha: str
     changed_files: tuple[ChangedFileData, ...]  # in the review range, without ignored paths
     ignored_files: tuple[str, ...]
+    # a re-review: files changed since the last review only because the target branch was merged in — not
+    # part of the MR's own diff, so not reviewed
+    from_target: tuple[str, ...] = ()
+    # files the last review left unread (partial): in changed_files with their whole MR diff, merge_base..head
+    carried: tuple[str, ...] = ()
     open_findings: tuple[OpenFinding, ...]
     secrets: tuple[SecretLocation, ...]
     secret_detection_ran: bool
@@ -157,6 +168,11 @@ class PreparedReview(_Data):
     @property
     def changed_paths(self) -> frozenset[str]:
         return frozenset(f.path for f in self.changed_files)
+
+    def base_of(self, path: str) -> str:
+        """Where a file's reviewed diff starts: the merge base for a file carried from a partial review,
+        else the review range's start."""
+        return self.merge_base if path in self.carried else self.base_sha
 
 
 # ── step 1: scope ────────────────────────────────────────────────────────────
@@ -314,7 +330,7 @@ class TriageResult(_Data):
 
 # ── step 3: gather context (redesign, plan R3) ───────────────────────────────
 
-ContextKind = Literal["function", "definition", "callers", "outline", "lines"]
+ContextKind = Literal["function", "definition", "callers", "outline", "lines", "finding"]
 
 
 class ContextItem(_Data):
@@ -329,6 +345,8 @@ class GatheredContext(_Data):
 
     items: tuple[ContextItem, ...]
     notes: tuple[str, ...] = ()  # requests that found nothing, were refused or were cut
+    # a re-review: each open finding with the MR's change around it (or the code at the head)
+    findings: tuple[ContextItem, ...] = ()
 
 
 class TokenEstimate(_Data):
@@ -339,7 +357,15 @@ class TokenEstimate(_Data):
 # ── steps 3 and 4: candidates ────────────────────────────────────────────────
 
 
+def _brief_required(schema: dict[str, Any]) -> None:
+    # Listed as required so models write it; one that leaves it out still parses: the summary note then
+    # takes the start of the explanation (domain.findings.brief_of).
+    schema.setdefault("required", []).append("brief")
+
+
 class CandidateSubmission(_Data):
+    model_config = ConfigDict(extra="forbid", frozen=True, json_schema_extra=_brief_required)
+
     severity: SeverityName = Field(description="critical, high, medium or low — see the severity rules.")
     category: Text = Field(max_length=64, description="e.g. security, correctness, api-compatibility.")
     file: CleanPath = Field(description="Repository-relative path of the file the problem is in.")
@@ -349,6 +375,12 @@ class CandidateSubmission(_Data):
     )
     title: Text = Field(max_length=200, description="One line naming the problem.")
     explanation_md: Text = Field(max_length=4000, description="Why it is a problem and what can go wrong.")
+    brief: str = Field(
+        default="",
+        max_length=BRIEF_CHARS,
+        description="Two or three plain sentences for the summary note, readable without the code: what is "
+        "wrong and what it can cause.",
+    )
     evidence: Annotated[str, AfterValidator(_evidence)] = Field(
         max_length=2000, description="The exact code that shows the problem, copied from the diff or file."
     )
@@ -375,10 +407,13 @@ class FindingData(_Data):
     suggestion: str | None
     rule_id: str | None
     source: str  # "batch 3", "cross-component", "secret detection"
+    brief: str = ""  # the model's 2-3 sentences for the summary note; "" when it wrote none
+    commit: str | None = None  # the commit whose code it is about: set by verify, or the scanner's commit
 
     @classmethod
-    def of(cls, finding: Finding, source: str) -> FindingData:
+    def of(cls, finding: Finding, source: str, brief: str = "") -> FindingData:
         return cls(
+            brief=brief,
             id=finding.id,
             severity=finding.severity.value,
             category=finding.category,
@@ -409,7 +444,7 @@ class FindingData(_Data):
             suggestion=item.suggestion if item.suggestion and item.suggestion.strip() else None,
             rule_id=item.rule_id.strip() if item.rule_id and item.rule_id.strip() else None,
         )
-        return cls.of(finding, source)
+        return cls.of(finding, source, " ".join(item.brief.split()))
 
     def finding(self) -> Finding:
         return Finding(
@@ -490,14 +525,10 @@ class ReviewSubmission(_Data):
     findings: list[CandidateSubmission] = Field(
         max_length=50, description="The problems found; may be empty."
     )
-    what_changed: Text = Field(
-        max_length=3000, description="What the MR changes, for the summary note (Markdown, a few sentences)."
-    )
 
 
 class ReviewResult(_Data):
     candidates: tuple[FindingData, ...]
-    what_changed: str
     first_message_tokens: int  # what the review's first message weighs (characters ÷ 4)
     not_read: tuple[str, ...] = ()  # focus files left out because the MR is too large to read whole (D2)
     usage: UsageData = UsageData()  # the review's conversation and its child agents
@@ -540,7 +571,8 @@ class Rejection(_Data):
 
 class Recheck(_Data):
     id: str
-    status: Literal["still_present", "fixed", "obsolete"]
+    # placeholder: a secret-detection finding whose value looks like a placeholder (decided by code)
+    status: Literal["still_present", "fixed", "obsolete", "placeholder"]
     line: int | None
     reason: str
 
@@ -552,14 +584,6 @@ class VerifyResult(_Data):
     usage: UsageData = UsageData()
     unverified: tuple[str, ...] = ()  # candidates left out: the review's limit was reached before their check
     unrechecked: tuple[str, ...] = ()  # open findings kept open without a recheck, for the same reason
-
-
-# ── step 6: summarise ────────────────────────────────────────────────────────
-
-
-class SummaryResult(_Data):
-    what_changed: str
-    usage: UsageData = UsageData()
 
 
 # ── the whole engine ─────────────────────────────────────────────────────────
@@ -582,11 +606,45 @@ class ExpansionData(_Data):
     allowed: bool
 
 
+# ── people's reasons for resolving a thread (steps/replies.py) ─────────────
+
+
+class ItemJudgment(_Data):
+    id: Text = Field(max_length=20, description="The thread's label, e.g. R1.")
+    verdict: Literal["valid", "invalid", "no_claim"] = Field(
+        description="valid: the reason shows the finding needs no fix (not a real problem, already handled, "
+        "or an accepted trade-off the team's rules allow); invalid: the problem stands; no_claim: the "
+        "replies do not say the finding needs no fix (a question, a promise to fix it)."
+    )
+    reason: Text = Field(
+        max_length=800, description="Why, in one or two sentences, for the people in the thread."
+    )
+
+
+class JudgmentsSubmission(_Data):
+    judgments: list[ItemJudgment] = Field(max_length=100, description="One per thread (R1, R2, ...).")
+
+
+class ReplyJudgment(_Data):
+    """What the reviewer decided about a thread a person resolved, or replied in (user decision
+    2026-12-12)."""
+
+    id: str  # the finding
+    # no_reason: resolved without a reply; no_claim: an open thread's reply gives no reason (no answer)
+    outcome: Literal["accepted", "disputed", "no_reason", "no_claim"]
+    reason: str = ""
+
+
+class RepliesResult(_Data):
+    judgments: tuple[ReplyJudgment, ...] = ()
+    usage: UsageData = UsageData()
+    calls: int = 0
+
+
 class EngineResult(_Data):
     prepared: PreparedReview
     scope: ScopeResult | None  # None: recheck only
     verify: VerifyResult
-    summary: SummaryResult
     usage: UsageData
     partial: PartialReview | None = None
     expansions: tuple[ExpansionData, ...] = ()
@@ -594,3 +652,5 @@ class EngineResult(_Data):
     review: ReviewResult | None = None
     investigations: tuple[InvestigationData, ...] = ()  # child agents (plan R5)
     filtered: tuple[FilteredFile, ...] = ()  # step 1's noise and the project's ignored files (summary note)
+    replies: RepliesResult = RepliesResult()  # people's reasons for resolving threads, judged
+    unread: tuple[str, ...] = ()  # files this review could not read closely: the next review reads them

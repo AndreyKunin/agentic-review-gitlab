@@ -58,19 +58,16 @@ class ReviewConfig:
 
 @dataclass(frozen=True, kw_only=True)
 class GateConfig:
-    """What a gate check decides with (design §3.5): project switches, triggers and the gate settings."""
+    """What a gate check decides with (design §3.5): project switches, forks and the gate settings."""
 
     enabled: bool  # the project's switch, or projects.enabled_by_default
     external_processing_allowed: bool  # external_processing is not "forbidden"
-    pipeline: str  # triggers.pipeline: until_clear | every_push | off
-    review_drafts: bool  # triggers.review_drafts
     forks: str  # triggers.forks: on_request | auto | off
     mode: str  # gate.mode: blocking | advisory
     fail_on: Severity  # gate.fail_on
     severity_threshold: Severity  # review.severity_threshold
     max_inline_comments: int  # review.max_inline_comments
     focus: tuple[str, ...]  # review.focus
-    skip: bool  # the MR carries the ai-review::skip label
 
     @property
     def blocking(self) -> bool:
@@ -129,47 +126,4 @@ class MrSettingsProvider(Protocol):
 
     async def for_mr(self, mr: MrSnapshot, *, full: bool = False) -> MrSettings:
         """Raises ``SettingsInvalid`` for an invalid project file, ``GitLabError`` when it cannot be read."""
-        ...
-
-
-# ── reconfiguration (Tier 2, design §5.4; plan step 16 part A) ───────────────
-
-
-@dataclass(frozen=True)
-class ConfigProblem:
-    """One reason a candidate defaults.yaml is refused: where (field, line) and what — never a value."""
-
-    field: str
-    line: int | None
-    message: str
-
-    def __str__(self) -> str:
-        where = f"line {self.line}: " if self.line is not None else ""
-        return f"{where}'{self.field}' {self.message}" if self.field else f"{where}{self.message}"
-
-
-class CandidateChecker(Protocol):
-    """Whether a new defaults.yaml can be applied — checked before it is stored (a dry run)."""
-
-    async def check(self, content: bytes) -> list[ConfigProblem]:
-        """Every problem: the schema, then what starting with it needs (its secrets from its provider, the
-        model adapter's environment). Empty when it can be applied."""
-        ...
-
-    def summary(self, old: bytes, new: bytes) -> str:
-        """The changed settings in one line, e.g. ``budget.daily.max_input_tokens: 25000000 → 40000000``."""
-        ...
-
-
-class RevisionUnavailable(Exception):
-    """A revision's file is missing from the volume or does not match its digest."""
-
-
-class RevisionFiles(Protocol):
-    """The revisions' files on the volume (``adapters/config/store.py``)."""
-
-    def write(self, revision: int, content: bytes) -> None: ...
-
-    def read(self, revision: int, sha256: str) -> bytes:
-        """Raises ``RevisionUnavailable``."""
         ...

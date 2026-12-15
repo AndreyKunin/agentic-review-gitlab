@@ -24,7 +24,9 @@ from ai_review.domain.review_state import (
     StateBlockMissing,
     StateBlockUnreadable,
     TrackedFinding,
+    decode_finding_details,
     decode_state_block,
+    encode_finding_details,
     encode_state_block,
     find_finding_markers,
     finding_marker,
@@ -204,6 +206,8 @@ def test_accepted_finding_must_have_had_a_thread() -> None:
         ({"evidence": " \n"}, "evidence"),
         ({"file": "../x.py"}, "path"),
         ({"state_changed_sha": "XYZ1234"}, "sha"),
+        ({"brief": "two\nlines"}, "brief"),
+        ({"brief": "x" * 601}, "brief"),
     ],
 )
 def test_tracked_finding_validation(overrides: dict[str, Any], message: str) -> None:
@@ -371,3 +375,139 @@ def test_decoded_ids_are_finding_ids() -> None:
     result = decode_state_block(encode_state_block(_state()))
     assert isinstance(result, StateBlockFound)
     assert set(result.state.findings) == {FindingId(ID), FindingId(FIXED_ID)}
+
+
+# ── files a partial review left unread (user decision 2026-12-09) ────────────
+
+
+def _with_unread(*paths: str) -> ReviewState:
+    s = _state()
+    return ReviewState(
+        gate=s.gate, gate_sha=s.gate_sha, last_reviewed_sha=s.last_reviewed_sha, findings=s.findings,
+        unread=paths,
+    )  # fmt: skip
+
+
+def test_unread_files_round_trip_and_are_written_only_when_there_are_some() -> None:
+    state = _with_unread("services/a.py", "docs/b.md")
+    encoded = encode_state_block(state)
+    assert '"unread":["services/a.py","docs/b.md"]' in encoded
+    assert decode_state_block(encoded) == StateBlockFound(state=state)
+    assert '"unread"' not in encode_state_block(_state())  # a reader of the older block format still reads it
+
+
+def test_a_block_without_unread_reads_as_none() -> None:
+    payload = json.loads(encode_state_block(_state())[len("<!-- ai-review:state ") : -len(" -->")])
+    assert "unread" not in payload
+    found = decode_state_block(f"<!-- ai-review:state {json.dumps(payload)} -->")
+    assert isinstance(found, StateBlockFound) and found.state.unread == ()
+
+
+@pytest.mark.parametrize(
+    ("unread", "reason"),
+    [
+        ("a.py", "unread: not a list of paths"),
+        ([1], "unread: not a list of paths"),
+        (["../etc/passwd"], "inconsistent state"),
+        (["a.py", "a.py"], "inconsistent state"),
+    ],
+)
+def test_a_bad_unread_list_makes_the_block_unreadable(unread: Any, reason: str) -> None:
+    payload = json.loads(encode_state_block(_state())[len("<!-- ai-review:state ") : -len(" -->")])
+    payload["unread"] = unread
+    found = decode_state_block(f"<!-- ai-review:state {json.dumps(payload)} -->")
+    assert isinstance(found, StateBlockUnreadable) and found.reason.startswith(reason)
+
+
+def test_unread_is_capped() -> None:
+    from ai_review.domain.review_state import MAX_UNREAD
+
+    with pytest.raises(ValueError, match="more than"):
+        _with_unread(*(f"f{n}.py" for n in range(MAX_UNREAD + 1)))
+
+
+# ── a finding's brief (user decision 2026-12-09) ─────────────────────────────
+
+
+def test_a_brief_round_trips_and_is_written_only_when_there_is_one() -> None:
+    briefed = _open_finding(
+        brief="The id comes from the query string. Anyone can read another user's export."
+    )
+    state = ReviewState(
+        gate=GateState.BLOCKED, gate_sha="9f3c2a1", last_reviewed_sha="9f3c2a1", findings={ID: briefed}
+    )
+    encoded = encode_state_block(state)
+    assert '"brief":"The id comes' in encoded
+    assert decode_state_block(encoded) == StateBlockFound(state=state)
+    assert '"brief"' not in encode_state_block(_state())  # none: the block is as an older reviewer wrote it
+
+
+def test_a_block_written_before_briefs_reads_with_empty_briefs() -> None:
+    found = decode_state_block(_block(_payload()))
+    assert isinstance(found, StateBlockFound) and {f.brief for f in found.state.findings.values()} == {""}
+
+
+def test_a_brief_that_is_not_text_makes_the_block_unreadable() -> None:
+    payload = _payload()
+    payload["findings"][ID]["brief"] = 7
+    found = decode_state_block(_block(payload))
+    assert isinstance(found, StateBlockUnreadable) and found.reason == f"findings.{ID}.brief: not a string"
+
+
+# ── where the last review's diff started (user decision 2026-12-12) ──────────
+
+
+def _with_base(base: str | None) -> ReviewState:
+    s = _state()
+    return ReviewState(
+        gate=s.gate, gate_sha=s.gate_sha, last_reviewed_sha=s.last_reviewed_sha, findings=s.findings,
+        last_reviewed_base=base,
+    )  # fmt: skip
+
+
+def test_the_last_reviews_base_round_trips_and_is_written_only_when_known() -> None:
+    """Review now on an already reviewed commit reviews that range again: the state keeps where it began."""
+    state = _with_base("1a2b3c4")
+    encoded = encode_state_block(state)
+    assert '"last_reviewed_base":"1a2b3c4"' in encoded
+    assert decode_state_block(encoded) == StateBlockFound(state=state)
+    assert '"last_reviewed_base"' not in encode_state_block(_state())  # an older reader still reads it
+
+
+def test_a_block_without_the_base_reads_as_unknown() -> None:
+    found = decode_state_block(encode_state_block(_state()))
+    assert isinstance(found, StateBlockFound) and found.state.last_reviewed_base is None
+
+
+def test_a_bad_base_makes_the_block_unreadable() -> None:
+    payload = json.loads(encode_state_block(_state())[len("<!-- ai-review:state ") : -len(" -->")])
+    payload["last_reviewed_base"] = "not a sha"
+    found = decode_state_block(f"<!-- ai-review:state {json.dumps(payload)} -->")
+    assert isinstance(found, StateBlockUnreadable) and found.reason.startswith("inconsistent state")
+
+
+# ── the commit a finding was raised on (UAT 2026-12-13) ──────────────────────
+
+
+def test_the_commit_a_finding_was_raised_on_round_trips_and_is_written_only_when_known() -> None:
+    """A recheck reads that commit's code: Secret Detection names the commit that added a secret."""
+    found = _open_finding(found_sha="8f583ad66b2b")
+    state = ReviewState(
+        gate=GateState.BLOCKED, gate_sha="9f3c2a1", last_reviewed_sha="9f3c2a1", findings={ID: found}
+    )
+    encoded = encode_state_block(state)
+    assert '"found_sha":"8f583ad66b2b"' in encoded
+    assert decode_state_block(encoded) == StateBlockFound(state=state)
+    assert '"found_sha"' not in encode_state_block(_state())  # an older reader still reads it
+    # a lost state block rebuilt from the threads keeps it too
+    rebuilt = decode_finding_details(encode_finding_details(found), ID, FindingState.OPEN)
+    assert rebuilt is not None and rebuilt.found_sha == "8f583ad66b2b"
+    older = decode_finding_details(encode_finding_details(_open_finding()), ID, FindingState.OPEN)
+    assert older is not None and older.found_sha is None
+
+
+def test_a_bad_found_commit_makes_the_block_unreadable() -> None:
+    payload = _payload()
+    payload["findings"][ID]["found_sha"] = "not a sha"
+    found = decode_state_block(_block(payload))
+    assert isinstance(found, StateBlockUnreadable) and found.reason.startswith(f"findings.{ID}")

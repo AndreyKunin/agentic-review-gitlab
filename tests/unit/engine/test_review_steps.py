@@ -8,7 +8,7 @@ from typing import Any
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.application.budget_guard import ReviewLimitReached
-from ai_review.application.review_orchestrator import NOTHING_NEW, MemoryStepCache, digest, run_whole_review
+from ai_review.application.review_orchestrator import MemoryStepCache, digest, run_whole_review
 from ai_review.application.steps.model import (
     ComponentData,
     FindingData,
@@ -56,7 +56,7 @@ def data(**changes: Any) -> FindingData:
         explanation_md=values["explanation_md"],
         evidence=values["evidence"],
         suggestion=None,
-        rule_id=None,
+        rule_id=values.get("rule_id"),
     )
     return FindingData.of(finding, values.get("source", "review"))
 
@@ -96,8 +96,15 @@ def test_duplicates_keep_the_highest_severity_and_first_source() -> None:
 
 
 async def _verify(context: Any, prepared: PreparedReview, candidates: list[FindingData], **options: Any):  # type: ignore[no-untyped-def]
-    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set()} | options
-    return await verify(context, prepared, candidates, values["secret_findings"], values["tracked_ids"])
+    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set(), "placeholders": None} | options
+    return await verify(
+        context,
+        prepared,
+        candidates,
+        values["secret_findings"],
+        values["tracked_ids"],
+        values["placeholders"],
+    )
 
 
 def verdicts(*items: tuple[str, str, str, str], rechecks: list[dict[str, Any]] | None = None) -> Any:
@@ -108,7 +115,7 @@ def verdicts(*items: tuple[str, str, str, str], rechecks: list[dict[str, Any]] |
     )
 
 
-async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
+async def test_verify_confirms_keeps_the_higher_severity_rejects_and_filters_in_one_call(
     make_context: MakeContext, repo: Path
 ) -> None:
     prepared = await _prepared(repo)
@@ -130,7 +137,7 @@ async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
             ("C1", "confirmed", "critical", "Real."),
             ("C2", "confirmed", "medium", "Internal only."),
             ("C3", "rejected", "low", "Intended."),
-            ("C4", "confirmed", "critical", "Worse than said."),  # never raised
+            ("C4", "confirmed", "critical", "Worse than said."),  # raised (defect 2026-12-11)
             ("C5", "confirmed", "critical", "Real."),
         )
     )
@@ -140,10 +147,11 @@ async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
         [real, lowered, doubtful, raised, outside, old_side, tracked],
         tracked_ids={tracked.id},
     )
+    # the higher of the two judgments counts: a doubt never takes a finding below the gate (2026-12-11)
     assert {f.title: f.severity for f in outcome.confirmed} == {
         "SQL built by concatenation": "critical",
-        "Query id": "medium",
-        "Try": "medium",
+        "Query id": "critical",
+        "Try": "critical",
         "Old line": "critical",
     }
     assert {r.id: r.reason for r in outcome.rejected} == {
@@ -157,6 +165,35 @@ async def test_verify_confirms_lowers_rejects_and_filters_in_one_call(
     assert "## New findings to check\n### C1\n" in text and "### C5\n" in text and "Readme" not in text
     assert "Code (head):\n    1 def find_user(conn, user_id):" in text  # the code around it is given
     assert "Code (base):" in text  # the old side's code is from the start of the range
+    # each records the commit whose code it is about, for later rechecks (UAT 2026-12-13)
+    commits = {f.title: f.commit for f in outcome.confirmed}
+    assert commits["Old line"] == prepared.base_of(old_side.file)
+    assert {commits[t] for t in ("SQL built by concatenation", "Query id", "Try")} == {prepared.head_sha}
+
+
+async def test_the_verifier_judges_rule_findings_by_the_team_s_rules(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """A finding under a team rule (rule_id) is checked against that rule: without the rules the verifier
+    rejects a rule breach that is not a bug, such as a missing test, as a matter of taste."""
+    prepared = await _prepared(repo)
+    finding = data(rule_id="TEST-1", severity="medium", title="Fix without a regression test")
+    rules = "TEST-1 A bug fix without a test that fails without the fix."
+    adapter = ScriptedAdapter(verdicts(("C1", "confirmed", "medium", "Breaks TEST-1.")))
+    context = make_context(adapter, config=sample_config(instructions=rules))
+    await _verify(_with_scope(context, prepared), prepared, [finding])
+    (request,) = adapter.requests
+    assert rules in request.system
+    assert "Rule: TEST-1" in request.messages[0].text
+
+
+async def test_without_team_rules_the_verifier_gets_none(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    adapter = ScriptedAdapter(verdicts(("C1", "confirmed", "critical", "Real.")))
+    context = make_context(adapter, config=sample_config(instructions=None))
+    await _verify(_with_scope(context, prepared), prepared, [data()])
+    (request,) = adapter.requests
+    assert "The team's rules" not in request.system
 
 
 async def test_many_findings_are_checked_in_groups(make_context: MakeContext, repo: Path) -> None:
@@ -274,6 +311,97 @@ async def test_rechecking_open_findings(make_context: MakeContext, repo: Path) -
     assert request.model == "v" and "## Earlier findings to recheck\n### O1\n" in request.messages[0].text
 
 
+async def test_a_recheck_shows_the_finding_as_posted_and_the_replies(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """UAT 2026-12-12: the model rechecked 11 Secret Detection findings from their title and a one-line
+    evidence, was told their code had changed, and called them obsolete at the commit they were raised on. It
+    now reads the finding as posted and what people replied, and no premise is stated."""
+    prepared = await _prepared(repo)
+    secret = _open(
+        "services/pipeline/db.py", "AWS Access Key ID in services/pipeline/db.py line 2, commit abc"
+    ).model_copy(
+        update={
+            "note": "GitLab Secret Detection found a secret. It is in the Git history even if a later commit "
+            "removes it.",
+            "replies": ("@dev: This is a fake generated test key.",),
+        }
+    )
+    prepared = prepared.model_copy(update={"open_findings": (secret,)})
+    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    await _verify(_with_scope(make_context(adapter), prepared), prepared, [])
+    (request,) = adapter.requests
+    sent = request.messages[0].text
+    assert "It is in the Git history even if a later commit removes it." in sent
+    assert "@dev: This is a fake generated test key." in sent
+    assert "whose code changed" not in request.system and "[REDACTED: <rule>]" in request.system
+
+
+FIXTURE = "ITEM = {\n    'extract': load_fixture('key'),\n}\n"
+
+
+async def test_a_recheck_reads_the_code_the_finding_was_raised_on_and_where_it_is_now(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """UAT 2026-12-13: Secret Detection raised a secret on line 142 of the commit that added it; at the head
+    the line had moved to 208. The recheck showed the model only the head's line 142, which held no key, the
+    model called the finding fixed, and the next review raised it again ("Reappeared")."""
+    found = git_commits.commit(repo, "planted", {"tests/fixture.py": FIXTURE})
+    moved = "".join(f"# note {n}\n" for n in range(200)) + FIXTURE  # the line is 202 now
+    git_commits.commit(repo, "planted", {"tests/fixture.py": moved})
+    prepared = await _prepared(repo)
+    finding = _open("tests/fixture.py", f"Rule in tests/fixture.py line 2, commit {found[:12]}").model_copy(
+        update={"found_sha": found}
+    )
+    prepared = prepared.model_copy(update={"open_findings": (finding,)})
+    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    await _verify(_with_scope(make_context(adapter), prepared), prepared, [])
+    (request,) = adapter.requests
+    sent = request.messages[0].text
+    assert f"Code (commit {found[:12]}, where it was found):\n" in sent
+    assert "    2     'extract': load_fixture('key')," in sent
+    assert "Code (head, now):\n" in sent and "  202     'extract': load_fixture('key')," in sent
+
+
+async def test_a_recheck_on_the_commit_it_was_raised_on_shows_the_code_once(
+    make_context: MakeContext, repo: Path
+) -> None:
+    prepared = await _prepared(repo)
+    finding = _open("services/pipeline/db.py", "old code that is not there").model_copy(
+        update={"found_sha": prepared.head_sha}
+    )
+    prepared = prepared.model_copy(update={"open_findings": (finding,)})
+    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    await _verify(_with_scope(make_context(adapter), prepared), prepared, [])
+    sent = adapter.requests[0].messages[0].text
+    assert sent.count("\nCode ") == 1 and "Code (head):\n" in sent
+
+
+async def test_an_open_secret_that_now_looks_like_a_placeholder_is_resolved_by_code(
+    make_context: MakeContext, repo: Path
+) -> None:
+    prepared = await _prepared(repo)
+    secret = _open(
+        "services/pipeline/db.py", "AWS access token in services/pipeline/db.py line 2, commit abc"
+    )
+    other = _open("services/pipeline/db.py", "still another secret").model_copy(update={"id": "F-0000000d"})
+    prepared = prepared.model_copy(update={"open_findings": (secret, other)})
+    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    outcome = await _verify(
+        _with_scope(make_context(adapter), prepared), prepared, [],
+        placeholders={secret.id: "the value contains 'EXAMPLE'"},
+    )  # fmt: skip
+    assert {r.id: (r.status, r.reason) for r in outcome.rechecked} == {
+        secret.id: ("placeholder", "the value looks like a placeholder: the value contains 'EXAMPLE'"),
+        other.id: ("still_present", "r"),
+    }
+    (request,) = adapter.requests  # only the other finding went to the model
+    assert (
+        "still another secret" in request.messages[0].text
+        and "AWS access token" not in request.messages[0].text
+    )
+
+
 async def test_a_failed_recheck_keeps_the_finding_open(make_context: MakeContext, repo: Path) -> None:
     prepared = await _prepared(repo)
     finding = _open("services/pipeline/db.py", "not there any more")
@@ -301,7 +429,7 @@ def _routes(**overrides: Any) -> dict[str, list[Any]]:
                 summary="Adds a query.",
             )
         ],
-        "review": [submitting("submit_review", findings=[candidate()], what_changed="Adds exports.")],
+        "review": [submitting("submit_review", findings=[candidate()])],
         "verify": [verdicts(("C1", "confirmed", "critical", "Real."))],
     }
     return routes | overrides
@@ -319,7 +447,9 @@ async def _run(repo: Path, adapter: ScriptedAdapter, head: str = "planted", **op
     )
 
 
-async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
+async def test_a_rerun_without_new_commits_reviews_the_range_again_and_rechecks(repo: Path) -> None:
+    """User decision 2026-12-13: a rerun on the same commit reviews the last range again (before: it only
+    rechecked, with no triage and no review)."""
     head = git_commits.sha_of(repo, "refs/heads/planted")
     evidence = 'conn.execute("SELECT'
     finding = TrackedFinding(
@@ -334,9 +464,9 @@ async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
     )  # fmt: skip
     adapter = ScriptedAdapter(routes=_routes())
     outcome = await _run(repo, adapter, state=state)
-    assert outcome.prepared.kind == "recheck_only" and outcome.scope is None and outcome.triage is None
-    assert [r.status for r in outcome.verify.rechecked] == ["still_present"]
-    assert adapter.requests == [] and outcome.summary.what_changed == NOTHING_NEW
+    assert outcome.prepared.kind == "repeat" and outcome.triage is not None
+    assert [r.status for r in outcome.verify.rechecked] == ["still_present"]  # its code is unchanged
+    assert adapter.requests != []
 
 
 async def test_a_changed_setting_invalidates_saved_steps(repo: Path) -> None:
@@ -346,6 +476,34 @@ async def test_a_changed_setting_invalidates_saved_steps(repo: Path) -> None:
     before = len(adapter.requests)
     await _run(repo, adapter, cache=cache, config=sample_config(focus=("performance",)))
     assert len(adapter.requests) == 2 * before  # every step ran again
+
+
+async def test_a_step_saved_by_an_older_version_runs_again(repo: Path) -> None:
+    # a review saved before "what_changed" left the review's output (2026-12-09) must not fail a retry
+    cache = MemoryStepCache()
+    adapter = ScriptedAdapter(routes=_routes())
+    await _run(repo, adapter, cache=cache)
+    before = len(adapter.requests)
+    for key, (saved_digest, output) in list(cache.rows.items()):
+        cache.rows[key] = (saved_digest, {**output, "what_changed": "an older field"})
+    await _run(repo, adapter, cache=cache)
+    assert len(adapter.requests) == 2 * before  # each step ran again instead of failing the review
+
+
+def test_the_review_asks_for_a_brief_and_takes_a_submission_without_one() -> None:
+    from ai_review.adapters.tools.submit_tools import SubmitTool
+    from ai_review.application.steps.model import CandidateSubmission, ReviewSubmission
+
+    schema = SubmitTool("submit_review", "d", ReviewSubmission).spec.input_schema
+    item = schema["properties"]["findings"]["items"]
+    assert "brief" in item["required"] and "brief" in item["properties"]  # models are told to write one
+    assert "what_changed" not in schema["properties"]
+    parsed = CandidateSubmission.model_validate(candidate())  # one that leaves it out is still taken
+    assert parsed.brief == ""
+    briefed = FindingData.from_submission(
+        CandidateSubmission.model_validate(candidate(brief=" Two\n sentences.  Here. ")), "review"
+    )
+    assert briefed.brief == "Two sentences. Here."
 
 
 def test_digests_are_stable_and_sensitive() -> None:
@@ -386,3 +544,31 @@ async def test_a_fixed_finding_that_comes_back_is_confirmed_again(repo: Path) ->
     )
     outcome = await _run(repo, adapter, state=state, config=dataclasses.replace(sample_config(), full=True))
     assert [f.id for f in outcome.verify.confirmed] == [known.id]
+
+
+async def test_a_re_review_sends_the_new_commits_and_the_open_findings_code(repo: Path) -> None:
+    """User decision 2026-12-09: after new commits, the review reads them and the open findings' changes, not
+    the whole MR again."""
+    from ai_review.domain.fingerprints import fingerprint
+
+    last = git_commits.sha_of(repo, "refs/heads/planted")
+    git_commits.commit(repo, "planted", {"services/pipeline/later.py": "x = 1\n"})
+    evidence = 'conn.execute("SELECT'
+    finding = TrackedFinding(
+        severity=Severity.CRITICAL, state=FindingState.OPEN, file="services/pipeline/db.py", line=2,
+        title="SQL", key="security", evidence=evidence, has_thread=False, state_changed_sha=None,
+    )  # fmt: skip
+    state = ReviewState(
+        gate=GateState.BLOCKED, gate_sha=last, last_reviewed_sha=last,
+        findings={fingerprint(finding.file, finding.key, evidence): finding},
+    )  # fmt: skip
+    adapter = ScriptedAdapter(routes=_routes())
+    outcome = await _run(repo, adapter, state=state)
+    assert outcome.prepared.kind == "re_review"
+    assert [f.path for f in outcome.prepared.changed_files] == ["services/pipeline/later.py"]
+    (review,) = adapter.step_requests("review")
+    sent = review.messages[0].text
+    assert sent.startswith("## Re-review\nThis is a re-review.")
+    assert "### open finding " in sent and "[critical] SQL — services/pipeline/db.py:2" in sent
+    assert "services/pipeline/later.py" in sent.split("## Every change since the last review")[1]
+    assert "routes/exports.py" not in sent  # the MR's earlier, already reviewed change is not sent

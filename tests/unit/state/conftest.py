@@ -11,7 +11,7 @@ import pytest
 
 from ai_review.adapters.state.sqlite import SqliteStateStore
 from ai_review.ports.gitlab import MrRef
-from ai_review.ports.state import NewConfigRevision, NewReview, ReviewKind, Trigger
+from ai_review.ports.state import NewReview, ReviewKind, Trigger
 
 MR = MrRef(project_id=4211, mr_iid=57)
 OTHER_MR = MrRef(project_id=4211, mr_iid=58)
@@ -40,8 +40,7 @@ def now() -> Now:
 @pytest.fixture
 async def store(tmp_path: Path, now: Now) -> AsyncIterator[SqliteStateStore]:
     async with SqliteStateStore(tmp_path / "ai-review.db", now=now) as opened:
-        await opened.add_config_revision(NewConfigRevision(content_sha256="0" * 64, submitted_by="seed"))
-        await opened.activate_config_revision(1)
+        await opened.record_config("0" * 64)
         yield opened
         assert await opened.integrity_check() == []
 

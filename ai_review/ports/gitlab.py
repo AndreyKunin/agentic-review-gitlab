@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 from ai_review.domain.fingerprints import FindingId
-from ai_review.domain.review_state import ReviewState, StateBlockResult
+from ai_review.domain.review_state import ACCEPTED_MARKER, ReviewState, StateBlockResult
 from ai_review.domain.secrets import SecretValue
 
 # Access levels as GitLab reports them (recorded: Developer 30, Owner 50).
@@ -79,8 +79,6 @@ class MrSnapshot:
     target_branch: str
     head_sha: str
     diff_refs: DiffRefs | None  # None right after the MR is created: GitLab fills it in asynchronously
-    draft: bool
-    labels: tuple[str, ...]
     state: str
     author_username: str
     web_url: str
@@ -112,6 +110,15 @@ class NoteRef:
 
 
 @dataclass(frozen=True)
+class ThreadNote:
+    """A reply in one of the reviewer's threads (not the first note, not a system note)."""
+
+    author: str  # username
+    body: str
+    by_bot: bool
+
+
+@dataclass(frozen=True)
 class BotThread:
     """A thread the reviewer started, recognised by the author being the bot and the finding marker."""
 
@@ -123,6 +130,12 @@ class BotThread:
     has_position: bool
     resolved_by_bot: bool = False  # the reviewer resolved it itself (fixed or obsolete)
     body: str = ""  # the first note: the finding as posted, with its hidden details
+    replies: tuple[ThreadNote, ...] = ()  # the notes after the first, oldest first
+
+    @property
+    def accepted(self) -> bool:
+        """The reviewer accepted a person's reason in this thread (its own reply carries the marker)."""
+        return any(note.by_bot and ACCEPTED_MARKER in note.body for note in self.replies)
 
 
 @dataclass(frozen=True)
@@ -130,6 +143,7 @@ class SummaryNote:
     note_id: int
     body: str
     state: StateBlockResult
+    hidden: bool = False  # kept in the bot's draft note: nothing is open, so people see no note
 
 
 @dataclass(frozen=True)
@@ -216,7 +230,9 @@ class GitLabPort(Protocol):
     async def get_user(self, token: SecretValue) -> GitLabUser: ...
     async def find_summary_note(self, mr: MrRef) -> SummaryNote | None: ...
     async def list_bot_threads(self, mr: MrRef) -> list[BotThread]: ...
-    async def upsert_summary_note(self, mr: MrRef, body_md: str, state: ReviewState) -> NoteRef: ...
+    async def upsert_summary_note(
+        self, mr: MrRef, body_md: str, state: ReviewState, *, shown: bool = True
+    ) -> NoteRef: ...
     async def publish_review(
         self, mr: MrRef, diff_refs: DiffRefs, items: Sequence[ReviewItem]
     ) -> PublishedReview: ...

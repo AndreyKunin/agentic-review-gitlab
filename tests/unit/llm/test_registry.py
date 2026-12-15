@@ -105,33 +105,15 @@ def test_every_adapter_type_of_the_schema_is_registered() -> None:
     assert registry.registered() == tuple(sorted(ADAPTERS))
 
 
-@pytest.mark.parametrize("adapter", ADAPTERS)
-def test_every_adapter_has_its_readme_metadata(adapter: str) -> None:
-    info = registry.info(adapter)
-    assert info.credentials.strip()
-    assert info.typical_hosts
-
-
-def test_metadata_matches_the_hosts_of_design_8_1() -> None:
-    assert registry.info("anthropic").typical_hosts == ("api.anthropic.com",)
-    assert registry.info("gemini").typical_hosts == ("generativelanguage.googleapis.com",)
-    assert "sts.googleapis.com" in registry.info("vertex").auth_hosts
-    assert registry.info("bedrock").typical_hosts == ("bedrock-runtime.<region>.amazonaws.com",)
-
-
 def test_registration_rules() -> None:
-    info = registry.info("openai_compatible")
     with pytest.raises(ValueError, match="not an adapter type"):
-        registry.register("watson", create_openai_compatible, info)
+        registry.register("watson", create_openai_compatible)
     with pytest.raises(ValueError, match="already registered"):
         registry.register(
             "openai_compatible",
             lambda settings, secrets, context: create_openai_compatible(settings, secrets, context),
-            info,
         )
-    registry.register(
-        "openai_compatible", create_openai_compatible, info
-    )  # re-importing a module is harmless
+    registry.register("openai_compatible", create_openai_compatible)  # re-importing a module is harmless
 
 
 def test_the_factory_checks_its_settings_type() -> None:

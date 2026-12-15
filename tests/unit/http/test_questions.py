@@ -241,6 +241,6 @@ async def test_a_fork_mr_where_forks_are_off_gets_a_reply(api: Api) -> None:
 async def test_a_question_does_not_change_a_running_review(api: Api) -> None:
     await api.comment("/ai-review")
     await api.comment("/ai-review ask is it reversible?", uuid="00000000-0000-0000-0000-0000000000b2")
-    (review,) = await api.store.list_reviews()
+    (review,) = await api.reviews()
     assert review.status.value == "queued" and len(await queued(api)) == 1
     _ = MrRef, QuestionStatus

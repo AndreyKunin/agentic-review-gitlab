@@ -12,7 +12,7 @@ from ai_review.adapters.config.env import SecretSource
 from ai_review.adapters.config.schema import OpenAICompatibleModel
 from ai_review.adapters.llm.codecs import openai_chat
 from ai_review.adapters.llm.credentials import HeaderAuth, NoAuth, RequestAuth
-from ai_review.adapters.llm.registry import AdapterContext, AdapterInfo, register
+from ai_review.adapters.llm.registry import AdapterContext, register
 from ai_review.adapters.llm.transport import JsonHttpAdapter, join_url
 from ai_review.domain.secrets import SecretValue
 from ai_review.ports.clock import Clock
@@ -72,8 +72,4 @@ def create(settings: Any, secrets: SecretSource, context: AdapterContext) -> Ope
     )
 
 
-register(
-    NAME,
-    create,
-    AdapterInfo(credentials="optional bearer key (env)", typical_hosts=("<the vLLM server's host>",)),
-)
+register(NAME, create)

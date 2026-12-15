@@ -10,9 +10,9 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.samples import BASE_FILES, MONOREPO_RULES
+from tests.fixtures.samples import BASE_FILES, PLANTED
 from tests.functional.harness import Harness
-from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, SCENARIO, rule, tool
+from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, REPEAT_SCENARIO, SCENARIO, rule, tool
 
 __all__ = ["FIX_SCENARIO", "blocked_mr"]
 
@@ -41,11 +41,13 @@ def test_f_t1_01_first_pipeline_blocks_on_a_critical_problem(env: Harness) -> No
     )  # one review
 
 
-def test_f_gate_12_job_retry_reuses_the_outcome(env: Harness) -> None:
+def test_f_gate_12_job_retry_reviews_the_commit_again(env: Harness) -> None:
+    """User decision 2026-12-13: a Retry on the same commit reviews the last review's range again."""
     mr = blocked_mr(env)
+    env.scenario(REPEAT_SCENARIO)
     calls = len(env.llm_requests())
     job = env.run(mr)
-    assert job.code == 1 and "reused" in job.out and len(env.llm_requests()) == calls
+    assert job.code == 1 and "re_review" in job.out and len(env.llm_requests()) > calls, job.out
 
 
 def test_f_t1_03_a_fix_unblocks_and_resolves_the_thread(env: Harness) -> None:
@@ -70,45 +72,23 @@ def test_f_t1_03_a_fix_unblocks_and_resolves_the_thread(env: Harness) -> None:
     assert note_after == note_before  # the same note, edited
 
 
-def test_f_t1_02_a_clear_gate_needs_no_review(env: Harness) -> None:
+def test_f_t1_02_a_commit_after_a_clear_gate_is_reviewed(env: Harness) -> None:
     mr = blocked_mr(env)
     env.push(mr, {"services/pipeline/db.py": BASE_FILES["services/pipeline/db.py"]})
     env.scenario(FIX_SCENARIO)
     assert env.run(mr).code == 0
-    env.push(mr, {"services/pipeline/later.txt": "later\n"})
-    calls = len(env.llm_requests())
+    env.push(mr, {"services/pipeline/db.py": PLANTED["services/pipeline/db.py"]})  # the problem is back
+    env.scenario(SCENARIO)
     job = env.run(mr)
-    assert job.code == 0 and "not_needed" in job.out and len(env.llm_requests()) == calls
+    assert job.code == 1 and "re_review" in job.out, job.out  # reviewed and blocked, although clear before
 
 
-def test_f_gate_10_and_14_a_draft_fails_until_it_is_ready(env: Harness) -> None:
+def test_f_gate_10_a_draft_is_reviewed_like_any_mr(env: Harness) -> None:
+    """User decision 2026-12-13: no special case for drafts."""
     env.scenario(SCENARIO)
     mr = env.mr(draft=True)
     job = env.run(mr)
-    assert job.code == 1 and "This MR is a draft" in job.out
-    assert env.llm_requests() == [] and env.summary(mr) is None
-    env.update(mr, draft=False)
-    ready = env.run(mr)
-    assert ready.code == 1 and "full_review" in ready.out
-
-
-def test_f_gate_16_a_draft_with_advisory_mode_passes(env: Harness) -> None:
-    mr = env.mr(draft=True)
-    env.set_rules(mr, MONOREPO_RULES + "gate:\n  mode: advisory\n")
-    job = env.run(mr)
-    assert job.code == 0 and "draft" in job.out and env.llm_requests() == []
-
-
-def test_f_gate_17_the_skip_label(env: Harness) -> None:
-    env.scenario(SCENARIO)
-    mr = env.mr(labels=["ai-review::skip"])
-    job = env.run(mr)
-    assert (job.code, env.llm_requests()) == (
-        0,
-        [],
-    ) and "AI review skipped: this MR has the label ai-review::skip." in job.out
-    env.update(mr, labels=[])
-    assert env.run(mr).code == 1  # back where it was: a full review
+    assert job.code == 1 and "full_review" in job.out, job.out
 
 
 def test_f_gate_11_an_older_pipeline_is_superseded(env: Harness) -> None:
@@ -133,28 +113,27 @@ def test_f_gate_13_a_system_error_keeps_the_gate(env: Harness) -> None:
 # ── which projects are reviewed (design §3.5) ────────────────────────────────
 
 
-def test_f_proj_01_no_project_file_is_not_reviewed_by_default(env: Harness) -> None:
+def test_f_proj_01_tier_1_reviews_a_project_without_a_file(env: Harness) -> None:
+    """Changed 2026-12-08: in Tier 1, adding the AI review jobs is the project's opt-in."""
+    env.scenario(SCENARIO)
     mr = env.mr()
     env.set_rules(mr, None)
     job = env.run(mr)
-    assert (
-        job.code == 0 and "AI review is not enabled for this project." in job.out and env.llm_requests() == []
-    )
+    assert job.code == 1 and "full_review" in job.out, job.out
 
 
 def test_f_proj_03_a_project_may_switch_itself_off(env: Harness) -> None:
     mr = env.mr()
     env.set_rules(mr, "version: 1\nenabled: false\n")
-    job = env.run(mr, defaults=env.defaults(projects__enabled_by_default=True))
+    job = env.run(mr)  # Tier 1 reviews every project that has the AI review jobs
     assert job.code == 0 and "not enabled" in job.out and env.llm_requests() == []
 
 
 def test_f_proj_04_external_processing_forbidden_is_never_reviewed(env: Harness) -> None:
     env.scenario(SCENARIO)
     mr = env.mr(sample="sample-forbidden", branch="change")
-    for args in ((), ("--on-demand",)):
-        job = env.run(mr, *args)
-        assert job.code == 0 and "AI review is not allowed for this project." in job.out, args
+    job = env.run(mr)
+    assert job.code == 0 and "AI review is not allowed for this project." in job.out
     assert env.llm_requests() == [] and env.summary(mr) is None
 
 
@@ -169,6 +148,7 @@ def test_f_proj_05_an_mr_cannot_switch_off_its_own_review(env: Harness) -> None:
 
 
 def test_f_t1_09_a_deleted_state_block_is_rebuilt(env: Harness) -> None:
+    """F-THR-14: the state rebuilt from the threads' details, no duplicate thread, and the note says so."""
     import httpx
 
     mr = blocked_mr(env)
@@ -184,9 +164,9 @@ def test_f_t1_09_a_deleted_state_block_is_rebuilt(env: Harness) -> None:
         f"http://gitlab-emu:8090/api/v4/projects/{mr.project_id}/merge_requests/{mr.iid}/notes/{note['id']}",
         headers={"PRIVATE-TOKEN": "bot-token"}, json={"body": stripped}, timeout=30,
     ).raise_for_status()  # fmt: skip
-    env.scenario(SCENARIO)
-    job = env.run(mr, "--on-demand")
-    assert job.code == 0
+    env.scenario(REPEAT_SCENARIO)
+    job = env.run(mr)
+    assert job.code == 1, job.out  # the rebuilt state still has the blocker
     assert len(env.threads(mr)) == 2  # no duplicates
     assert "rebuilt from the threads" in (env.summary(mr) or "")
 
@@ -194,7 +174,7 @@ def test_f_t1_09_a_deleted_state_block_is_rebuilt(env: Harness) -> None:
 def test_f_bud_01_a_low_review_limit_gives_a_partial_review(env: Harness) -> None:
     env.scenario(SCENARIO)
     mr = env.mr()
-    job = env.run(mr, defaults=env.defaults(budget__per_review__max_input_tokens=1))
+    job = env.run(mr, env={"AI_REVIEW_MAX_INPUT_TOKENS": "1"})
     # triage was allowed (nothing spent yet); the review was not: no file was read closely
     assert job.code == 2 and "◐ Partial review: the 1-token limit was reached." in job.out, job.out
     assert "◐ Partial review" in (env.summary(mr) or "")
@@ -203,12 +183,12 @@ def test_f_bud_01_a_low_review_limit_gives_a_partial_review(env: Harness) -> Non
 def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> None:
     from tests.support import git_commits
 
-    value = "AKIAZZZZEXAMPLESECRET1"
+    value = "AKIAQX4RZ7TW2YB3NM5K"  # random-looking: a placeholder such as ...EXAMPLE... is not raised
     env.scenario(SCENARIO)
     mr = env.mr()
     commit = git_commits.commit(mr.repo, "planted", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"})
     env.update(mr)
-    report = env.report(
+    pipeline = env.pipeline(mr, commit, {"secret_detection": {"secret_detection":
         {
             "scan": {"type": "secret_detection"},
             "vulnerabilities": [
@@ -217,14 +197,40 @@ def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> Non
                               "commit": {"sha": commit}}}
             ],
         }
-    )  # fmt: skip
-    job = env.run(mr, "--secret-report", report)
+    }})  # fmt: skip
+    # the job reads the report from its pipeline in GitLab, as the AI review job runs it
+    job = env.run(mr, env={"CI_PROJECT_ID": str(mr.project_id), "CI_PIPELINE_ID": str(pipeline)})
     assert job.code == 1
     assert value not in json.dumps(env.llm_requests()) and "[REDACTED: AWS access token]" in json.dumps(
         env.llm_requests()
     )
     assert value not in json.dumps(env.inspect(mr)) and value not in job.out
     assert any("Secret in the code: AWS access token" in t["notes"][0]["body"] for t in env.threads(mr))
+
+
+def test_f_sec_07b_a_placeholder_secret_is_counted_not_raised(env: Harness) -> None:
+    from tests.support import git_commits
+
+    value = "AKIAIOSFODNN7EXAMPLE"  # AWS's documented example key
+    env.scenario(FIX_SCENARIO)
+    mr = env.mr()
+    commit = git_commits.commit(mr.repo, "planted", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"})
+    env.update(mr)
+    pipeline = env.pipeline(mr, commit, {"secret_detection": {"secret_detection":
+        {
+            "scan": {"type": "secret_detection"},
+            "vulnerabilities": [
+                {"name": "AWS access token", "raw_source_code_extract": value, "severity": "Critical",
+                 "location": {"file": "services/pipeline/config.py", "start_line": 1,
+                              "commit": {"sha": commit}}}
+            ],
+        }
+    }})  # fmt: skip
+    job = env.run(mr, env={"CI_PROJECT_ID": str(mr.project_id), "CI_PIPELINE_ID": str(pipeline)})
+    assert job.code == 0, job.out + job.err  # nothing blocks
+    assert not any("Secret in the code" in t["notes"][0]["body"] for t in env.threads(mr))
+    assert env.summary(mr) is None  # nothing open: no note, and placeholders are not listed (2026-12-09)
+    assert "placeholder secrets not raised: 1" in job.err and value not in job.out + job.err
 
 
 def test_f_sec_08_no_secret_report_warns(env: Harness) -> None:
@@ -297,7 +303,7 @@ def test_f_fail_12_a_workspace_larger_than_its_limit(env: Harness) -> None:
     env.scenario(SCENARIO)
     mr = env.mr()
     env.push(mr, {"services/pipeline/blob.txt": os.urandom(2_000_000).hex()})
-    job = env.run(mr, defaults=env.defaults(review_process__max_workspace_mb=1))
+    job = env.run(mr, env={"AI_REVIEW_MAX_WORKSPACE_MB": "1"})
     assert job.code == 2 and "larger than its workspace limit" in job.out
 
 
@@ -306,11 +312,3 @@ def test_f_fail_13_the_job_stops_before_its_time_limit(env: Harness) -> None:
     env.llm_faults({"kind": "hang", "times": 100})
     job = env.run(env.mr(), env={"CI_JOB_TIMEOUT": "125"}, timeout=120)
     assert job.code == 2 and "stopped 2 minutes before the CI job's time limit" in job.out
-
-
-def test_the_manual_job_reviews_without_blocking(env: Harness) -> None:
-    env.scenario(SCENARIO)
-    mr = env.mr()
-    job = env.run(mr, "--on-demand")
-    assert job.code == 0 and len(env.threads(mr)) == 2
-    assert env.state_block(mr)["gate"] == "none"  # type: ignore[index]

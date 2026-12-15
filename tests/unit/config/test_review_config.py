@@ -1,13 +1,12 @@
 """The engine's view of the settings (ports/config.py), built from the merged configuration."""
 
 from ai_review.adapters.config.layering import MrOverrides, effective_config, review_config
-from ai_review.adapters.config.loader import builtin_defaults
 from ai_review.adapters.config.schema import validate_defaults, validate_project
 from ai_review.domain.findings import Severity
 from ai_review.ports.config import ComponentSpec, InvestigationLimits, VerifyLimits
-from tests.unit.config.helpers import changed, defaults_data, to_doc
+from tests.unit.config.helpers import changed, complete_defaults, defaults_data, to_doc
 
-DEFAULTS = validate_defaults(builtin_defaults())
+DEFAULTS = validate_defaults(complete_defaults())
 
 
 def test_built_in_defaults() -> None:
@@ -26,7 +25,7 @@ def test_built_in_defaults() -> None:
     assert config.verify == VerifyLimits(max_items_per_call=10, max_tokens_per_call=20_000)
     assert config.triage_model == "claude-sonnet-5-5"  # not set: the review model
     assert (config.max_expansions, config.ignore) == (5, ("**/*.lock", "**/generated/**"))
-    assert (config.max_input_tokens, config.max_output_tokens, config.timeout_min) == (300_000, 30_000, 30)
+    assert (config.max_input_tokens, config.max_output_tokens, config.timeout_min) == (300_000, 100_000, 30)
     assert (config.components, config.instructions, config.full) == ((), None, False)
 
 

@@ -1,17 +1,23 @@
-"""Integration test suite (test plan §5). Scenarios are added in plan step 21.
+"""Integration test suite (test plan §5; plan step 21).
 
-Runs only on Linux: microk8s in the WSL distro ``ai-review-it`` (test plan §5.1, §7).
+Runs only on Linux, in a container of the dev image on the k3d cluster's network, after ``setup.sh``:
+``sh tests/integration/run.sh`` (test plan §5.1 as changed 2026-12-03).
 """
+
+from collections.abc import Iterator
 
 import pytest
 
-from tests.support.levels import accept_empty_suite, require_linux
+from tests.integration.harness import It
+from tests.support.levels import require_linux
 
 
 def pytest_configure(config: pytest.Config) -> None:
     require_linux("integration", "test plan §5, §7")
 
 
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    # Remove once the first integration scenario exists (plan step 21).
-    accept_empty_suite(session, exitstatus)
+@pytest.fixture(scope="session")
+def it() -> Iterator[It]:
+    environment = It()
+    yield environment
+    environment.close()

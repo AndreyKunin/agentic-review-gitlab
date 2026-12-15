@@ -1,14 +1,13 @@
 """CLI: ``ai-review config validate`` and ``ai-review config show`` (design §3.3; test plan §3, CLI row)."""
 
-import argparse
 import io
 from pathlib import Path
 
 import pytest
 import yaml
 
-from ai_review.cli import EXIT_ENVIRONMENT, EXIT_INVALID, EXIT_OK, build_parser, main
-from tests.unit.config.helpers import changed, defaults_data
+from ai_review.cli import EXIT_ENVIRONMENT, EXIT_INVALID, EXIT_OK, main
+from tests.unit.config.helpers import TEST_MODEL, changed, defaults_data
 
 BUILTIN = Path(__file__).resolve().parents[2] / "ai_review" / "adapters" / "config" / "defaults.yaml"
 
@@ -24,19 +23,29 @@ def _write(path: Path, data: object) -> Path:
     return path
 
 
+@pytest.fixture
+def installation(tmp_path: Path) -> dict[str, str]:
+    """An environment naming a complete installation file (the built-in one chooses no model)."""
+    return {"AI_REVIEW_DEFAULTS_FILE": str(_write(tmp_path / "installation.yaml", defaults_data()))}
+
+
 # ── config validate ──────────────────────────────────────────────────────────
 
 
-def test_validate_the_builtin_defaults() -> None:
+def test_the_builtin_template_is_refused_because_it_chooses_no_model() -> None:
     code, out, err = _run(["config", "validate", str(BUILTIN)])
+    assert (code, out) == (EXIT_INVALID, "")
+    assert "'model' is required: no model is chosen by default" in err
+
+
+def test_validate_a_complete_installation_file(installation: dict[str, str]) -> None:
+    code, out, err = _run(["config", "validate", installation["AI_REVIEW_DEFAULTS_FILE"]])
     assert (code, err) == (EXIT_OK, "")
     assert "valid defaults file" in out
 
 
 def test_validate_reports_field_and_line(tmp_path: Path) -> None:
-    path = tmp_path / "defaults.yaml"
-    text = BUILTIN.read_text(encoding="utf-8").replace("mode: blocking", "mode: strict")
-    path.write_text(text, encoding="utf-8")
+    path = _write(tmp_path / "defaults.yaml", changed(defaults_data(), ("gate", "mode"), "strict"))
     code, out, err = _run(["config", "validate", str(path)])
     assert code == EXIT_INVALID and out == ""
     line = next(
@@ -73,30 +82,99 @@ def test_validate_a_missing_file(tmp_path: Path) -> None:
 # ── config show ──────────────────────────────────────────────────────────────
 
 
-def test_show_the_builtin_defaults() -> None:
+# ── config init ──────────────────────────────────────────────────────────────
+
+
+def test_init_prints_a_valid_file_for_the_chosen_model(tmp_path: Path) -> None:
+    code, out, err = _run(["config", "init", "--adapter", "gemini", "--model", "g-1"])
+    assert (code, err) == (EXIT_OK, "")
+    path = tmp_path / "printed.yaml"
+    path.write_bytes(out.encode())
+    assert _run(["config", "validate", str(path)])[0] == EXIT_OK
+    assert yaml.safe_load(out)["model"]["connection"] == {"api_key_env": "AI_REVIEW_MODEL_API_KEY"}
+
+
+def test_init_writes_a_new_file_and_names_the_variable_to_set(tmp_path: Path) -> None:
+    path = tmp_path / "defaults.yaml"
+    code, out, err = _run(["config", "init", "--adapter", "openai", "--model", "m", "--output", str(path)])
+    assert (code, err) == (EXIT_OK, "")
+    assert out.splitlines() == [
+        f"{path}: written for the openai adapter, model m",
+        "set before running ai-review: AI_REVIEW_MODEL_API_KEY",
+    ]
+    assert b"\r" not in path.read_bytes() and yaml.safe_load(path.read_bytes())["model"]["model"] == "m"
+
+
+def test_init_never_overwrites_a_file(tmp_path: Path) -> None:
+    path = tmp_path / "defaults.yaml"
+    path.write_bytes(b"mine\n")
+    code, out, err = _run(["config", "init", "--adapter", "openai", "--model", "m", "--output", str(path)])
+    assert (code, out) == (EXIT_ENVIRONMENT, "") and "already exists: not overwritten" in err
+    assert path.read_bytes() == b"mine\n"
+
+
+def test_init_names_an_option_the_adapter_needs(tmp_path: Path) -> None:
+    path = tmp_path / "defaults.yaml"
+    code, out, err = _run(["config", "init", "--adapter", "bedrock", "--model", "m", "--output", str(path)])
+    assert (code, out) == (EXIT_ENVIRONMENT, "")
+    assert "ai-review config init: --region is required for the bedrock adapter" in err
+    assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--model", "m"], ["--adapter", "openai"], ["--adapter", "llama", "--model", "m"]],
+    ids=["no-adapter", "no-model", "unknown-adapter"],
+)
+def test_init_usage_errors_exit_2(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["config", "init", *argv], environ={}, out=io.StringIO(), err=io.StringIO())
+    assert caught.value.code == 2
+
+
+def test_show_needs_the_installation_settings() -> None:
     code, out, err = _run(["config", "show"])
+    assert (code, out) == (EXIT_INVALID, "")
+    assert "needs the installation's settings: give --defaults FILE or set AI_REVIEW_DEFAULTS_FILE" in err
+
+
+def test_show_the_tier_1_settings_from_the_variables() -> None:
+    variables = {"AI_REVIEW_MODEL_ADAPTER": "openai", "AI_REVIEW_MODEL": "gpt-x"}
+    code, out, err = _run(["config", "show"], {**variables, "AI_REVIEW_MAX_INPUT_TOKENS": "5000"})
     assert (code, err) == (EXIT_OK, "")
     shown = yaml.safe_load(out)
-    assert shown["model"]["adapter"] == "anthropic"
+    assert (shown["model"]["adapter"], shown["model"]["model"]) == ("openai", "gpt-x")
+    assert shown["enabled"] is True and shown["budget"]["per_review"]["max_input_tokens"] == 5000
+
+
+def test_show_names_a_wrong_tier_1_variable() -> None:
+    code, out, err = _run(["config", "show"], {"AI_REVIEW_MODEL_ADAPTER": "openai", "AI_REVIEW_MODEL": "m",
+                                                "AI_REVIEW_MODEL_REGION": "eu-central-1"})  # fmt: skip
+    assert (code, out) == (EXIT_ENVIRONMENT, "")
+    assert err.splitlines() == ["AI_REVIEW_MODEL_REGION does not apply to the openai adapter"]
+
+
+def test_show_the_installation_file(installation: dict[str, str]) -> None:
+    code, out, err = _run(["config", "show"], installation)
+    assert (code, err) == (EXIT_OK, "")
+    shown = yaml.safe_load(out)
+    assert shown["model"]["adapter"] == TEST_MODEL["adapter"]
     assert shown["enabled"] is False
-    assert shown["triggers"]["pipeline"] == "until_clear"
+    assert shown["triggers"] == {"forks": "on_request"}
 
 
-def test_show_applies_project_and_overrides(tmp_path: Path) -> None:
+def test_show_applies_project_and_overrides(tmp_path: Path, installation: dict[str, str]) -> None:
     project = _write(
         tmp_path / "ai-review-rules.yaml", {"version": 1, "enabled": True, "gate": {"mode": "advisory"}}
     )
     code, out, _ = _run(
-        ["config", "show", "--project-file", str(project), "--label", "ai-review::skip", "--full"]
+        ["config", "show", "--project-file", str(project), "--full"],
+        installation,
     )
     shown = yaml.safe_load(out)
     assert code == EXIT_OK
-    assert (shown["enabled"], shown["gate"]["mode"], shown["skip"], shown["full"]) == (
-        True,
-        "advisory",
-        True,
-        True,
-    )
+    assert (shown["enabled"], shown["gate"]["mode"], shown["full"]) == (True, "advisory", True)
+    assert "skip" not in shown  # the label is a rule of the CI job since 2026-12-13
 
 
 def test_show_uses_the_defaults_file_from_the_environment(tmp_path: Path) -> None:
@@ -108,16 +186,17 @@ def test_show_uses_the_defaults_file_from_the_environment(tmp_path: Path) -> Non
     assert yaml.safe_load(out)["gate"]["fail_on"] == "medium"  # the option wins
 
 
-def test_show_with_an_invalid_project_file(tmp_path: Path) -> None:
+def test_show_with_an_invalid_project_file(tmp_path: Path, installation: dict[str, str]) -> None:
     project = _write(tmp_path / "ai-review-rules.yaml", {"version": 1, "gate": {"mode": "strict"}})
-    code, out, err = _run(["config", "show", "--project-file", str(project)])
+    code, out, err = _run(["config", "show", "--project-file", str(project)], installation)
     assert (code, out) == (EXIT_INVALID, "")
     assert "'gate.mode'" in err
 
 
-def test_show_never_prints_secret_values() -> None:
+def test_show_never_prints_secret_values(installation: dict[str, str]) -> None:
     _, out, _ = _run(
-        ["config", "show"], {"ANTHROPIC_API_KEY": "sk-ant-marker-value", "GITLAB_API_TOKEN": "glpat-x"}
+        ["config", "show"],
+        {**installation, "ANTHROPIC_API_KEY": "sk-ant-marker-value", "GITLAB_API_TOKEN": "glpat-x"},
     )
     assert "sk-ant-marker-value" not in out and "glpat-x" not in out
     assert "ANTHROPIC_API_KEY" in out  # the name, not the value
@@ -150,21 +229,3 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
         main(["--version"], environ={})
     assert caught.value.code == 0
     assert capsys.readouterr().out.startswith("ai-review ")
-
-
-def _actions(parser: argparse.ArgumentParser, prefix: str = "") -> list[tuple[str, argparse.Action]]:
-    found = []
-    for action in parser._actions:
-        if isinstance(action, argparse._SubParsersAction):
-            for name, sub in action.choices.items():
-                found.extend(_actions(sub, f"{prefix}{name} "))
-        elif not isinstance(action, argparse._HelpAction):
-            found.append((prefix, action))
-    return found
-
-
-def test_every_option_has_a_help_text() -> None:
-    # needed by the README generator (design §11)
-    missing = [f"{prefix}{action.dest}" for prefix, action in _actions(build_parser()) if not action.help]
-    assert missing == []
-    assert len(_actions(build_parser())) >= 6

@@ -1,11 +1,12 @@
 """The Tier 2 REST API in process (plan step 14): the real service, SQLite store and gitlab-emu; ID tokens
 minted by gitlab-emu's OIDC issuer; the supervisor's part acted out through the store."""
 
+import hashlib
 import re
 import shutil
+import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -13,45 +14,41 @@ import httpx
 import pytest
 import yaml
 
-from ai_review.adapters.config.candidate import ConfigCandidateChecker
 from ai_review.adapters.config.layering import GitLabMrSettings
-from ai_review.adapters.config.loader import builtin_defaults
 from ai_review.adapters.config.schema import validate_defaults
-from ai_review.adapters.config.store import ConfigFiles
-from ai_review.adapters.state.sqlite import SqliteStateStore
+from ai_review.adapters.state.sqlite import SqliteStateStore, _review_record
 from ai_review.adapters.state.summary_note import SummaryNoteStore
-from ai_review.application.reconfigure import Reconfiguration, plan_start, start_succeeded
-from ai_review.application.retention import RetentionPolicy
 from ai_review.application.service import ReviewService
-from ai_review.domain.review_state import GateOutcome, GateState, ReviewState
+from ai_review.domain.findings import FindingState, Severity
+from ai_review.domain.fingerprints import FindingId, fingerprint
+from ai_review.domain.review_state import GateOutcome, GateState, ReviewState, TrackedFinding
 from ai_review.domain.secrets import SecretValue
 from ai_review.http.app import ServiceApp, create_app
-from ai_review.http.auth import AdminVerifier, Authenticator, IdTokenVerifier
-from ai_review.http.report import ReportSources
+from ai_review.http.auth import Authenticator, IdTokenVerifier
 from ai_review.ports.gitlab import MrRef
 from ai_review.ports.state import (
     AttemptOutcome,
     GateResult,
     ReviewOutcome,
+    ReviewRecord,
 )
 from tests.emulators.gitlab_emu.model import DEVELOPER, MergeRequest
 from tests.emulators.gitlab_emu.webhooks import note_payload
-from tests.support.fakes import FakeClock
 from tests.support.gitlab_world import BASE, TOKENS, World, client_for
+from tests.unit.config.helpers import complete_defaults, defaults_data
 
 WEBHOOK_SECRET = "hook-secret-1234"
-ADMIN = "maintainer"  # in AI_REVIEW_ADMINS
 SERVICE = "http://ai-review"
 
 
-# the service's own environment, for the dry run of a new defaults.yaml (its secrets and model variables)
-CONFIG_ENVIRON = {
-    "GITLAB_URL": BASE,
-    "GITLAB_API_TOKEN": "bot",
-    "GITLAB_WEBHOOK_SECRET": "hook",
-    "ANTHROPIC_API_KEY": "key",
-    "AI_REVIEW_ADMINS": "ops",
-}
+def blocker() -> tuple[FindingId, TrackedFinding]:
+    evidence = "    return conn.execute(sql + user_id)"
+    finding = TrackedFinding(
+        severity=Severity.CRITICAL, state=FindingState.OPEN, file="services/pipeline/db.py", line=2,
+        title="SQL built by concatenation", key="security", evidence=evidence, has_thread=False,
+        state_changed_sha=None,
+    )  # fmt: skip
+    return fingerprint(finding.file, finding.key, evidence), finding
 
 
 @dataclass
@@ -63,8 +60,7 @@ class Api:
     client: httpx.AsyncClient
     notified: list[int] = field(default_factory=list)
     ready: list[bool] = field(default_factory=lambda: [True])
-    restarts: list[int] = field(default_factory=list)  # restarts asked for by a new configuration
-    report: ReportSources | None = None  # what GET /v1/report reads besides the database; tests may swap it
+    draining: list[bool] = field(default_factory=lambda: [False])  # the service drains: long polls end
 
     @property
     def mr(self) -> MrRef:
@@ -88,8 +84,19 @@ class Api:
     def ci(self, **options: Any) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token(**options)}"}
 
-    def admin(self, who: str = ADMIN) -> dict[str, str]:
+    def bearer(self, who: str) -> dict[str, str]:
+        """A person's GitLab token instead of an ID token."""
         return {"Authorization": f"Bearer {TOKENS[who]}"}
+
+    async def reviews(self) -> list[ReviewRecord]:
+        """Every review in the database, newest first: what the tests look at."""
+        db = sqlite3.connect(self.store.path)
+        db.row_factory = sqlite3.Row
+        try:
+            rows = db.execute("SELECT * FROM reviews ORDER BY created_at DESC, id DESC").fetchall()
+        finally:
+            db.close()
+        return [_review_record(row) for row in rows]
 
     async def gate_check(
         self,
@@ -117,7 +124,9 @@ class Api:
         assert attempt is not None
         if state is not None and state is not GateState.NONE:
             head = attempt.review.head_sha
-            noted = ReviewState(gate=state, gate_sha=head, last_reviewed_sha=head, findings={})
+            # a blocked gate always has an open blocking finding (gate.decide): one shown in the summary only
+            findings = dict([blocker()]) if state is GateState.BLOCKED else {}
+            noted = ReviewState(gate=state, gate_sha=head, last_reviewed_sha=head, findings=findings)
             await self.service.mr_state.save(attempt.review.mr, f"verdict {verdict}", noted)
         await self.store.finish_attempt(
             attempt.review.id,
@@ -194,13 +203,11 @@ class Api:
 async def api(world: World, http: httpx.AsyncClient, tmp_path: Path) -> AsyncIterator[Api]:
     gitlab = client_for(http)
     async with SqliteStateStore(tmp_path / "ai-review.db") as store:
-        files = ConfigFiles(tmp_path)
-        seed = yaml.safe_dump(builtin_defaults().data, sort_keys=False).encode()
-        await start_succeeded(store, await plan_start(store, files, seed))  # revision 1, as serve starts
-        restarts: list[int] = []
+        seed = yaml.safe_dump(defaults_data(), sort_keys=False).encode()
+        await store.record_config(hashlib.sha256(seed).hexdigest())  # revision 1, as serve starts
         notified: list[int] = []
         settings = GitLabMrSettings(
-            validate_defaults(builtin_defaults()),
+            validate_defaults(complete_defaults()),
             gitlab,
             project_file_name="ai-review-rules.yaml",
             config_revision=1,
@@ -214,28 +221,15 @@ async def api(world: World, http: httpx.AsyncClient, tmp_path: Path) -> AsyncIte
         )
         auth = Authenticator(
             ci=IdTokenVerifier(gitlab_url=BASE, audience="ai-review", http=http),
-            admin=AdminVerifier(gitlab=gitlab, admins=frozenset({ADMIN})),
             webhook_secret=SecretValue(WEBHOOK_SECRET),
         )
         ready = [True]
-        reconfiguration = Reconfiguration(
-            store=store,
-            files=files,
-            checker=ConfigCandidateChecker(CONFIG_ENVIRON, http=http, clock=FakeClock()),
-            restart=lambda: restarts.append(1),
-        )
-        report = ReportSources(
-            gitlab=gitlab,
-            mr_state=SummaryNoteStore(gitlab),
-            policy=RetentionPolicy(review_details_days=90, review_records_days=400, backups_kept=7),
-            today=lambda: date(2026, 11, 15),
-        )
+        draining = [False]
         app = create_app(
-            service=service, store=store, auth=auth, ready=lambda: ready[0], reconfiguration=reconfiguration,
-            report=report,
-        )  # fmt: skip
+            service=service, store=store, auth=auth, ready=lambda: ready[0], draining=lambda: draining[0]
+        )
         # as a server does: an unexpected error is answered (500), not raised into the client
         transport = httpx.ASGITransport(app=app.app, raise_app_exceptions=False)
         async with httpx.AsyncClient(transport=transport, base_url=SERVICE) as client:
-            yield Api(world, store, service, app, client, notified, ready, restarts, report)
+            yield Api(world, store, service, app, client, notified, ready, draining)
         assert await store.integrity_check() == []

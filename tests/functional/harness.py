@@ -33,7 +33,7 @@ LLM = "http://llm-emu:8080"
 LLM_CONTROL = "http://llm-emu:8081"
 BOT_TOKEN = "bot-token"
 DEV_TOKEN = "dev-token"
-OPS_TOKEN = "ops-token"  # the AI review administrator (AI_REVIEW_ADMINS) and the projects' maintainer
+OPS_TOKEN = "ops-token"  # the projects' maintainer
 USERS = {
     "ai-review-bot": BOT_TOKEN,
     "dev": DEV_TOKEN,
@@ -104,6 +104,28 @@ ADAPTERS: dict[str, tuple[dict[str, Any], dict[str, str], str]] = {
     "vertex-claude": (_model("vertex", **VERTEX), GOOGLE, "claude-opus-5-5"),
 }
 GOOGLE_KEY = REPOS / "config" / "google-sa.json"
+
+# Tier 1: name → the CI/CD variables that choose the same model and connection as ADAPTERS
+TIER_1: dict[str, dict[str, str]] = {
+    "openai_compatible": {"AI_REVIEW_MODEL_BASE_URL": f"{LLM}/v1", "AI_REVIEW_MODEL_CONTEXT_WINDOW": "32768"},
+    "anthropic": {"AI_REVIEW_MODEL_API_KEY": "emu", "AI_REVIEW_MODEL_BASE_URL": LLM},
+    "openai": {"AI_REVIEW_MODEL_API_KEY": "emu", "AI_REVIEW_MODEL_BASE_URL": f"{LLM}/v1"},
+    "gemini": {"AI_REVIEW_MODEL_API_KEY": "emu", "AI_REVIEW_MODEL_BASE_URL": LLM},
+    "bedrock": {
+        "AI_REVIEW_MODEL_REGION": "eu-central-1",
+        "AI_REVIEW_MODEL_BASE_URL": LLM,
+        "AWS_ACCESS_KEY_ID": "AKIDEMU",
+        "AWS_SECRET_ACCESS_KEY": "emu-secret",
+    },
+    "azure_openai": {"AI_REVIEW_MODEL_BASE_URL": LLM, "AI_REVIEW_MODEL_API_KEY": "emu"},
+    "vertex-gemini": {
+        "AI_REVIEW_MODEL_PROJECT": "emu-project",
+        "AI_REVIEW_MODEL_REGION": "europe-west4",
+        "AI_REVIEW_MODEL_BASE_URL": LLM,
+        "GOOGLE_APPLICATION_CREDENTIALS": "/repos/config/google-sa.json",
+    },
+}
+TIER_1["vertex-claude"] = TIER_1["vertex-gemini"]
 
 
 @dataclass
@@ -274,8 +296,15 @@ class Harness:
         assert len(notes) <= 1, "more than one summary note"
         return notes[0] if notes else None
 
+    def hidden_summary(self, mr: Mr) -> str | None:
+        """The bot's draft keeping the state while nothing is open (only the bot sees it)."""
+        drafts = [d["note"] for d in self.inspect(mr)["drafts"] if d["note"].startswith(SUMMARY_MARKER)]
+        assert len(drafts) <= 1, "more than one state draft"
+        return drafts[0] if drafts else None
+
     def state_block(self, mr: Mr) -> dict[str, Any] | None:
-        body = self.summary(mr)
+        """The state, from the summary note or, while nothing is open, from the bot's draft."""
+        body = self.summary(mr) or self.hidden_summary(mr)
         if body is None or "<!-- ai-review:state " not in body:
             return None
         raw = body.split("<!-- ai-review:state ", 1)[1].split(" -->", 1)[0]
@@ -300,6 +329,20 @@ class Harness:
                 "discussion_id": discussion_id,
                 "username": "dev",
                 "action": action,
+            },
+        ).raise_for_status()
+
+    def reply(self, mr: Mr, discussion_id: str, body: str) -> None:
+        """A person (dev) replies in a thread, without a webhook delivery."""
+        self.gitlab.post(
+            "/_emu/comments",
+            json={
+                "project": mr.project,
+                "iid": mr.iid,
+                "discussion_id": discussion_id,
+                "username": "dev",
+                "body": body,
+                "webhook": False,
             },
         ).raise_for_status()
 
@@ -389,23 +432,26 @@ class Harness:
         mr: Mr,
         *args: str,
         adapter: str = "openai_compatible",
-        defaults: tuple[str, dict[str, str]] | None = None,
         env: dict[str, str] | None = None,
         timeout: float = 300,
     ) -> Job:
-        """``ai-review run`` as the MR pipeline's CI job: the product image on the environment's network."""
-        path, model_env = defaults or self.defaults(adapter)
+        """``ai-review run`` as the MR pipeline's CI job: the product image on the environment's network. Its
+        settings are CI/CD variables (``TIER_1``); ``env`` adds or replaces variables."""
         head = self.inspect(mr)["mr"]["sha"]
+        model = {
+            "AI_REVIEW_MODEL_ADAPTER": ADAPTERS[adapter][0]["adapter"],
+            "AI_REVIEW_MODEL": ADAPTERS[adapter][2],
+            **TIER_1[adapter],
+        }
         variables = {
             "GITLAB_URL": GITLAB,
             "GITLAB_API_TOKEN": BOT_TOKEN,
-            "AI_REVIEW_DEFAULTS_FILE": path,
             "CI_MERGE_REQUEST_PROJECT_ID": str(mr.project_id),
             "CI_MERGE_REQUEST_SOURCE_PROJECT_ID": str(mr.project_id),
             "CI_MERGE_REQUEST_IID": str(mr.iid),
             "CI_COMMIT_SHA": head,
             "CI_JOB_ID": "4242",
-            **model_env,
+            **model,
             **(env or {}),
         }
         command = [
@@ -446,7 +492,6 @@ class Harness:
         variables = {
             "GITLAB_URL": GITLAB,
             **(secrets if secrets_in_environment else {}),
-            "AI_REVIEW_ADMINS": "ops",
             "AI_REVIEW_DEFAULTS_FILE": path,
             "AI_REVIEW_DATA_DIR": "/data",
             **model_env,
@@ -526,47 +571,17 @@ class Harness:
         return self.service_logs()
 
     def service_api(
-        self, method: str, path: str, token: str | None = OPS_TOKEN, **kwargs: Any
+        self, method: str, path: str, token: str | None = None, mr: Mr | None = None, **kwargs: Any
     ) -> httpx.Response:
+        """A call to the service; with ``mr``, as that MR's CI job (its ID token), the API's only caller."""
+        token = token or (self.id_token(mr) if mr is not None else None)
         headers = dict(kwargs.pop("headers", {}))
         if token is not None:
             headers.setdefault("Authorization", f"Bearer {token}")
         return httpx.request(method, f"{SERVICE}{path}", headers=headers, timeout=90, **kwargs)
 
-    def admin(self, script: str, env: dict[str, str] | None = None, timeout: float = 300) -> Job:
-        """``ai-review admin …`` on an operator's machine: a product container under the baseline, with the
-        operator's token (never the bot's); ``script`` is a shell line, e.g. get, edit, set."""
-        variables = {
-            "AI_REVIEW_SERVICE_URL": SERVICE,
-            "GITLAB_TOKEN": OPS_TOKEN,
-            "GITLAB_URL": GITLAB,
-            "GITLAB_WEBHOOK_SECRET": HOOK_SECRET,
-            **(env or {}),
-        }
-        command = ["docker", "run", "--rm", *SANDBOX, "--network", self.network]
-        for key, value in variables.items():
-            command += ["-e", f"{key}={value}"]
-        command += ["--entrypoint", "sh", self.image, "-c", script]
-        done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-        return Job(done.returncode, done.stdout, done.stderr)
-
-    def wait_revision(self, number: int, timeout_s: float = 120) -> dict[str, Any]:
-        """Until configuration revision ``number`` is no longer pending — across the service's restart."""
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            try:
-                answer = self.service_api("GET", f"/v1/configuration/revisions/{number}?wait=30")
-            except httpx.HTTPError:
-                time.sleep(0.5)  # restarting
-                continue
-            if answer.status_code == 200 and answer.json()["status"] != "pending":
-                found: dict[str, Any] = answer.json()
-                return found
-            time.sleep(0.5)
-        raise AssertionError(f"revision {number} still pending\n{self.service_logs()[-3000:]}")
-
     def hook(self, mr: Mr, token: str = HOOK_SECRET) -> None:
-        """The project's webhook to the service — as ``ai-review admin webhooks sync`` will create it."""
+        """The project's webhook to the service — as the setup scripts' --webhook-group creates it."""
         httpx.post(
             f"{GITLAB}/api/v4/projects/{mr.project_id}/hooks",
             headers={"PRIVATE-TOKEN": OPS_TOKEN},
@@ -662,10 +677,15 @@ class Harness:
         return int(created["id"])
 
     def reviews(self, mr: Mr) -> list[dict[str, Any]]:
-        found: list[dict[str, Any]] = self.service_api(
-            "GET", f"/v1/reviews?project_id={mr.project_id}&merge_request_iid={mr.iid}&limit=100"
-        ).json()["items"]
-        return found
+        """The MR's reviews, newest first: their ids from the service's database, each as the API shows it."""
+        query = (
+            "import sqlite3; db = sqlite3.connect('/data/ai-review.db'); "
+            "print(' '.join(r[0] for r in db.execute('SELECT id FROM reviews WHERE project_id = "
+            f"{mr.project_id} AND mr_iid = {mr.iid} ORDER BY created_at DESC, id DESC')))"
+        )
+        command = ["docker", "exec", SERVICE_NAME, "python", "-c", query]
+        ids = subprocess.run(command, capture_output=True, text=True, timeout=60).stdout.split()
+        return [self.service_api("GET", f"/v1/reviews/{i}", mr=mr).json() for i in ids]
 
     def wait_reviews_done(
         self, mr: Mr, count: int = 1, timeout_s: float = 120, attempts: int = 1

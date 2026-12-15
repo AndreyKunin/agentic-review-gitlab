@@ -32,7 +32,6 @@ from ai_review.domain.review_state import GateDecision, GateOutcome, GateState
 from ai_review.ports.gitlab import MrRef
 from ai_review.ports.state import (
     GateDecider,
-    NewConfigRevision,
     NewGateCheck,
     NewReview,
     ReviewKind,
@@ -161,8 +160,7 @@ async def env(world: World, http: httpx.AsyncClient, tmp_path: Path) -> AsyncIte
     memory: dict[int, int] = {}
     deciders = Deciders()
     async with SqliteStateStore(tmp_path / "ai-review.db") as store:
-        await store.add_config_revision(NewConfigRevision(content_sha256="0" * 64, submitted_by="seed"))
-        await store.activate_config_revision(1)
+        await store.record_config("0" * 64)
         settings = SupervisorSettings(
             max_reviews=5,
             max_memory_bytes=500_000_000,
@@ -251,10 +249,8 @@ async def test_the_gate_check_that_waits_for_the_review_gets_its_outcome(env: En
     facts = GateFacts(
         config=gate,
         head_sha=snapshot.head_sha,
-        draft=False,
         from_fork=False,
         state=None,
-        blocker_accepted=False,
         review=new_review(env.world.ref, snapshot.head_sha),
     )
     decide = gate_decider(facts)
@@ -283,10 +279,8 @@ async def _check_left_waiting(env: Env) -> str:
     facts = GateFacts(
         config=gate,
         head_sha=snapshot.head_sha,
-        draft=False,
         from_fork=False,
         state=None,
-        blocker_accepted=False,
         review=new_review(env.world.ref, snapshot.head_sha),
     )
     env.deciders.decide = gate_decider(facts)
@@ -579,10 +573,8 @@ def test_the_supervisors_gate_decider_is_pure() -> None:
         GateFacts(
             config=gate,
             head_sha=head,
-            draft=False,
             from_fork=False,
             state=None,
-            blocker_accepted=False,
             review=new_review(MrRef(1, 1), head),
         )
     )
@@ -615,15 +607,14 @@ def test_the_supervisors_gate_decider_is_pure() -> None:
         GateFacts(
             config=gate,
             head_sha=head,
-            draft=False,
             from_fork=False,
             state=noted,  # the summary note says: clear
-            blocker_accepted=False,
             review=new_review(MrRef(1, 1), head),
         )
     )
-    clear = assert_pure(from_note, inputs)
-    assert (clear.decision, clear.outcome) == (GateDecision.NOT_NEEDED, GateOutcome.PASS)
+    again = assert_pure(from_note, inputs)  # clear, but a new commit: reviewed from the last reviewed one
+    assert again.decision is GateDecision.RE_REVIEW and again.review is not None
+    assert (again.review.kind, again.review.range_from_sha) == (ReviewKind.RE_REVIEW, "b" * 40)
     superseded = assert_pure(decide, replace(inputs, check=replace(check, head_sha="c" * 40)))
     assert superseded.decision is GateDecision.SUPERSEDED
 
@@ -645,9 +636,8 @@ def test_resident_memory_is_read_from_proc() -> None:
     assert proc_memory(2**22 + 12345) is None  # no such process
 
 
+@pytest.mark.skipif(sys.platform.startswith("linux"), reason="/proc exists here")
 def test_resident_memory_is_unknown_without_proc() -> None:
-    if sys.platform.startswith("linux"):
-        pytest.skip("/proc exists here")
     assert proc_memory(os.getpid()) is None
 
 

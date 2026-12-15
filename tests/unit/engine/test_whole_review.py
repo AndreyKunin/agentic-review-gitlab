@@ -78,7 +78,6 @@ WHOLE = {
             tool(
                 "submit_review",
                 findings=PLANTED_FINDINGS,
-                what_changed="Exports by user and a status column.",
             ),
         ),
         rule(
@@ -145,7 +144,6 @@ async def test_the_planted_mr_is_reviewed_in_one_conversation(
         EXPORT,
     }
     assert {f.title for f in result.verify.confirmed} == {str(f["title"]) for f in PLANTED_FINDINGS}
-    assert result.summary.what_changed == "Exports by user and a status column."
     assert result.scope is not None and [c.component for c in result.scope.affected] == ["data-pipeline"]
     assert result.partial is None
 
@@ -228,16 +226,18 @@ async def test_analyser_findings_are_told_to_triage_and_the_review(
     assert "services/pipeline/db.py:2 [high] B608 — SQL injection" in triage_request
 
 
-async def test_a_recheck_only_review_asks_no_triage_and_no_review(
+async def test_a_reviewed_commit_is_reviewed_again_with_triage_and_review(
     http: httpx.AsyncClient, emulator: Emulator, repo: Path
 ) -> None:
+    """A rerun on a commit already reviewed reviews its range again (user decision 2026-12-13): before, it
+    only rechecked, without the diff, and asked the model for no triage or review."""
     from ai_review.domain.review_state import GateState, ReviewState
 
     head = _workspace(repo).head_sha
     state = ReviewState(gate=GateState.NONE, gate_sha=None, last_reviewed_sha=head, findings={})
     result = await _whole(http, repo, state=state)
-    assert _steps(emulator) == [] and result.triage is None and result.review is None
-    assert result.summary.what_changed.startswith("No new commits since the last review")
+    assert result.prepared.kind == "repeat" and result.prepared.changed_files
+    assert "triage" in _steps(emulator) and result.triage is not None
 
 
 # ── the first message, too-large MRs, the estimate ───────────────────────────

@@ -10,7 +10,6 @@ import httpx
 import pytest
 
 from ai_review.adapters.config.layering import effective_config, question_config
-from ai_review.adapters.config.loader import builtin_defaults
 from ai_review.adapters.config.schema import validate_defaults
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
@@ -29,6 +28,7 @@ from tests.emulators.llm_emu.app import Emulator
 from tests.emulators.llm_emu.engine import Scenario
 from tests.support.fakes import FakeClock
 from tests.support.gitlab_world import TOKENS, World, client_for
+from tests.unit.config.helpers import complete_defaults
 from tests.unit.engine.test_engine_with_emu import rule, tool
 from tests.unit.llm.test_adapters_with_emu import _adapter
 from tests.unit.supervisor.conftest import MemoryChannel
@@ -77,7 +77,7 @@ def ask(world: World, body: str = QUESTION, *, by: str = "dev") -> tuple[str, in
 
 
 def spec(world: World, discussion_id: str, note_id: int, **changes: Any) -> QuestionSpec:
-    config = question_config(effective_config(validate_defaults(builtin_defaults()), None))
+    config = question_config(effective_config(validate_defaults(complete_defaults()), None))
     values: dict[str, Any] = {
         "question_id": "q_TEST",
         "project_id": world.ref.project_id,
@@ -238,7 +238,7 @@ async def test_a_model_that_never_answers_is_invalid_output(
 
 
 async def test_the_question_limit_ends_it(world: World, qports: QuestionPorts, answering: Emulator) -> None:
-    config = question_config(effective_config(validate_defaults(builtin_defaults()), None))
+    config = question_config(effective_config(validate_defaults(complete_defaults()), None))
     tiny = replace(config, model="qwen", max_input_tokens=10, max_output_tokens=10)
     answering.state.load_scenario(
         Scenario.model_validate(
@@ -289,7 +289,7 @@ async def test_the_process_cannot_write_to_gitlab(world: World, qports: Question
 async def test_the_model_is_told_the_answers_limit_and_how_to_write_it(
     world: World, qports: QuestionPorts, answering: Emulator
 ) -> None:
-    config = question_config(effective_config(validate_defaults(builtin_defaults()), None))
+    config = question_config(effective_config(validate_defaults(complete_defaults()), None))
     short = replace(config, model="qwen", max_answer_chars=300)  # a project's review.questions
     discussion, note_id = ask(world)
     await run_question(
@@ -304,7 +304,7 @@ async def test_the_model_is_told_the_answers_limit_and_how_to_write_it(
 async def test_a_too_long_answer_goes_back_to_the_model_to_be_shortened(
     world: World, qports: QuestionPorts, answering: Emulator
 ) -> None:
-    config = question_config(effective_config(validate_defaults(builtin_defaults()), None))
+    config = question_config(effective_config(validate_defaults(complete_defaults()), None))
     short = replace(config, model="qwen", max_answer_chars=40)
     answering.state.load_scenario(
         Scenario.model_validate(

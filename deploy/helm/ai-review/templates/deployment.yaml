@@ -1,0 +1,133 @@
+{{- include "ai-review.check" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "ai-review.name" . }}
+  labels:
+    {{- include "ai-review.labels" . | nindent 4 }}
+spec:
+  replicas: 1                 # exactly one: SQLite on a ReadWriteOnce volume (design §8.1)
+  strategy:
+    type: Recreate            # an upgrade never runs two copies against the same database
+  selector:
+    matchLabels:
+      {{- include "ai-review.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "ai-review.selector" . | nindent 8 }}
+      annotations:
+        checksum/defaults: {{ .Values.defaults | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "ai-review.serviceAccount" . }}
+      automountServiceAccountToken: false
+      hostNetwork: false
+      hostPID: false
+      hostIPC: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
+      {{- with .Values.runtimeClassName }}
+      runtimeClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: ai-review
+          image: {{ include "ai-review.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["ai-review", "serve"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - { name: GITLAB_URL, value: {{ .Values.gitlabUrl | quote }} }
+            - { name: AI_REVIEW_DATA_DIR, value: /data }
+            - { name: AI_REVIEW_WORK_DIR, value: /work }
+            - { name: LOG_LEVEL, value: {{ .Values.logLevel | quote }} }
+            - { name: AI_REVIEW_DEFAULTS_FILE, value: /config/defaults.yaml }
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.existingSecret }}
+          envFrom:
+            - secretRef: { name: {{ . }} }
+          {{- end }}
+          startupProbe:         # the first start migrates the database and checks the configuration
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: work, mountPath: /work }
+            - { name: tmp, mountPath: /tmp }
+            - { name: defaults, mountPath: /config, readOnly: true }
+            {{- if .Values.secretFiles.enabled }}
+            - { name: secrets, mountPath: {{ .Values.secretFiles.mountPath }}, readOnly: true }
+            {{- end }}
+            {{- with include "ai-review.vaultTokenFile" . }}
+            - { name: vault-token, mountPath: {{ dir . }}, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ default (include "ai-review.name" .) .Values.persistence.existingClaim }}
+        - name: work
+          emptyDir: { sizeLimit: {{ .Values.workVolume.sizeLimit }} }
+        - name: tmp
+          emptyDir: { medium: Memory, sizeLimit: {{ .Values.tmpVolume.sizeLimit }} }
+        - name: defaults
+          configMap: { name: {{ include "ai-review.name" . }}-defaults }
+        {{- if .Values.secretFiles.enabled }}
+        - name: secrets
+          secret: { secretName: {{ .Values.secretFiles.secretName }}, defaultMode: 0400 }
+        {{- end }}
+        {{- with include "ai-review.vaultTokenFile" . }}
+        - name: vault-token   # Vault: a short-lived token of the service account, for Vault's audience only
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ $.Values.vault.tokenAudience }}
+                  expirationSeconds: 3600
+                  path: {{ base . }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

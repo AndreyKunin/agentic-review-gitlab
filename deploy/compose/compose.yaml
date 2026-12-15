@@ -1,0 +1,46 @@
+# The AI review service (Tier 2) on one machine with Docker Compose. deploy/setup/setup-compose.sh installs,
+# upgrades and removes it in /opt/ai-review, next to this file: defaults.yaml (the settings), service.env (the
+# GitLab address and the secrets) and .env (AI_REVIEW_IMAGE, AI_REVIEW_HOST_PORT, AI_REVIEW_LISTEN), which
+# docker compose reads by itself.
+#
+# The service listens on 127.0.0.1:8080 by default; put a TLS reverse proxy in front (Caddyfile.example).
+# Allow outbound traffic only to DNS, GitLab and the model endpoint.
+
+services:
+  ai-review:
+    image: ${AI_REVIEW_IMAGE:?set AI_REVIEW_IMAGE to the scanned image, pinned by digest}
+    command: ["ai-review", "serve"]
+    # the container baseline; the service refuses to start without it (`sandbox: …`)
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    env_file: service.env
+    environment:
+      AI_REVIEW_DATA_DIR: /data
+      AI_REVIEW_WORK_DIR: /work
+      AI_REVIEW_DEFAULTS_FILE: /config/defaults.yaml
+    volumes:
+      - ai-review-data:/data
+      - ai-review-work:/work
+      # the service's settings, read at start: a change is applied by setup-compose.sh --upgrade
+      - ./defaults.yaml:/config/defaults.yaml:ro
+    tmpfs:
+      - /tmp:size=64m
+    ports:
+      - "${AI_REVIEW_LISTEN:-127.0.0.1}:${AI_REVIEW_HOST_PORT:-8080}:8080"   # default: only a local reverse proxy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+    stop_grace_period: 5m         # a review finishes its current step, then resumes at the next start
+    restart: unless-stopped
+    mem_reservation: 5g           # 5 reviews and 2 questions at once
+    mem_limit: 6656m
+    cpus: 4
+
+volumes:
+  ai-review-data: {}              # SQLite and its backups: 2 GiB — snapshot it
+  ai-review-work: {}              # one workspace per running review: 6 GiB

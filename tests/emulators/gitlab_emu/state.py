@@ -280,8 +280,9 @@ class GitLabState:
             if draft.in_reply_to is not None:
                 discussion = self.discussion(mr, draft.in_reply_to)
                 discussion.notes.append(Note(id=self.ids.next("note"), body=draft.note, author=author))
-                if draft.resolve:
-                    discussion.set_resolved(True, author)
+                # as GitLab: a published reply resolves its thread, or else unresolves it — a reply without
+                # resolve_discussion reopened threads people had resolved (GitLab 19.6.2, 2026-12-10)
+                discussion.set_resolved(draft.resolve, author)
             elif draft.position is not None:
                 if not self.position_is_placeable(mr, draft.position):
                     kept.append(draft)

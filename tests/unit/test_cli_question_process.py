@@ -4,12 +4,23 @@ the help, and refusing to start without its environment or its question spec."""
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
+import yaml
 
 from ai_review.cli import EXIT_ENVIRONMENT, build_parser, question_process_main
+from tests.unit.config.helpers import defaults_data
 
 ENV = {"GITLAB_URL": "http://gitlab.example", "GITLAB_API_TOKEN": "glpat-x", "ANTHROPIC_API_KEY": "k"}
+
+
+@pytest.fixture(autouse=True)
+def _installation_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The service passes its own AI_REVIEW_DEFAULTS_FILE on to the child (the built-in file has no model)."""
+    path = tmp_path / "installation.yaml"
+    path.write_bytes(yaml.safe_dump(defaults_data()).encode())
+    monkeypatch.setitem(ENV, "AI_REVIEW_DEFAULTS_FILE", str(path))
 
 
 @pytest.fixture(autouse=True)
@@ -63,7 +74,7 @@ def test_without_model_credentials_it_does_not_start(capsys: pytest.CaptureFixtu
 
 def test_its_secrets_come_with_the_spec_not_from_the_environment(capsys: pytest.CaptureFixture[str]) -> None:
     """Started by the supervisor, a child's environment has no secret: the spec carries them (design §8.8)."""
-    env = {"GITLAB_URL": "http://gitlab.example"}
+    env = {"GITLAB_URL": "http://gitlab.example", "AI_REVIEW_DEFAULTS_FILE": ENV["AI_REVIEW_DEFAULTS_FILE"]}
     secrets = {"GITLAB_API_TOKEN": "from-the-spec"}  # the model key is not given: it stops there
     assert question_process_main(env, _spec(secrets), io.BytesIO()) == EXIT_ENVIRONMENT
     err = capsys.readouterr().err

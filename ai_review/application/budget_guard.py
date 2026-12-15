@@ -7,6 +7,11 @@ time limits (``budget.per_review``), and it counts what every call used. Crossin
 Confirming needs tokens too, so the limits are split in two phases. While reading the code (scope, batch
 review, cross-component) the review may use up to ``READING_SHARE`` (80 %) of each limit; verification and the
 summary may use the rest. A review that runs out while reading still verifies what it found.
+
+Input tokens served from the provider's prompt cache count at ``CACHED_INPUT_WEIGHT`` (a tenth, what Anthropic
+bills for a cache read): every turn of a step sends its first message again, and a cached repeat costs little.
+The limits count them so (``counted_input``); the usage reported and the daily budget (Tier 2) count every
+token.
 """
 
 import math
@@ -17,6 +22,7 @@ from ai_review.ports.clock import Clock
 from ai_review.ports.llm import Usage
 
 READING_SHARE = 0.8
+CACHED_INPUT_WEIGHT = 0.1  # a cached input token, as the per-review limit counts it
 RESERVE_FACTOR = 1.3  # the daily reservation: the plan's estimate with 30 % headroom (design §4.4)
 type Phase = Literal["reading", "confirming"]
 type LimitKind = Literal["input_tokens", "output_tokens", "time"]
@@ -37,6 +43,12 @@ def reservation(used: int, estimate: int, limit: int) -> int:
     return min(limit, used + math.ceil(estimate * RESERVE_FACTOR))
 
 
+def counted_input(usage: Usage) -> int:
+    """A call's input tokens as the per-review limit counts them: cached ones at ``CACHED_INPUT_WEIGHT``."""
+    cached = usage.cached_input_tokens
+    return usage.input_tokens - cached + math.ceil(cached * CACHED_INPUT_WEIGHT)
+
+
 class ReviewLimitReached(Exception):
     def __init__(self, kind: LimitKind, phase: Phase) -> None:
         super().__init__(f"per-review {kind} limit reached while {phase}")
@@ -52,7 +64,7 @@ class ReviewBudget:
     clock: Clock
     started_ms: int = field(default=-1)
     phase: Phase = "reading"
-    input_tokens: int = 0
+    input_tokens: int = 0  # as the limit counts them (counted_input)
     output_tokens: int = 0
     cached_input_tokens: int = 0
     calls: int = 0
@@ -100,6 +112,6 @@ class ReviewBudget:
 
     def record(self, usage: Usage) -> None:
         self.calls += 1
-        self.input_tokens += usage.input_tokens
+        self.input_tokens += counted_input(usage)
         self.output_tokens += usage.output_tokens
         self.cached_input_tokens += usage.cached_input_tokens

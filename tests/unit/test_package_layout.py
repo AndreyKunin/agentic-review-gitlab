@@ -3,10 +3,13 @@
 import asyncio
 import importlib
 import pkgutil
+import tomllib
+from pathlib import Path
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from packaging.version import Version
 
 import ai_review
 
@@ -18,27 +21,24 @@ DESIGN_MODULES = [
     "ai_review.http.app",
     "ai_review.http.reviews",
     "ai_review.http.gitlab_events",
-    "ai_review.http.configuration",
-    "ai_review.http.report",
     "ai_review.http.problem",
     "ai_review.http.auth",
     "ai_review.ci_client",
-    "ai_review.admin_client",
     "ai_review.sandbox",
+    "ai_review.logs",
     "ai_review.application",
     "ai_review.application.review_orchestrator",
     "ai_review.application.agent_loop",
+    "ai_review.application.progress",
     "ai_review.application.gate_policy",
     "ai_review.application.threads",
     "ai_review.application.budget_guard",
     "ai_review.application.gate",
     "ai_review.application.user_messages",
     "ai_review.application.question_handler",
-    "ai_review.application.reconfigure",
     "ai_review.application.supervisor",
     "ai_review.application.review_process",
     "ai_review.application.retention",
-    "ai_review.application.report",
     "ai_review.application.service",
     "ai_review.application.analyser_reports",
     "ai_review.application.steps",
@@ -51,6 +51,7 @@ DESIGN_MODULES = [
     "ai_review.application.steps.model",
     "ai_review.application.steps.components",
     "ai_review.application.steps.verify",
+    "ai_review.application.steps.replies",
     "ai_review.application.steps.publish",
     "ai_review.application.prompts",
     "ai_review.domain",
@@ -61,6 +62,7 @@ DESIGN_MODULES = [
     "ai_review.domain.scope",
     "ai_review.domain.failures",
     "ai_review.domain.secrets",
+    "ai_review.domain.placeholders",
     "ai_review.domain.diff",
     "ai_review.domain.code",
     "ai_review.domain.reports",
@@ -114,8 +116,8 @@ DESIGN_MODULES = [
     "ai_review.adapters.config.loader",
     "ai_review.adapters.config.schema",
     "ai_review.adapters.config.layering",
-    "ai_review.adapters.config.store",
-    "ai_review.adapters.config.candidate",
+    "ai_review.adapters.config.template",
+    "ai_review.adapters.config.variables",
     "ai_review.adapters.secrets",
     "ai_review.adapters.secrets.registry",
     "ai_review.adapters.secrets.environment",
@@ -129,8 +131,14 @@ def _installed_modules() -> set[str]:
     return {info.name for info in pkgutil.walk_packages(ai_review.__path__, prefix="ai_review.")}
 
 
-def test_package_has_a_version() -> None:
-    assert ai_review.__version__ == "0.0.0"
+def test_the_version_is_the_one_pyproject_declares() -> None:
+    """One source of the version: ``pyproject.toml``; the package, ``--version`` and the API report it."""
+    declared = tomllib.loads((Path(ai_review.__file__).parents[1] / "pyproject.toml").read_text("utf-8"))
+    assert ai_review.__version__ == str(Version(declared["project"]["version"]))
+
+
+def test_the_release_version() -> None:
+    assert Version(ai_review.__version__) == Version("1.0.0")  # the first release (was 1.0.0-rc.1)
 
 
 @pytest.mark.parametrize("module_name", DESIGN_MODULES)

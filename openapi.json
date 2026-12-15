@@ -1,0 +1,336 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AI review service",
+    "description": "Tier 2 Review Service: gate checks, reviews and GitLab events.",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/v1/projects/{project_id}/merge-requests/{mr_iid}/gate-checks": {
+      "post": {
+        "summary": "Create Gate Check",
+        "description": "Gate check for a pipeline: pass, block, or review first.",
+        "operationId": "create_gate_check_v1_projects__project_id__merge_requests__mr_iid__gate_checks_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "mr_iid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Mr Iid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateCheckBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Create Gate Check V1 Projects  Project Id  Merge Requests  Mr Iid  Gate Checks Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
+      }
+    },
+    "/v1/gate-checks/{check_id}": {
+      "get": {
+        "summary": "Get Gate Check",
+        "description": "Outcome of a gate check; `?wait=` long-polls (max 60 s).",
+        "operationId": "get_gate_check_v1_gate_checks__check_id__get",
+        "parameters": [
+          {
+            "name": "check_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Check Id"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 60,
+              "minimum": 0,
+              "default": 0,
+              "title": "Wait"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Gate Check V1 Gate Checks  Check Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
+      }
+    },
+    "/v1/projects/{project_id}/merge-requests/{mr_iid}/gate": {
+      "get": {
+        "summary": "Get Gate",
+        "description": "The MR's current gate state.",
+        "operationId": "get_gate_v1_projects__project_id__merge_requests__mr_iid__gate_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "mr_iid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Mr Iid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Gate V1 Projects  Project Id  Merge Requests  Mr Iid  Gate Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
+      }
+    },
+    "/v1/reviews/{review_id}": {
+      "get": {
+        "summary": "Get Review",
+        "description": "Status and result of a review; `?wait=` long-polls (max 60 s).",
+        "operationId": "get_review_v1_reviews__review_id__get",
+        "parameters": [
+          {
+            "name": "review_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Review Id"
+            }
+          },
+          {
+            "name": "wait",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 60,
+              "minimum": 0,
+              "default": 0,
+              "title": "Wait"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Review V1 Reviews  Review Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."
+      }
+    },
+    "/v1/gitlab-events": {
+      "post": {
+        "summary": "Gitlab Event",
+        "description": "Receive GitLab webhooks (Note Hook: `/ai-review` comments).",
+        "operationId": "gitlab_event_v1_gitlab_events_post",
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        },
+        "x-authentication": "GitLab's `X-Gitlab-Token` header: the webhook secret, GITLAB_WEBHOOK_SECRET."
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "GateCheckBody": {
+        "properties": {
+          "head_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{7,64}$",
+            "title": "Head Sha"
+          },
+          "pipeline_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Pipeline Id"
+          },
+          "job_id": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Job Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "head_sha",
+          "pipeline_id",
+          "job_id"
+        ],
+        "title": "GateCheckBody"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "ctx": {
+            "type": "object",
+            "title": "Context"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

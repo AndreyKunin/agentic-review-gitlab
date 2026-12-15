@@ -55,6 +55,17 @@ def test_f_sec_20_the_image_has_no_setuid_or_setgid_file(env: Harness) -> None:
     assert done.returncode == 0 and done.stdout.strip() == "", done.stdout
 
 
+def test_f_sec_20_the_image_has_no_package_manager(env: Harness) -> None:
+    # design §8.1: no pip, no bundled wheels (plan step 18: their vendored copies were the scan's findings)
+    done = subprocess.run(
+        ["docker", "run", "--rm", "--user", "0:0", "--entrypoint", "sh", env.image, "-c",
+         "find / -xdev \\( -name pip -o -name '*.whl' \\) -print; python -m pip --version 2>&1 || true"],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "/app/.venv/bin/python: No module named pip", done.stdout
+
+
 def test_f_sec_21_inside_the_baseline_nothing_is_reported(service: Harness) -> None:
     from tests.functional.test_tier2 import blocked
 

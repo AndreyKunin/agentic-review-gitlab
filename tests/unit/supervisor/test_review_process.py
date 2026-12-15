@@ -217,7 +217,7 @@ async def test_a_bug_is_reported_as_an_internal_error_and_raised(
         async def load(self, mr: MrRef, threads: list[BotThread]) -> LoadedState:
             raise ZeroDivisionError
 
-        async def save(self, *_: Any) -> None:
+        async def save(self, *_: Any, **__: Any) -> None:
             raise AssertionError
 
     channel = MemoryChannel()

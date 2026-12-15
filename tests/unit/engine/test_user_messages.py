@@ -12,6 +12,7 @@ from ai_review.application.user_messages import (
     failure_message,
     failure_of,
     gate_message,
+    job_time_limit_message,
     partial_message,
     safe_detail,
     verdict_message,
@@ -95,18 +96,21 @@ def test_partial_review_message() -> None:
     text = partial_message(partial, max_input_tokens=300_000, max_output_tokens=30_000, timeout_min=30).text
     assert text == (
         "◐ Partial review: the 300 k-token limit was reached. "
-        "Not read closely: libs/schemas/a.json, services/pipeline/export.py."
+        "Not read closely: libs/schemas/a.json, services/pipeline/export.py. The next review reads them."
     )
     too_large = partial.model_copy(update={"limit": "size"})
     assert partial_message(too_large, max_input_tokens=1, max_output_tokens=1, timeout_min=1).text == (
         "◐ Partial review: the merge request is too large to read whole. "
-        "Not read closely: libs/schemas/a.json, services/pipeline/export.py."
+        "Not read closely: libs/schemas/a.json, services/pipeline/export.py. The next review reads them."
     )
     many = partial.model_copy(
         update={"not_reviewed": tuple(f"f{n}.py" for n in range(15)), "unverified": 2, "limit": "time"}
     )
     text = partial_message(many, max_input_tokens=1, max_output_tokens=1, timeout_min=30, shown=3).text
-    assert "30-minute time limit" in text and "f0.py, f1.py, f2.py and 12 more." in text
+    assert (
+        "30-minute time limit" in text
+        and "f0.py, f1.py, f2.py and 12 more. The next review reads them." in text
+    )
     assert text.endswith("2 findings could not be verified and are not shown.")
     output = partial.model_copy(update={"limit": "output_tokens", "not_reviewed": ()})
     assert (
@@ -119,9 +123,8 @@ def test_partial_review_message() -> None:
 
 @pytest.mark.parametrize("message_id", [k for k in CATALOGUE if k.startswith("gate.")])
 def test_gate_messages(message_id: str) -> None:
-    message = gate_message(message_id, outcome=GateOutcome.BLOCK)
+    message = gate_message(message_id)
     assert message.id == message_id and "{" not in message.text
-    assert gate_message("gate.reused", outcome=GateOutcome.PASS).text.endswith(": passed.")
 
 
 def test_verdict_messages() -> None:
@@ -174,3 +177,19 @@ def test_errors_become_failure_kinds(error: BaseException, kind: FailureKind) ->
     failure = failure_of(error, step=ReviewStep.BATCH_REVIEW, batch=BatchRef(number=2, total=3))
     assert failure.kind is kind and failure.batch == BatchRef(number=2, total=3)
     assert failure_of(error, step=ReviewStep.VERIFY, batch=BatchRef(number=2, total=3)).batch is None
+
+
+def test_the_job_time_limit_names_the_jobs_timeout() -> None:
+    """UAT 2026-12-13: the AI review job is a plain job (no CI component, no inputs) — the message must name
+    the key INSTALL.md tells people to raise, the job's ``timeout``."""
+    text = job_time_limit_message("ref-1").text
+    assert "component" not in text and "input" not in text
+    assert "raise `timeout` in the AI review job" in text
+
+
+def test_no_text_points_to_removed_features() -> None:
+    """The manual "review now" job is gone (user decision 2026-12-13): no text of the module may offer it."""
+    import ai_review.application.user_messages as module
+
+    texts = [*CATALOGUE.values(), *(v for v in vars(module).values() if isinstance(v, str))]
+    assert not [t for t in texts if "manual job" in t or "component" in t]

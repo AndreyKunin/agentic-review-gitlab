@@ -1,8 +1,8 @@
 """The Tier 2 service core (design §5.3): gate checks, on-demand reviews, retries and ``/ai-review`` comments.
 
 The REST layer (``ai_review/http``) authenticates the caller and turns these calls into HTTP; this module
-decides. For a gate check it reads the MR's facts from GitLab — head, draft flag, labels, fork, the
-reviewer's threads and summary note — and the MR's settings, **before** it calls the store, and hands the
+decides. For a gate check it reads the MR's facts from GitLab — head, fork, the reviewer's threads and
+summary note — and the MR's settings, **before** it calls the store, and hands the
 store a pure ``GateDecider`` built from them (``gate_policy.gate_decider``; design §4.8). It is also the
 supervisor's ``GateDeciders``: when an MR's active review ends, the next waiting check is decided from fresh
 facts the same way.
@@ -33,7 +33,7 @@ from ai_review.application.question_handler import (
     post_reply,
     unanswered_asks,
 )
-from ai_review.application.review_orchestrator import blocker_accepted, report_failure
+from ai_review.application.review_orchestrator import report_failure
 from ai_review.application.review_process import EffectiveConfig
 from ai_review.application.user_messages import (
     command_message,
@@ -109,12 +109,12 @@ class GateCheckRequest:
 
 @dataclass(frozen=True)
 class ReviewRequest:
+    """An ``/ai-review`` comment's review of the MR's head."""
+
     mr: MrRef
-    head_sha: str | None  # None: the MR's head now
     full: bool
     trigger: Trigger
-    requested_by: str  # GitLab username, or 'project:<id>' for a CI job
-    pipeline: PipelineRef | None = None  # the manual job's pipeline; None: the MR's head pipeline, if any
+    requested_by: str  # GitLab username
 
 
 @dataclass(frozen=True)
@@ -165,7 +165,7 @@ def parse_note_event(payload: Mapping[str, Any]) -> NoteEvent | None:
 
 
 def _effective(settings: MrSettings, *, full: bool) -> dict[str, Any]:
-    review = replace(settings.review, full=True) if full else settings.review
+    review = replace(settings.review, full=full or settings.review.full)
     return EffectiveConfig(review=review, gate=settings.gate).to_json()
 
 
@@ -248,10 +248,8 @@ class ReviewService:
             GateFacts(
                 config=settings.gate,
                 head_sha=snapshot.head_sha,
-                draft=snapshot.draft,
                 from_fork=snapshot.from_fork,
                 state=loaded.state,
-                blocker_accepted=blocker_accepted(loaded.state, threads, settings.gate),
                 review=template,
             )
         )
@@ -285,7 +283,7 @@ class ReviewService:
     async def summary_note_url(self, mr: MrRef) -> str | None:
         """The link to the MR's summary note, found in GitLab; None when the MR has none yet."""
         note = await self.gitlab.find_summary_note(mr)
-        if note is None:
+        if note is None or note.hidden:  # nothing open: no note to link to
             return None
         snapshot = await self.gitlab.get_merge_request(mr)
         return f"{snapshot.web_url}#note_{note.note_id}"
@@ -302,8 +300,6 @@ class ReviewService:
         """An on-demand review (never changes the gate): the active one when the MR already has one."""
         self.touch(request.mr)
         snapshot = await self.gitlab.get_merge_request(request.mr)
-        if request.head_sha is not None and request.head_sha != snapshot.head_sha:
-            raise Conflict(f"head_sha {request.head_sha[:12]} is no longer the MR's head")
         try:
             settings = await self.settings.for_mr(snapshot, full=request.full)
         except SettingsInvalid as error:
@@ -335,7 +331,7 @@ class ReviewService:
                 model=settings.model.model,
                 config_revision=settings.config_revision,
                 effective_config=_effective(settings, full=full),
-                pipeline=request.pipeline or snapshot.head_pipeline,
+                pipeline=snapshot.head_pipeline,
             )
         )
         if review.created:
@@ -445,7 +441,6 @@ class ReviewService:
         if command in ("", "full"):
             request = ReviewRequest(
                 mr=event.mr,
-                head_sha=None,
                 full=command == "full",
                 trigger=Trigger.COMMENT,
                 requested_by=event.username,

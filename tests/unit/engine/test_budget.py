@@ -7,8 +7,8 @@ import pytest
 
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
-from ai_review.application.budget_guard import READING_SHARE, ReviewBudget, ReviewLimitReached
-from ai_review.application.review_orchestrator import LIMIT_SUMMARY, MemoryStepCache, run_whole_review
+from ai_review.application.budget_guard import READING_SHARE, ReviewBudget, ReviewLimitReached, counted_input
+from ai_review.application.review_orchestrator import MemoryStepCache, run_whole_review
 from ai_review.ports.llm import Usage
 from tests.support.fakes import FakeClock
 from tests.support.scripted import ScriptedAdapter, call, result, submitting
@@ -59,10 +59,34 @@ def test_output_tokens_and_time() -> None:
         timed.before_call()
 
 
-def test_cached_tokens_are_counted() -> None:
+def test_cached_tokens_count_at_a_tenth() -> None:
     guard = budget()
     guard.record(Usage(500, 5, cached_input_tokens=400))
-    assert (guard.input_tokens, guard.cached_input_tokens) == (500, 400)
+    assert (guard.input_tokens, guard.cached_input_tokens) == (100 + 40, 400)
+
+
+@pytest.mark.parametrize(
+    ("usage", "counted"),
+    [
+        (Usage(500, 5), 500),  # nothing cached: every token counts
+        (Usage(500, 5, cached_input_tokens=500), 50),  # all cached
+        (Usage(500, 5, cached_input_tokens=1), 500),  # a part of a token rounds up
+        (Usage(0, 5), 0),
+    ],
+)
+def test_counted_input(usage: Usage, counted: int) -> None:
+    assert counted_input(usage) == counted
+
+
+def test_a_cached_review_stays_within_a_limit_its_raw_tokens_cross() -> None:
+    """MR !5's shape: a ~75k first message sent on 4 turns is 300k raw, about 98k counted when cached."""
+    guard = budget(max_input_tokens=300_000, max_output_tokens=30_000)
+    guard.record(Usage(75_000, 500))  # the first turn writes the cache
+    for _ in range(3):
+        guard.before_call()
+        guard.record(Usage(76_000, 500, cached_input_tokens=75_000))
+    guard.before_call()  # 75 000 + 3 * (1 000 + 7 500) = 100 500 < 240 000
+    assert guard.input_tokens == 100_500
 
 
 # ── partial reviews ──────────────────────────────────────────────────────────
@@ -87,7 +111,7 @@ async def test_running_out_while_reading_submits_in_time_and_verifies_what_was_f
     routes = _routes(
         review=[
             result(call("read_file", path="services/pipeline/db.py")),
-            submitting("submit_review", findings=[candidate()], what_changed="Adds exports."),
+            submitting("submit_review", findings=[candidate()]),
         ]
     )
     adapter = ScriptedAdapter(routes=routes)
@@ -108,7 +132,7 @@ async def test_a_review_cut_short_is_not_saved_so_a_retry_reviews_again(repo: Pa
     routes = _routes(
         review=[
             result(call("read_file", path="services/pipeline/db.py")),
-            submitting("submit_review", findings=[candidate()], what_changed="Adds exports."),
+            submitting("submit_review", findings=[candidate()]),
         ]
     )
     cache = MemoryStepCache()
@@ -128,7 +152,6 @@ async def test_running_out_while_verifying_leaves_candidates_out(repo: Path) -> 
             submitting(
                 "submit_review",
                 findings=[candidate(), candidate(category="other", title="Other")],
-                what_changed="Adds exports.",
             )
         ]
     )
@@ -150,7 +173,6 @@ async def test_running_out_during_triage_reviews_nothing(repo: Path) -> None:
     outcome = await _run(repo, adapter, guard)
     assert outcome.partial is not None and outcome.partial.step == "triage"
     assert (outcome.scope, outcome.triage, outcome.review) == (None, None, None)
-    assert outcome.summary.what_changed == LIMIT_SUMMARY
     assert adapter.requests == []
 
 

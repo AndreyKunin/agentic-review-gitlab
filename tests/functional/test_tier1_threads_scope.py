@@ -9,7 +9,15 @@ from tests.fixtures.samples import BASE_FILES, PLANTED
 from tests.functional.harness import Harness, Mr
 from tests.functional.test_tier1 import FIX_SCENARIO, blocked_mr
 from tests.support import git_commits
-from tests.unit.engine.test_engine_with_emu import SCENARIO, finding, rule, tool, verdict, verdicts
+from tests.unit.engine.test_engine_with_emu import (
+    REPEAT_SCENARIO,
+    SCENARIO,
+    finding,
+    rule,
+    tool,
+    verdict,
+    verdicts,
+)
 
 NOTHING_TO_TRIAGE = tool(
     "submit_triage", affected=[], excluded=[], focus=[], context=[], trivial=[], summary="A change."
@@ -30,7 +38,7 @@ def _review_prompts(env: Harness) -> list[str]:
     return prompts
 
 
-STEP = re.compile(r"Review step: (triage|review|investigate|verify)\b")
+STEP = re.compile(r"Review step: (triage|review|investigate|verify|replies)\b")
 
 
 def _steps(env: Harness) -> list[str]:
@@ -41,33 +49,76 @@ def _steps(env: Harness) -> list[str]:
 # ── people's actions (F-T1-04 = F-GATE-05, F-THR-04, -07, -10, -13) ───────────
 
 
-def test_f_t1_04_a_person_accepting_the_blocker_clears_the_gate_without_the_model(env: Harness) -> None:
+def _judging(env: Harness, verdict: str = "", reason: str = "") -> None:
+    """The next run on the same commit reviews the last range again (REPEAT_SCENARIO: nothing new) and, with
+    ``verdict``, judges one thread (R1). Every run reviews since 2026-12-13."""
+    rules = list(REPEAT_SCENARIO["rules"])
+    if verdict:
+        answer = tool("submit_judgments", judgments=[{"id": "R1", "verdict": verdict, "reason": reason}])
+        rules.append(rule("replies", answer))
+    env.scenario({"rules": rules})
+
+
+def test_f_t1_04_a_blocker_resolved_without_a_reason_is_reopened_without_a_judgment(env: Harness) -> None:
     mr = blocked_mr(env)
-    env.person(mr, _thread(env, mr, "SQL built by concatenation")["id"], "resolve")
+    blocker = _thread(env, mr, "SQL built by concatenation")["id"]
+    env.person(mr, blocker, "resolve")
+    _judging(env)
+    calls = len(env.llm_requests())
+    job = env.run(mr)  # rerun, no new commits: reviewed again
+    assert job.code == 1, job.out  # still blocked
+    assert "replies" not in _steps(env)[calls:]  # asked by code, not judged
+    thread = _thread(env, mr, "SQL built by concatenation")
+    assert not thread["notes"][0]["resolved"] and "please reply why" in thread["notes"][-1]["body"]
+
+
+def test_f_t1_04_a_reason_that_holds_clears_the_gate(env: Harness) -> None:
+    mr = blocked_mr(env)
+    blocker = _thread(env, mr, "SQL built by concatenation")["id"]
+    env.reply(mr, blocker, "The id is an integer checked by the router; no string reaches the query.")
+    env.person(mr, blocker, "resolve")
+    _judging(env, "valid", "The router only lets integers through.")
     calls = len(env.llm_requests())
     job = env.run(mr)  # rerun, no new commits
-    assert job.code == 0 and len(env.llm_requests()) == calls
+    assert job.code == 0, job.out + job.err
+    assert _steps(env)[calls:].count("replies") == 1  # one judgment, beside the review of the range again
     assert env.state_block(mr)["gate"] == "clear"  # type: ignore[index]
+    thread = _thread(env, mr, "SQL built by concatenation")
+    assert thread["notes"][-1]["body"].startswith("👍 Accepted: The router only lets integers through.")
+    assert thread["notes"][0]["resolved"]  # accepted: the thread stays resolved
 
 
 def test_f_thr_10_a_person_deleting_the_blocking_thread_accepts_it(env: Harness) -> None:
     mr = blocked_mr(env)
     env.person(mr, _thread(env, mr, "SQL built by concatenation")["id"], "delete")
+    _judging(env)
     calls = len(env.llm_requests())
-    assert env.run(mr).code == 0 and len(env.llm_requests()) == calls
+    assert env.run(mr).code == 0
+    assert "replies" not in _steps(env)[calls:]  # deleting accepts at once: nothing to judge
     accepted = [f for f in env.state_block(mr)["findings"].values() if f["state"] == "accepted"]  # type: ignore[index]
     assert [f["title"] for f in accepted] == ["SQL built by concatenation"]
 
 
-def test_f_thr_04_a_resolved_thread_is_never_posted_again(env: Harness) -> None:
+def test_f_thr_04_an_accepted_thread_is_never_posted_again(env: Harness) -> None:
     mr = blocked_mr(env)
     high = _thread(env, mr, "User id from the query string")
+    env.reply(mr, high["id"], "Internal endpoint behind the admin VPN.")
     env.person(mr, high["id"], "resolve")
     env.push(mr, {"services/pipeline/notes.txt": "x\n"})
-    env.scenario(SCENARIO)
+    judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": "valid", "reason": "Admin-only."}])
+    env.scenario({"rules": [*SCENARIO["rules"], rule("replies", judged)]})
     assert env.run(mr).code == 1  # the critical one is still open
     again = _thread(env, mr, "User id from the query string")
-    assert again["notes"][0]["resolved"] and len(again["notes"]) == len(high["notes"])  # nothing added
+    assert again["notes"][0]["resolved"]
+    added = [n["body"] for n in again["notes"][len(high["notes"]) :]]
+    assert added[0] == "Internal endpoint behind the admin VPN." and added[1].startswith(
+        "👍 Accepted: Admin-only."
+    )
+    assert len(added) == 2
+    env.scenario(SCENARIO)
+    env.push(mr, {"services/pipeline/notes.txt": "y\n"})
+    assert env.run(mr).code == 1
+    assert len(_thread(env, mr, "User id from the query string")["notes"]) == len(again["notes"])  # no more
     assert len(env.threads(mr)) == 2
 
 
@@ -92,7 +143,7 @@ def test_f_thr_13_reopened_threads_are_left_to_the_person(env: Harness) -> None:
     env.person(mr, sql["id"], "unresolve")
     env.push(mr, {"services/pipeline/notes.txt": "x\n"})
     env.scenario(FIX_SCENARIO)
-    env.run(mr, "--on-demand")
+    env.run(mr)
     after = _thread(env, mr, "SQL built by concatenation")
     assert not after["notes"][0]["resolved"] and len(after["notes"]) == len(
         sql["notes"]
@@ -120,7 +171,7 @@ def test_f_thr_02_fixed_rewritten_away_and_new(env: Harness) -> None:
     # the SQL finding's code changed: the verifier rechecks it (O1); the query-string finding's file is gone
     env.scenario({"rules": [
         rule("triage", NOTHING_TO_TRIAGE),
-        rule("review", tool("submit_review", findings=[new], what_changed="Query fixed, report added.")),
+        rule("review", tool("submit_review", findings=[new])),
         rule("verify", verdicts(verdict("C1", "confirmed", "critical", "Execution."),
                                 rechecks=[{"id": "O1", "status": "fixed", "reason": "Parameterised."}])),
     ]})  # fmt: skip
@@ -139,8 +190,7 @@ def test_f_thr_03_a_reintroduced_problem_reopens_its_thread(env: Harness) -> Non
     assert env.run(mr).code == 0
     env.push(mr, {"services/pipeline/db.py": PLANTED["services/pipeline/db.py"]})
     env.scenario(SCENARIO)
-    # the gate is clear, so pipelines no longer review (until_clear); the manual job finds it again
-    assert env.run(mr, "--on-demand").code == 0
+    assert env.run(mr).code == 1  # every pipeline reviews: found again, and it blocks
     sql = _thread(env, mr, "SQL built by concatenation")
     assert not sql["notes"][0]["resolved"] and sql["notes"][-1]["body"].startswith("⚠️ Reappeared in")
     assert len(env.threads(mr)) == 2  # no duplicate
@@ -153,7 +203,7 @@ def test_f_gate_15_a_rebased_branch_gets_a_full_review_without_duplicates(env: H
         mr.repo, "planted", {**PLANTED, "services/pipeline/extra.txt": "rebased\n"}, parent=main
     )
     env.update(mr)  # force-pushed: the last reviewed commit is no longer an ancestor
-    env.scenario(SCENARIO)
+    env.scenario(REPEAT_SCENARIO)
     job = env.run(mr)
     assert job.code == 1 and "re_review" in job.out
     assert len(env.threads(mr)) == 2
@@ -163,13 +213,14 @@ def test_f_thr_08_findings_below_the_threshold_are_summary_rows(env: Harness) ->
     medium = finding("medium", "services/pipeline/export.py", 9, "Swallowed exception", "pass", "correctness")
     env.scenario({"rules": [
         rule("triage", NOTHING_TO_TRIAGE),
-        rule("review", tool("submit_review", findings=[medium], what_changed="Stream writing.")),
+        rule("review", tool("submit_review", findings=[medium])),
         rule("verify", verdicts(verdict("C1", "confirmed", "medium", "Real."),
                                 rechecks=[{"id": "O1", "status": "fixed", "reason": "Rewritten."}])),
     ]})  # fmt: skip
     mr = env.mr()
     assert env.run(mr).code == 0  # F-GATE-02: only medium findings pass
-    assert env.threads(mr) == [] and "open (summary only)" in (env.summary(mr) or "")
+    summary = env.summary(mr) or ""
+    assert env.threads(mr) == [] and "| 🟡 Medium |" in summary and "Swallowed exception" in summary
     env.push(
         mr,
         {
@@ -178,26 +229,34 @@ def test_f_thr_08_findings_below_the_threshold_are_summary_rows(env: Harness) ->
             )
         },
     )
-    assert env.run(mr, "--on-demand").code == 0
-    assert "✅ fixed in" in (env.summary(mr) or "")
+    assert env.run(mr).code == 0
+    # fixed: no longer listed (user decision 2026-12-09); the note stays only for the missing Secret Detection
+    assert (
+        "Swallowed exception"
+        not in (env.summary(mr) or "").split("<!-- ai-review:state ")[1].split(" -->", 1)[1]
+    )
+    assert [f["state"] for f in env.state_block(mr)["findings"].values()] == ["fixed"]  # type: ignore[index]
 
 
 def test_f_thr_11_a_secret_outside_the_diff_gets_a_thread_on_the_mr(env: Harness) -> None:
     env.scenario(FIX_SCENARIO)
     mr = env.mr()
     added = git_commits.commit(
-        mr.repo, "planted", {"services/pipeline/old.py": "TOKEN = 'ghp_EXAMPLEEXAMPLEEXAMPLE1234'\n"}
+        mr.repo, "planted", {"services/pipeline/old.py": "TOKEN = 'ghp_Q7xR2mK9vT4wL8pZ3nB6'\n"}
     )
     git_commits.commit(
         mr.repo, "planted", {"services/pipeline/old.py": None}
     )  # removed again: not in the diff
     env.update(mr)
-    report = env.report({"scan": {"type": "secret_detection"}, "vulnerabilities": [
-        {"name": "GitHub token", "raw_source_code_extract": "ghp_EXAMPLEEXAMPLEEXAMPLE1234",
+    report = {"scan": {"type": "secret_detection"}, "vulnerabilities": [
+        {"name": "GitHub token", "raw_source_code_extract": "ghp_Q7xR2mK9vT4wL8pZ3nB6",
          "severity": "Critical",
          "location": {"file": "services/pipeline/old.py", "start_line": 1,
-                      "commit": {"sha": added}}}]})  # fmt: skip
-    assert env.run(mr, "--secret-report", report).code == 1
+                      "commit": {"sha": added}}}]}  # fmt: skip
+    head = env.inspect(mr)["mr"]["sha"]
+    pipeline = env.pipeline(mr, head, {"secret_detection": {"secret_detection": report}})
+    job = env.run(mr, env={"CI_PROJECT_ID": str(mr.project_id), "CI_PIPELINE_ID": str(pipeline)})
+    assert job.code == 1, job.out + job.err
     secret = _thread(env, mr, "Secret in the code: GitHub token")
     assert secret["notes"][0]["position"] is None  # on the MR itself, not on a line
 
@@ -237,35 +296,35 @@ def test_f_fail_05_a_review_too_long_once_is_shortened_and_repeated(env: Harness
 
 
 def test_f_scp_01_unaffected_components_stay_out_of_the_prompts(env: Harness) -> None:
-    mr = blocked_mr(env)
+    blocked_mr(env)
     prompts = json.dumps(env.llm_requests())
     assert "web/app.ts" not in prompts
-    assert "skipped `frontend`" in (env.summary(mr) or "")
+    assert "Excluded components:\\n- frontend:" in prompts  # the review is told (no longer in the note)
 
 
 def test_f_scp_02_a_shared_schema_pulls_in_its_dependents(env: Harness) -> None:
     env.scenario(FIX_SCENARIO)
     mr = env.mr(branch="schemas")
     assert env.run(mr).code == 0
-    scope = next(line for line in (env.summary(mr) or "").splitlines() if line.startswith("**Scope:**"))
-    assert "`shared-schemas`" in scope and "`data-pipeline`" in scope and "`frontend`" in scope
+    review = next(json.dumps(r) for r in env.llm_requests() if "Review step: review" in json.dumps(r))
+    scope = review.split("Affected components:")[1].split("Excluded components:")[0]
+    assert all(f"- {name}:" in scope for name in ("shared-schemas", "data-pipeline", "frontend")), scope
 
 
-def test_f_scp_03_reads_beyond_the_scope_are_limited_and_listed(env: Harness) -> None:
+def test_f_scp_03_reads_beyond_the_scope_are_limited(env: Harness) -> None:
     env.scenario({"rules": [
         rule("triage", NOTHING_TO_TRIAGE),
         rule("review",
              tool("request_scope_expansion", path="web", reason="the page shows exports"),
              tool("request_scope_expansion", path="libs", reason="the schema"),
-             tool("submit_review", findings=[], what_changed="Exports.")),
+             tool("submit_review", findings=[])),
     ]})  # fmt: skip
     mr = env.mr()
-    env.run(mr, defaults=env.defaults(review__scope__max_expansions=1))
-    summary = env.summary(mr) or ""
-    assert (
-        "**Read beyond the scope:** `web` (the page shows exports) · `libs` (the schema) — refused: limit "
-        "reached" in summary
-    )
+    env.set_rules(mr, "version: 1\nreview:\n  scope:\n    max_expansions: 1\n")  # the project's own limit
+    env.run(mr)
+    answers = json.dumps(env.llm_requests())  # the tool answers the review got
+    assert "Allowed: web may now be read." in answers
+    assert "Refused: this review may read at most 1 paths beyond its scope." in answers
 
 
 WINDOW = 32_768  # the functional adapter's declared context window (harness.SMALL_WINDOW)
@@ -283,7 +342,7 @@ def test_f_scp_04_the_reference_mr_is_reviewed_as_a_whole(env: Harness) -> None:
     large = 200_000
     env.scenario(FIX_SCENARIO)
     mr = env.mr(branch="reference")
-    job = env.run(mr, defaults=env.defaults(model__connection__capabilities__context_window_tokens=large))
+    job = env.run(mr, env={"AI_REVIEW_MODEL_CONTEXT_WINDOW": str(large)})
     assert job.code == 0, job.out
     assert _steps(env) == ["triage", "review"]  # nothing to verify: the scenario's review finds nothing
     (first,) = _review_prompts(env)  # one review conversation, never a batch
@@ -303,7 +362,7 @@ def test_f_scp_05_a_focus_too_large_for_the_window_is_a_partial_review(env: Harn
     env.scenario({"rules": [
         rule("triage", tool("submit_triage", affected=[], excluded=[], context=[], trivial=[],
                             summary="Values.", focus=focus)),
-        rule("review", tool("submit_review", findings=[], what_changed="Adds value modules.")),
+        rule("review", tool("submit_review", findings=[])),
     ]})  # fmt: skip
     mr = env.mr(branch="reference")
     job = env.run(mr)

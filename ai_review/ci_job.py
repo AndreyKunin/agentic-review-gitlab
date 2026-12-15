@@ -1,21 +1,27 @@
-"""``ai-review run`` (Tier 1, design §2, §5.5): the gate check — or an on-demand review — inside the CI job.
+"""``ai-review run`` (Tier 1, design §2, §5.5): the gate check inside the CI job.
 
-Defaults come from GitLab's predefined CI variables: the project (``CI_MERGE_REQUEST_PROJECT_ID``), the MR
-(``CI_MERGE_REQUEST_IID``), the commit (``CI_COMMIT_SHA``), the job's time limit (``CI_JOB_TIMEOUT``, seconds)
-and the review reference (``CI_JOB_ID``). In a fork MR pipeline the job passes at once, before it reads any
-setting (design §3.5: Tier 1 does not run in forks, it would have no secrets there).
+The installation's settings are CI/CD variables (config/variables.py). Defaults come from GitLab's predefined
+CI variables: the project (``CI_MERGE_REQUEST_PROJECT_ID``), the MR (``CI_MERGE_REQUEST_IID``), the commit
+(``CI_COMMIT_SHA``), the pipeline whose analyser reports are read (``CI_PROJECT_ID``, ``CI_PIPELINE_ID``),
+the job's time limit (``CI_JOB_TIMEOUT``, seconds) and the review reference (``CI_JOB_ID``). In a fork MR
+pipeline the job passes at once, before it reads any setting (design §3.5: Tier 1 does not run in forks, it
+would have no secrets there).
 
-The job stops itself ``SELF_STOP_S`` (2 min) before its time limit, so GitLab's own timeout — which would
-fail the pipeline — is never reached: the review's own time limit is cut to end a minute before that, so it
-publishes what it has (partial), and anything still running then ends with exit 2 (design §4.7).
+The analyser reports are read from the pipeline's job artifacts in GitLab, as the Tier 2 service reads them
+(application/analyser_reports.py); the jobs' ``needs: secret_detection`` (``ai_review/ci_jobs.yml``) makes
+the job wait for that report.
 
-Exit codes (design §5.5): 0 pass, 1 block (gate job only), 2 system error.
+The review has ``budget.per_review.timeout_min``, cut short by the job's time limit when that is nearer: the
+review then ends ``SELF_STOP_S + PUBLISH_MARGIN_S`` (3 min) before the job's limit and publishes what it has
+(partial). The job stops itself ``SELF_STOP_S`` (2 min) before its limit, so GitLab's own timeout — which
+would fail the pipeline — is never reached, and anything still running ends with exit 2 (design §4.7).
+
+Exit codes (design §5.5): 0 pass, 1 block, 2 system error.
 """
 
 import argparse
 import asyncio
 import dataclasses
-import json
 import random
 from collections.abc import Mapping
 from pathlib import Path
@@ -32,8 +38,8 @@ from ai_review.adapters.config.layering import (
     read_project_file,
     review_config,
 )
-from ai_review.adapters.config.loader import ConfigInvalid, builtin_defaults, read_yaml_file
-from ai_review.adapters.config.schema import DefaultsFile, validate_defaults
+from ai_review.adapters.config.loader import ConfigInvalid
+from ai_review.adapters.config.schema import DefaultsFile
 from ai_review.adapters.gitlab.client import GitLabClient
 from ai_review.adapters.gitlab.dry_run import DryRunGitLab
 from ai_review.adapters.llm import registry
@@ -42,34 +48,30 @@ from ai_review.adapters.state.summary_note import SummaryNoteStore
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.adapters.workspace.git_workspace import GitWorkspaceFactory, remove_leftovers
-from ai_review.application.analyser_reports import parse_report
+from ai_review.application.analyser_reports import ReportsUnavailable, fetch_reports
 from ai_review.application.review_orchestrator import report_failure, run_gate_check
 from ai_review.application.user_messages import failure_message, gate_message, job_time_limit_message
 from ai_review.domain.failures import Failure, FailureKind
-from ai_review.domain.review_state import GateOutcome
 from ai_review.ports.clock import Clock
-from ai_review.ports.gitlab import GitLabError, GitLabErrorKind, GitLabPort, MrRef
-from ai_review.ports.tools import AnalyserReport
+from ai_review.ports.gitlab import GitLabError, GitLabErrorKind, GitLabPort, MrRef, PipelineRef
 
 SELF_STOP_S = 120  # stop this long before the job's time limit (design §5.5)
 PUBLISH_MARGIN_S = 60  # the review's own time limit ends this much earlier still, to publish what it has
-SECRET_REPORT = "gl-secret-detection-report.json"
 EXIT_OK, EXIT_BLOCK, EXIT_ERROR = 0, 1, 2
 
 
 def add_parser(commands: Any) -> None:
     run = commands.add_parser(
         "run",
-        help="Gate check (or on-demand review) of an MR, inside its CI job (Tier 1).",
-        description="Review the MR in this CI job and gate the pipeline: exit 0 pass, 1 block, "
-        "2 system error. Defaults come from GitLab's CI variables.",
+        help="Gate check of an MR, inside its CI job (Tier 1).",
+        description="Review the MR in this CI job and gate the pipeline. Defaults come from GitLab's CI "
+        "variables.",
+        epilog="Exit codes: 0 pass, 1 block, 2 system error (the AI review job may fail with 2: "
+        "the pipeline passes with a warning).",
     )
     run.add_argument("--project", help="Target project id or path; default: CI_MERGE_REQUEST_PROJECT_ID.")
     run.add_argument("--mr", type=int, help="Merge request iid; default: CI_MERGE_REQUEST_IID.")
     run.add_argument("--sha", help="The pipeline's commit; default: CI_COMMIT_SHA, else the MR's head.")
-    run.add_argument(
-        "--on-demand", action="store_true", help="Review without gating: never blocks, keeps the gate."
-    )
     run.add_argument("--dry-run", action="store_true", help="Print the review instead of posting it.")
     run.add_argument(
         "--job-timeout",
@@ -78,18 +80,11 @@ def add_parser(commands: Any) -> None:
         "earlier.",
     )
     run.add_argument(
-        "--secret-report",
-        type=Path,
-        help=f"GitLab Secret Detection report; default: {SECRET_REPORT} if present.",
+        "--pipeline",
+        type=int,
+        help="The pipeline whose analyser reports (secret detection, SAST, dependency scanning, Code "
+        "Quality) the review reads, in the project CI_PROJECT_ID; default: CI_PIPELINE_ID.",
     )
-    run.add_argument(
-        "--report", type=Path, action="append", default=[],
-        help="A further analyser report (SAST, dependency scanning, Code Quality); may be repeated.",
-    )  # fmt: skip
-    run.add_argument(
-        "--reports-json", default="", help="Further reports as a JSON list of paths (the component's "
-        "analyser_artifacts input); missing files are skipped.",
-    )  # fmt: skip
 
 
 def fork_pipeline(environ: Mapping[str, str]) -> bool:
@@ -98,38 +93,20 @@ def fork_pipeline(environ: Mapping[str, str]) -> bool:
     return bool(source and target and source != target)
 
 
-def read_report(path: Path) -> AnalyserReport:
-    """An analyser report file (Tier 1 reads the files the job's ``needs`` brought; Tier 2 reads GitLab)."""
-    return parse_report(path.read_bytes(), path.stem)
-
-
-def _secret_report(given: Path | None) -> AnalyserReport | None:
-    """The secret-detection report: the given file, else the component's default name; None when missing."""
-    path = given or Path(SECRET_REPORT)
-    return read_report(path) if path.exists() else None
-
-
-def defaults_of(env: Environment) -> DefaultsFile:
-    path = env.text("AI_REVIEW_DEFAULTS_FILE")
-    return validate_defaults(read_yaml_file(Path(path), source=path) if path else builtin_defaults())
-
-
-def defaults_from(environ: Mapping[str, str]) -> DefaultsFile:
-    """The installation's defaults.yaml, before the environment is checked (its secrets may come from a
-    provider that this file names)."""
-    path = environ.get("AI_REVIEW_DEFAULTS_FILE") or None
-    return validate_defaults(read_yaml_file(Path(path), source=path) if path else builtin_defaults())
-
-
-TIER_1_SECRETS = (
-    "secrets.provider must be environment in Tier 1: the CI job reads its secrets from CI/CD variables "
-    "(design §8.8)"
-)
+def _pipeline(args: argparse.Namespace, environ: Mapping[str, str]) -> PipelineRef | None:
+    """The pipeline whose reports the review reads: --pipeline or CI_PIPELINE_ID, in CI_PROJECT_ID."""
+    given = environ.get("CI_PIPELINE_ID", "")
+    pipeline = args.pipeline or (int(given) if given.isdigit() else None)
+    project = environ.get("CI_PROJECT_ID", "")
+    if pipeline is None or not project.isdigit():
+        return None
+    return PipelineRef(project_id=int(project), pipeline_id=pipeline)
 
 
 async def run_job(
     args: argparse.Namespace,
     env: Environment,
+    defaults: DefaultsFile,
     environ: Mapping[str, str],
     out: TextIO,
     err: TextIO,
@@ -137,10 +114,6 @@ async def run_job(
     clock: Clock | None = None,
 ) -> int:
     clock = clock or SystemClock()
-    defaults = defaults_of(env)
-    if defaults.secrets.provider != "environment":
-        print(TIER_1_SECRETS, file=err)
-        return EXIT_ERROR
     problems = check_model_environment(defaults, env.secrets)
     if problems:
         for problem in problems:
@@ -183,14 +156,12 @@ async def run_job(
             file=out,
         )
         return EXIT_ERROR
-    effective = effective_config(
-        defaults, project_file, MrOverrides.from_mr(snapshot.labels), project_doc=project_doc
-    )
+    effective = effective_config(defaults, project_file, MrOverrides(), project_doc=project_doc)
     review, gate = review_config(effective), gate_config(effective)
     job_timeout = args.job_timeout or (
         int(environ["CI_JOB_TIMEOUT"]) if environ.get("CI_JOB_TIMEOUT", "").isdigit() else None
     )
-    if job_timeout is not None:
+    if job_timeout is not None:  # a short job shortens the review; a long one never lengthens it
         minutes = max(1, (job_timeout - SELF_STOP_S - PUBLISH_MARGIN_S) // 60)
         review = dataclasses.replace(review, timeout_min=min(review.timeout_min, minutes))
     adapter = RetryingAdapter(
@@ -201,10 +172,19 @@ async def run_job(
     work_dir = Path(env.text("AI_REVIEW_WORK_DIR") or "/work")
     remove_leftovers(work_dir)
     read_token = env.secret("GITLAB_READ_TOKEN") or token
-    secret_report = _secret_report(args.secret_report)
-    listed = [Path(p) for p in json.loads(args.reports_json)] if args.reports_json.strip() else []
-    paths = [*args.report, *(path for path in listed if path.exists())]
-    reports = [read_report(path) for path in paths] + ([secret_report] if secret_report else [])
+    try:  # held in memory only, as in Tier 2 (design §3.7)
+        found = await fetch_reports(client, _pipeline(args, environ))
+    except (ReportsUnavailable, GitLabError) as error:
+        failure = (
+            error.failure
+            if isinstance(error, ReportsUnavailable)
+            else Failure(kind=FailureKind.GITLAB_UNAVAILABLE, provider="GitLab", detail=error.kind.value)
+        )
+        message = failure_message(failure, reference=reference)
+        print(message.text, file=out)
+        loaded = await SummaryNoteStore(gitlab).load(mr_ref, await gitlab.list_bot_threads(mr_ref))
+        await report_failure(gitlab, mr_ref, loaded.state, message)
+        return EXIT_ERROR
     check = run_gate_check(
         gitlab=gitlab,
         store=SummaryNoteStore(gitlab),
@@ -218,10 +198,9 @@ async def run_job(
         tool_factory=read_only_tools,
         submission_factory=SubmitTool,
         max_workspace_bytes=defaults.review_process.max_workspace_mb * 1024 * 1024,
-        reports=reports,
-        secret_report=secret_report,
+        reports=found.reports,
+        secret_report=found.secret_report,
         reference=reference,
-        on_demand=args.on_demand,
     )
     try:
         if job_timeout is not None:
@@ -235,8 +214,7 @@ async def run_job(
     print(f"ai-review: {result.decision.value} — {result.message.text}", file=out)
     if isinstance(gitlab, DryRunGitLab):
         print(gitlab.report(), file=out)
-    exit_code = result.outcome.exit_code
-    return EXIT_OK if args.on_demand and result.outcome is not GateOutcome.ERROR else exit_code
+    return result.outcome.exit_code
 
 
 def fork_message() -> str:

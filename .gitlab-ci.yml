@@ -1,9 +1,12 @@
-# The repository's own pipeline (plan step 0): lint and unit tests.
+# The repository's own pipeline (plan step 0): lint and unit tests; the product image built and scanned
+# (plan step 18). The project's own jobs run make targets only; their parameters are the variables below.
 
 default:
   image: python:3.15-slim
   before_script:
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends make git > /dev/null
+    # one command a line: GitLab stops the job at a failed line, but not inside `a && b`
+    - apt-get update -qq
+    - apt-get install -y -qq --no-install-recommends make git > /dev/null
     - pip install --quiet --root-user-action=ignore "uv==0.13.10"
     - make sync
   cache:
@@ -15,12 +18,60 @@ variables:
   UV_CACHE_DIR: "$CI_PROJECT_DIR/.cache/uv"
   UV_PYTHON_DOWNLOADS: "never"   # use the image's Python 3.15
   UV_LINK_MODE: copy
+  AST_ENABLE_MR_PIPELINES: "true"   # Secret Detection runs in MR pipelines too: the AI review reads its report
+  # The make targets' parameters (INSTALL.md "Building and deploying from the source with make"). CI has no
+  # .env.local: these are the values; override them in the project's CI/CD variables or when running a pipeline by hand.
+  IMAGE_NAME:
+    value: "ai-review"
+    description: "make image-ci: name of the reviewer image (required)."
+  IMAGE_TAG:
+    value: "$CI_COMMIT_SHORT_SHA"
+    description: "make image-ci: image tag of the reviewer image (required)."
+  TRIVY_IMAGE:
+    value: "aquasec/trivy:0.77.0"
+    description: "make image-ci: Trivy's image, pinned (required)."
 
-stages: [test]
+stages: [test, image]
 
 # GitLab Secret Detection on every push: the second line after the secret scan in test-unit (test plan §7).
 include:
   - template: Jobs/Secret-Detection.gitlab-ci.yml
+
+# AI review of this project's own merge requests: the job `ai-review ci-template` prints (ai_review/ci_jobs.yml),
+# with the image from SELF_REVIEW_IMAGE, a project CI/CD variable that is not set by default: the reviewer's
+# image with its image tag, e.g. registry.example.com/platform/ai-review:1.0.0. Without it there is no AI
+# review job. With it, the project also needs the Tier 1 CI/CD variables (INSTALL.md "The source
+# repository's own pipeline").
+ai-review:
+  image:
+    name: $SELF_REVIEW_IMAGE
+    entrypoint: [""]
+  inherit:
+    default: false # the project's default: section (before_script, cache, ...) is not for this job
+  stage: test
+  timeout: 35m
+  tags: [ai-review]
+  resource_group: ai-review-$CI_MERGE_REQUEST_IID
+  rules:
+    - if: $CI_MERGE_REQUEST_LABELS =~ /(^|,)ai-review::skip(,|$)/
+      when: never # the MR's label ai-review::skip: no AI review in its pipelines
+    - if: $SELF_REVIEW_IMAGE && $CI_PIPELINE_SOURCE == "merge_request_event"
+  needs:
+    - job: secret_detection
+      artifacts: false
+      optional: true
+  id_tokens:
+    AI_REVIEW_ID_TOKEN:
+      aud: ai-review
+  # CI/CD variables scoped to the environment ai-review reach this job only; access: no deployment
+  environment: { name: ai-review, action: access }
+  variables:
+    GIT_STRATEGY: none
+    GITLAB_URL: $CI_SERVER_URL
+  allow_failure:
+    exit_codes: [2]
+  script:
+    - ai-review ci
 
 lint:
   stage: test
@@ -35,3 +86,28 @@ test-unit:
 secret_detection:
   before_script: []   # the analyser's own image: not the Python set-up of `default`
   cache: []
+
+
+# The product image, built and scanned (design §8.1 "Scanned in CI"; plan step 18) by `make image-ci`
+# (ci/image-ci.sh). One job: the image (~115 MB, already compressed) is over GitLab's artifact limit, so it
+# never leaves the job. BuildKit without a Docker daemon (see the script); fails on any HIGH or CRITICAL
+# vulnerability that has a fix; the JSON report is kept either way.
+# Needs a privileged runner, and only this job gets one: the runner tagged `image-build` takes no untagged job,
+# so lint, tests and every Tier 1 `ai-review` job stay on unprivileged runners (user's decision, 2026-12-03).
+product-image:
+  stage: image
+  tags: [image-build]
+  image:
+    name: moby/buildkit:v0.35.1
+    entrypoint: [""]
+  before_script:
+    - apk add --no-cache --quiet make
+  cache: []
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-net=host
+  script:
+    - make image-ci
+  artifacts:
+    when: always
+    paths: [trivy-report.json]
+    expire_in: 30 days

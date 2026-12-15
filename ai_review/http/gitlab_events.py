@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Request, Response
 
 from ai_review.application.service import ReviewService, parse_note_event
-from ai_review.http.auth import Authenticator
+from ai_review.http.auth import WEBHOOK_SECRET, Authenticator
 from ai_review.http.problem import Problem
 from ai_review.ports.state import EventOutcome, GitLabEvent, StateStore
 
@@ -52,9 +52,9 @@ def router(
 ) -> APIRouter:
     api = APIRouter(prefix="/v1")
 
-    @api.post("/gitlab-events", status_code=202)
+    @api.post("/gitlab-events", status_code=202, openapi_extra=WEBHOOK_SECRET)
     async def gitlab_event(request: Request) -> Response:
-        """Receive GitLab webhooks (Note Hook: ``/ai-review`` comments). ``X-Gitlab-Token`` shared secret."""
+        """Receive GitLab webhooks (Note Hook: `/ai-review` comments)."""
         auth.check_webhook(request.headers)
         if request.headers.get("x-gitlab-event") != "Note Hook":
             return Response(status_code=204)

@@ -18,15 +18,12 @@ OLD = "b" * 40
 CONFIG = GateConfig(
     enabled=True,
     external_processing_allowed=True,
-    pipeline="until_clear",
-    review_drafts=False,
     forks="on_request",
     mode="blocking",
     fail_on=Severity.CRITICAL,
     severity_threshold=Severity.HIGH,
     max_inline_comments=15,
     focus=("security",),
-    skip=False,
 )
 
 
@@ -37,7 +34,7 @@ def state(gate: GateState, sha: str | None = OLD) -> ReviewState:
 
 
 def check(config: GateConfig = CONFIG, state_: ReviewState | None = None, **mr: Any):  # type: ignore[no-untyped-def]
-    values: dict[str, Any] = {"head_sha": HEAD, "pipeline_sha": HEAD, "draft": False, "from_fork": False} | mr
+    values: dict[str, Any] = {"head_sha": HEAD, "pipeline_sha": HEAD, "from_fork": False} | mr
     return plan_gate_check(config=config, state=state_, **values)
 
 
@@ -54,31 +51,21 @@ D, Out, S, cfg = GateDecision, GateOutcome, GateState, with_
         # which projects are reviewed
         (cfg(external_processing_allowed=False), None, {}, D.DISABLED, Out.PASS, None, "gate.forbidden"),
         (cfg(enabled=False), None, {}, D.DISABLED, Out.PASS, None, "gate.disabled"),
-        (cfg(pipeline="off"), None, {}, D.DISABLED, Out.PASS, None, "gate.pipeline_off"),
         # an older pipeline
         (CONFIG, state(S.BLOCKED), {"pipeline_sha": OLD}, D.SUPERSEDED, Out.PASS, None, "gate.superseded"),
-        # the skip label — also on a draft
-        (cfg(skip=True), state(S.BLOCKED), {}, D.SKIPPED, Out.PASS, None, "gate.skipped"),
-        (cfg(skip=True), None, {"draft": True}, D.SKIPPED, Out.PASS, None, "gate.skipped"),
         # forks
         (CONFIG, None, {"from_fork": True}, D.FORK, Out.PASS, None, "gate.fork_on_request"),
         (cfg(forks="off"), None, {"from_fork": True}, D.FORK, Out.PASS, None, "gate.fork_off"),
         (cfg(forks="auto"), None, {"from_fork": True}, D.FORK, None, "advisory", None),
-        # drafts
-        (CONFIG, None, {"draft": True}, D.DRAFT, Out.BLOCK, None, "gate.draft"),
-        (cfg(mode="advisory"), None, {"draft": True}, D.DRAFT, Out.PASS, None, "gate.draft"),
-        (cfg(review_drafts=True), None, {"draft": True}, D.FULL_REVIEW, None, "full", None),
-        # the same commit again (job Retry, rerun)
-        (CONFIG, state(S.BLOCKED, HEAD), {}, D.REUSED, Out.BLOCK, None, "gate.reused"),
-        (CONFIG, state(S.CLEAR, HEAD), {}, D.REUSED, Out.PASS, None, "gate.reused"),
-        (cfg(mode="advisory"), state(S.BLOCKED, HEAD), {}, D.REUSED, Out.PASS, None, "gate.reused"),
-        # the gate state
+        # the first review, and every later one
         (CONFIG, None, {}, D.FULL_REVIEW, None, "full", None),
         (CONFIG, state(S.NONE), {}, D.FULL_REVIEW, None, "full", None),
         (CONFIG, state(S.BLOCKED), {}, D.RE_REVIEW, None, "re_review", None),
-        (CONFIG, state(S.CLEAR), {}, D.NOT_NEEDED, Out.PASS, None, "gate.not_needed"),
-        (cfg(pipeline="every_push"), state(S.CLEAR), {}, D.RE_REVIEW, None, "re_review", None),
-        (cfg(pipeline="every_push"), state(S.CLEAR, HEAD), {}, D.REUSED, Out.PASS, None, "gate.reused"),
+        (CONFIG, state(S.CLEAR), {}, D.RE_REVIEW, None, "re_review", None),
+        # the same commit again (Retry, rerun): reviewed again, never a reused outcome (2026-12-13)
+        (CONFIG, state(S.BLOCKED, HEAD), {}, D.RE_REVIEW, None, "re_review", None),
+        (CONFIG, state(S.CLEAR, HEAD), {}, D.RE_REVIEW, None, "re_review", None),
+        (cfg(mode="advisory"), state(S.BLOCKED, HEAD), {}, D.RE_REVIEW, None, "re_review", None),
     ],
 )  # fmt: skip
 def test_the_decision_table(
@@ -91,12 +78,7 @@ def test_the_decision_table(
 
 
 def test_forbidden_wins_over_everything() -> None:
-    plan = check(
-        with_(external_processing_allowed=False, skip=True),
-        state(GateState.BLOCKED),
-        draft=True,
-        from_fork=True,
-    )
+    plan = check(with_(external_processing_allowed=False), state(GateState.BLOCKED), from_fork=True)
     assert plan.message_id == "gate.forbidden"
 
 
@@ -205,10 +187,3 @@ def test_blocking_findings_are_listed_in_order() -> None:
     assert blocking_findings(items, CONFIG) == sorted(
         i for i, f in items.items() if f.severity is Severity.CRITICAL
     )
-
-
-def test_a_blocker_accepted_since_the_check_is_rechecked_not_reused() -> None:
-    plan = check(CONFIG, state(GateState.BLOCKED, HEAD), blocker_accepted=True)
-    assert (plan.decision, plan.review) == (GateDecision.RE_REVIEW, "re_review")
-    clear = check(CONFIG, state(GateState.CLEAR, HEAD), blocker_accepted=True)
-    assert clear.decision is GateDecision.REUSED  # only a blocked gate can be cleared this way

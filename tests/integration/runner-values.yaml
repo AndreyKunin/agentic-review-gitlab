@@ -1,0 +1,24 @@
+# The GitLab Runner chart (gitlab/gitlab-runner, version in lib.sh) for the integration suite: a Kubernetes
+# executor, unprivileged, 2 jobs at once (small profile, test plan §5.2). setup.sh sets gitlabUrl (the WSL
+# VM's address); the runner token comes from the Secret gitlab-runner-token (provision.py).
+concurrent: 2
+checkInterval: 3
+rbac:
+  create: true
+runners:
+  secret: gitlab-runner-token
+  config: |
+    [[runners]]
+      clone_url = "{{ .Values.gitlabUrl }}"
+      limit = 2
+      [runners.kubernetes]
+        namespace = "gitlab-runner"
+        privileged = false
+        allow_privilege_escalation = false
+        # the product image is imported into k3d, never pulled
+        pull_policy = ["if-not-present"]
+        allowed_pull_policies = ["if-not-present"]
+        cpu_request = "100m"
+        memory_request = "256Mi"
+        memory_limit = "2Gi"
+        helper_memory_request = "64Mi"

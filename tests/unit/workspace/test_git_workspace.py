@@ -1,7 +1,9 @@
 """U-workspace (test plan §3): a private shallow clone, deepened to the merge base, bounded, removed."""
 
+import itertools
 import socket
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -223,6 +225,58 @@ async def test_endless_output_is_cut(tmp_path: Path) -> None:
     )
     result = await runner.run("log", max_bytes=5000)
     assert (len(result.stdout), result.truncated) == (5000, True)
+
+
+LAUNCHER = (
+    # like Git for Windows' Git\cmd\git.exe: a launcher that runs the real git as a child sharing its pipes
+    "import subprocess, sys\n"
+    "subprocess.run([sys.executable, '-c', \"import sys\\nwhile True: sys.stdout.write('x' * 1000)\"])\n"
+)
+
+
+async def test_endless_output_from_a_launched_git_is_cut_without_waiting(tmp_path: Path) -> None:
+    # defect (plan step 21): only the launcher was killed; its child kept the pipes open, so cutting the
+    # output waited for the whole time limit and ended as "git took longer than 10 s"
+    runner = GitRunner(tmp_path, command=_python(LAUNCHER), timeout_s=10)
+    started = time.monotonic()
+    result = await runner.run("log", max_bytes=5000)
+    assert (len(result.stdout), result.truncated) == (5000, True)
+    assert time.monotonic() - started < 5
+
+
+async def test_killing_git_does_not_block_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # defect (review): on Windows the kill ran taskkill with subprocess.run, which holds the whole event loop
+    # (every other review and request of the process) until taskkill ends; a slow taskkill shows it
+    import asyncio
+    import subprocess
+
+    real = subprocess.run
+
+    def slow_run(*args: object, **kwargs: object) -> object:
+        time.sleep(1)
+        return real(*args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(subprocess, "run", slow_run)  # the module the workspace calls it from
+    ticks: list[float] = []
+
+    async def ticker() -> None:
+        while True:
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.05)
+
+    beat = asyncio.ensure_future(ticker())
+    await asyncio.sleep(0)  # the first tick, before the run
+    try:
+        result = await GitRunner(tmp_path, command=_python(LAUNCHER), timeout_s=10).run("log", max_bytes=5000)
+    finally:
+        beat.cancel()
+    # the last gap ends now: a run quicker than a tick (Linux) still gives one; a blocked loop shows in it
+    ticks.append(time.monotonic())
+    assert result.truncated and len(ticks) >= 2
+    gaps = [later - earlier for earlier, later in itertools.pairwise(ticks)]
+    assert max(gaps) < 0.5, f"the event loop stood still for {max(gaps):.2f} s"
 
 
 async def test_git_errors_carry_the_first_error_line(tmp_path: Path) -> None:

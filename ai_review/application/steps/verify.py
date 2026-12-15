@@ -2,22 +2,29 @@
 
 **Without a call.** Duplicates (same fingerprint) are merged, keeping the highest severity. A candidate is
 rejected when its fingerprint is already tracked in the MR (a thread, a row, or accepted by a person) or when
-its line is not in the diff of the review range. An open finding whose file is gone is obsolete; one whose
-evidence (whitespace ignored) is still in the file is still present. Secret-detection findings are facts from
-the scanner and are confirmed as they are.
+its line is not in the diff of the review range. A confirmed finding records the commit whose code it is
+about (``commit``: the head, the base for a removed line, the scanner's commit for a secret). An open finding
+whose file is gone is obsolete; one whose evidence (whitespace ignored) is still in the file is still
+present. Secret-detection findings are facts from the scanner and are confirmed as they are; an open one whose
+value now looks like a placeholder (``domain/placeholders.py``) is no longer raised (``placeholder``).
+Binary-file findings (``prepare``) are facts too: an open one is still present while its file is binary at the
+head.
 
 **In groups.** Everything else is checked by ``model.verifier_model`` in as few conversations as fit:
 everything in one when it holds at most ``review.verify.max_items_per_call`` items and
 ``max_tokens_per_call`` tokens; otherwise in groups by file — a file's findings checked together — run in
-parallel. Each item comes with the code around it. The verifier confirms a candidate only if the code supports
-it and may lower its severity, never raise it; for an open finding it says still present, fixed or obsolete.
+parallel. Each item comes with the code around it; an earlier finding raised on another commit comes with the
+code where it was found and the code at the head where that line is now — a recheck reads the finding's code
+even when nothing was pushed since (UAT 2026-12-13). The verifier confirms a candidate only if the code
+supports it, and the higher of the reported and the judged severity counts (user decision 2026-12-11: a doubt
+never takes a finding below the gate); for an open finding it says still present, fixed or obsolete.
 A candidate it gives no verdict for is rejected (a doubtful finding is noise); an open finding it gives no
 recheck for stays open. A group that reaches the per-review limit leaves its items unverified (the review is
 partial).
 """
 
 import asyncio
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 from ai_review.application import prompts
@@ -34,6 +41,7 @@ from ai_review.application.steps.model import (
     VerdictsSubmission,
     VerifyResult,
 )
+from ai_review.application.steps.prepare import BINARY_KEY, range_diff
 from ai_review.domain.code import render, snippet
 from ai_review.domain.diff import FileDiff, estimate_tokens, split_diff
 from ai_review.domain.findings import Severity
@@ -44,6 +52,7 @@ VERIFY_TURNS = 3  # a group may read a little more before it answers
 DIFF_BYTES = 16_000_000
 BLOB_BYTES = 2_000_000
 CODE_LINES, CODE_MARGIN = 80, 15  # the code shown with each item
+BINARY_PROBE_BYTES = 8_000
 
 
 def merge_duplicates(candidates: Sequence[FindingData]) -> list[FindingData]:
@@ -57,8 +66,8 @@ def merge_duplicates(candidates: Sequence[FindingData]) -> list[FindingData]:
     return list(kept.values())
 
 
-def lower(reported: str, judged: str) -> str:
-    return judged if Severity(judged) < Severity(reported) else reported
+def higher(reported: str, judged: str) -> str:
+    return judged if Severity(judged) > Severity(reported) else reported
 
 
 def _line_of(content: str, evidence: str) -> int | None:
@@ -68,6 +77,16 @@ def _line_of(content: str, evidence: str) -> int | None:
         if first and first in normalise_evidence(line):
             return number
     return None
+
+
+def moved(text: str, line: int, now: Sequence[str]) -> int | None:
+    """Where the line ``text`` (line ``line`` where it was found) is in ``now``: the nearest line equal to it,
+    whitespace ignored; None when no line is."""
+    wanted = normalise_evidence(text)
+    if not wanted:
+        return None
+    found = [n for n, current in enumerate(now, 1) if normalise_evidence(current) == wanted]
+    return min(found, key=lambda n: abs(n - line)) if found else None
 
 
 @dataclass(frozen=True)
@@ -125,10 +144,15 @@ def _describe(finding: FindingData) -> str:
 
 def _describe_open(finding: OpenFinding) -> str:
     where = finding.file + (f" line {finding.line} (at the earlier review)" if finding.line else "")
-    return (
+    text = (
         f"Severity: {finding.severity}\nWhere: {where}\nTitle: {finding.title}\n\n"
         f"Evidence:\n{finding.evidence}"
     )
+    if finding.note:
+        text += f"\n\nThe finding, as the reviewer posted it:\n{finding.note}"
+    if finding.replies:
+        text += "\n\nWhat people replied in its thread:\n" + "\n".join(finding.replies)
+    return text
 
 
 async def verify(
@@ -137,14 +161,13 @@ async def verify(
     candidates: Sequence[FindingData],
     secret_findings: Sequence[FindingData],
     tracked_ids: Collection[str],
+    placeholders: Mapping[str, str] | None = None,
 ) -> VerifyResult:
     review_range = ReviewRange(base=prepared.base_sha, head=prepared.head_sha)
     files: dict[str, FileDiff] = {}
     if prepared.changed_files:
-        diff = await context.workspace.diff(
-            prepared.base_sha, prepared.head_sha, [f.path for f in prepared.changed_files], 3, DIFF_BYTES
-        )
-        files = split_diff(diff.text)
+        paths = [f.path for f in prepared.changed_files]
+        files = split_diff(await range_diff(context.workspace, prepared, paths, 3, DIFF_BYTES))
     heads: dict[tuple[str, str], list[str] | None] = {}
 
     async def lines_at(ref: str, path: str) -> list[str] | None:
@@ -157,14 +180,41 @@ async def verify(
                 heads[(ref, path)] = content.decode("utf-8", errors="replace").splitlines()
         return heads[(ref, path)]
 
-    async def code(ref: str, path: str, line: int | None) -> str:
+    async def binary_at(ref: str, path: str) -> bool:
+        """Git's test: a NUL byte in the first 8 000 bytes."""
+        entry = await context.workspace.entry(ref, path)
+        if entry is None or entry.kind != "file":
+            return False
+        content, _ = await context.workspace.read_blob(entry.object_id, BINARY_PROBE_BYTES)
+        return b"\0" in content[:BINARY_PROBE_BYTES]
+
+    async def code(ref: str, path: str, line: int | None, label: str = "") -> str:
         lines = await lines_at(ref, path)
         if not lines:
             return ""
         first, last, _ = snippet(
             path, lines, min(line or 1, len(lines)), max_lines=CODE_LINES, margin=CODE_MARGIN
         )
-        return f"\nCode ({'head' if ref == prepared.head_sha else 'base'}):\n{render(lines, first, last)}"
+        label = label or ("head" if ref == prepared.head_sha else "base")
+        return f"\nCode ({label}):\n{render(lines, first, last)}"
+
+    async def found_code(finding: OpenFinding) -> str:
+        """The code where an earlier finding was raised and where that line is at the head; only the head's
+        when it was raised on the head (or before the commit was recorded)."""
+        found = finding.found_sha
+        if not found or found == prepared.head_sha:
+            return await code(prepared.head_sha, finding.file, finding.line)
+        try:
+            then = await lines_at(found, finding.file)
+        except Exception:  # a commit the workspace does not have (rewritten history): the head alone
+            then = None
+        if not then:
+            return await code(prepared.head_sha, finding.file, finding.line)
+        line = min(finding.line or 1, len(then))
+        now = moved(then[line - 1], line, await lines_at(prepared.head_sha, finding.file) or [])
+        return await code(found, finding.file, line, f"commit {found[:12]}, where it was found") + await code(
+            prepared.head_sha, finding.file, now or finding.line, "head, now"
+        )
 
     rejected: list[Rejection] = []
     items: list[Item] = []
@@ -174,12 +224,23 @@ async def verify(
         elif candidate.file not in files or not files[candidate.file].allows(candidate.line, candidate.side):
             rejected.append(Rejection(id=candidate.id, reason="outside the review range"))
         else:
-            ref = prepared.head_sha if candidate.side == "new" else prepared.base_sha
+            ref = prepared.head_sha if candidate.side == "new" else prepared.base_of(candidate.file)
             text = _describe(candidate) + await code(ref, candidate.file, candidate.line)
             items.append(Item(f"C{len(items) + 1}", candidate.file, text, candidate=candidate))
     rechecked: list[Recheck] = []
     opens = 0
     for finding in prepared.open_findings:
+        if placeholders and finding.id in placeholders:
+            reason = f"the value looks like a placeholder: {placeholders[finding.id]}"
+            rechecked.append(Recheck(id=finding.id, status="placeholder", line=finding.line, reason=reason))
+            continue
+        if finding.key == BINARY_KEY and await binary_at(prepared.head_sha, finding.file):
+            rechecked.append(
+                Recheck(
+                    id=finding.id, status="still_present", line=None, reason="the binary file is still here"
+                )
+            )
+            continue
         lines = await lines_at(prepared.head_sha, finding.file)
         if lines is None:
             rechecked.append(
@@ -194,7 +255,7 @@ async def verify(
             )
             continue
         opens += 1
-        body = _describe_open(finding) + await code(prepared.head_sha, finding.file, finding.line)
+        body = _describe_open(finding) + await found_code(finding)
         items.append(Item(f"O{opens}", finding.file, body, open_finding=finding))
 
     limits = context.config.verify
@@ -214,7 +275,7 @@ async def verify(
             message += "\n\n".join(f"### {i.label}\n{i.text}" for i in earlier)
         try:
             result = await context.converse(
-                system=prompts.verify_group_system(),
+                system=prompts.verify_group_system(context.config.instructions),
                 message=message,
                 submission=submission,
                 limits=context.limits(max_turns=VERIFY_TURNS),
@@ -250,7 +311,7 @@ async def verify(
                 elif verdict.verdict == "rejected":
                     rejected.append(Rejection(id=item.candidate.id, reason=verdict.reason.strip()))
                 else:
-                    severity = lower(item.candidate.severity, verdict.severity)
+                    severity = higher(item.candidate.severity, verdict.severity)
                     confirmed.append(item.candidate.with_severity(severity))  # type: ignore[arg-type]
             elif item.open_finding is not None:
                 finding = item.open_finding
@@ -279,6 +340,12 @@ async def verify(
     rechecked.sort(key=lambda r: order.get(r.id, 0))
     known = set(tracked_ids) | {c.id for c in confirmed}
     confirmed += [s for s in secret_findings if s.id not in known]
+    confirmed = [
+        c if c.commit else c.model_copy(
+            update={"commit": prepared.head_sha if c.side == "new" else prepared.base_of(c.file)}
+        )
+        for c in confirmed
+    ]  # fmt: skip
     return VerifyResult(
         confirmed=tuple(confirmed),
         rejected=tuple(rejected),

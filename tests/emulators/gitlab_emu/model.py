@@ -56,6 +56,9 @@ class Project:
     members: dict[int, int] = field(default_factory=dict)  # user id → access level
     hooks: list[Hook] = field(default_factory=list)
     forked_from: int | None = None
+    # scheduled for deletion, itself or with a group above it: GitLab refuses a webhook, and `active=true`
+    # leaves it out
+    pending_delete: bool = False
 
 
 @dataclass

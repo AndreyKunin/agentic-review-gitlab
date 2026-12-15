@@ -112,11 +112,14 @@ def _project_json(p: Project) -> dict[str, Any]:
 
 
 def _visible(call: Call, projects: list[Project]) -> list[Project]:
-    """The projects the caller is a member of, at ``min_access_level`` or above (admins: all)."""
+    """The projects the caller is a member of, at ``min_access_level`` or above (admins: all); ``active=true``
+    leaves out the projects scheduled for deletion."""
     level = int(call.query.get("min_access_level", "0") or 0)
+    active = str(call.query.get("active", "")).lower() == "true"
     return [
         p for p in sorted(projects, key=lambda q: q.id)
-        if call.user.admin or p.members.get(call.user.id, 0) >= max(level, 10)
+        if (call.user.admin or p.members.get(call.user.id, 0) >= max(level, 10))
+        and not (active and p.pending_delete)
     ]  # fmt: skip
 
 
@@ -273,6 +276,11 @@ async def note(call: Call) -> Response:
             if item.id == int(call.params["note"]):
                 if item.author.id != call.user.id:
                     raise EmuError(403, "403 Forbidden")
+                if call.request.method == "DELETE":  # a note alone in its discussion takes it along
+                    discussion.notes.remove(item)
+                    if not discussion.notes:
+                        mr.discussions.remove(discussion)
+                    return Response(status_code=204)
                 item.body = str(call.field("body") or "")
                 return JSONResponse(item.as_json(mr, discussion))
     raise EmuError(404, NOT_FOUND)
@@ -327,6 +335,12 @@ async def draft_notes(call: Call) -> Response:
 async def draft_note(call: Call) -> Response:
     _, mr = call.mr()
     call.need(REPORTER)
+    if call.request.method == "PUT":  # as GitLab 19.6: the author edits the draft in place (recorded)
+        for draft in mr.drafts:
+            if draft.id == int(call.params["draft"]) and draft.author.id == call.user.id:
+                draft.note = str(call.field("note") or draft.note)
+                return JSONResponse(draft.as_json(mr))
+        raise EmuError(404, NOT_FOUND)
     before = len(mr.drafts)
     mr.drafts = [
         d for d in mr.drafts if not (d.id == int(call.params["draft"]) and d.author.id == call.user.id)
@@ -350,8 +364,21 @@ async def hooks(call: Call) -> Response:
     if not call.user.admin and p.members.get(call.user.id, 0) < MAINTAINER:
         raise EmuError(403, "403 Forbidden")
     if call.request.method == "POST":
+        if p.pending_delete:  # seen on GitLab 19.6: a project waiting for deletion refuses a new webhook
+            raise EmuError(403, "403 Forbidden")
         hook = call.state.add_hook(p, call.body if isinstance(call.body, dict) else {})
         return JSONResponse(_hook_json(hook, p), status_code=201)
+    if "hook" in call.params:  # PUT or DELETE one webhook (the setup scripts' webhooks.py)
+        found = next((h for h in p.hooks if h.id == int(call.params["hook"])), None)
+        if found is None:
+            raise EmuError(404, "404 Not found")
+        if call.request.method == "DELETE":
+            p.hooks.remove(found)
+            return Response(status_code=204)
+        body = call.body if isinstance(call.body, dict) else {}
+        found.url = str(body.get("url", found.url))
+        found.token = body.get("token", found.token)
+        return JSONResponse(_hook_json(found, p))
     return JSONResponse([_hook_json(h, p) for h in p.hooks])
 
 
@@ -388,6 +415,7 @@ ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         ("POST", "/projects/" + _MR + "/notes", notes),
         ("GET", "/projects/" + _MR + r"/notes/(?P<note>\d+)", get_note),
         ("PUT", "/projects/" + _MR + r"/notes/(?P<note>\d+)", note),
+        ("DELETE", "/projects/" + _MR + r"/notes/(?P<note>\d+)", note),
         ("GET", "/projects/" + _P + r"/pipelines/(?P<pipeline>\d+)/jobs", pipeline_jobs),
         ("GET", "/projects/" + _P + r"/jobs/(?P<job>\d+)/artifacts", job_artifacts),
         ("GET", "/projects/" + _MR + "/discussions", discussions),
@@ -398,8 +426,11 @@ ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         ("POST", "/projects/" + _MR + "/draft_notes", draft_notes),
         ("POST", "/projects/" + _MR + "/draft_notes/bulk_publish", bulk_publish),
         ("DELETE", "/projects/" + _MR + r"/draft_notes/(?P<draft>\d+)", draft_note),
+        ("PUT", "/projects/" + _MR + r"/draft_notes/(?P<draft>\d+)", draft_note),
         ("GET", "/projects/" + _P + "/hooks", hooks),
         ("POST", "/projects/" + _P + "/hooks", hooks),
+        ("PUT", "/projects/" + _P + r"/hooks/(?P<hook>\d+)", hooks),
+        ("DELETE", "/projects/" + _P + r"/hooks/(?P<hook>\d+)", hooks),
     ]
 ]
 

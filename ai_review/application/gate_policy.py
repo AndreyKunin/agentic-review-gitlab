@@ -1,19 +1,18 @@
 """Gate-check decision table (design §3.5, §5.3): what an MR pipeline's ai-review job does, before a review.
 
-Checked in this order (design §3.5's flowchart, with the cases it leaves out placed where they cannot change
-the flowchart's answers):
+Checked in this order:
 
-1. project not enabled, external processing forbidden, or ``triggers.pipeline: off`` → pass, ``disabled``;
-2. the commit is no longer the MR's head → pass, ``superseded`` (the newer pipeline decides);
-3. the MR has the ``ai-review::skip`` label → pass, ``skipped``, gate state unchanged;
-4. the MR comes from a fork → ``on_request`` / ``off``: pass, ``fork``; ``auto``: an advisory review,
+1. project not enabled or external processing forbidden → pass, ``disabled``;
+2. the commit is no longer the MR's head → pass, ``superseded`` (the newer pipeline reviews the newer code);
+3. the MR comes from a fork → ``on_request`` / ``off``: pass, ``fork``; ``auto``: an advisory review,
    ``fork``;
-5. the MR is a draft and ``review_drafts`` is false → block (pass with ``gate.mode: advisory``), ``draft``;
-6. this commit was already gate-checked with a final outcome → that outcome, ``reused`` — unless it was
-   blocked and a person has since resolved or deleted a blocking thread: then a re-review, which on the same
-   commit only rechecks and needs no model call (F-GATE-05);
-7. gate state *none* → full review; *blocked* (or ``every_push`` with new commits) → re-review; *clear* →
-   pass, ``not_needed``.
+4. otherwise a review, every time: a full review while the gate is *none*, else a re-review — of the commits
+   since the last review, or, on a commit already reviewed (a rerun, a Retry), of the last review's range
+   again, with every open finding rechecked and the people's new replies judged (user decision 2026-12-13:
+   no outcome is reused without the model).
+
+Drafts are reviewed like any MR. The ``ai-review::skip`` label is a condition of the CI jobs
+(``ci_jobs.yml``), not a decision here.
 
 ``gate_decider`` turns the table into the Tier 2 store's ``GateDecider`` (design §4.8): a pure function the
 store runs inside its "create gate check" transaction. In both tiers the MR's gate state is the summary note's
@@ -47,50 +46,26 @@ class GatePlan:
 
 
 def plan_gate_check(
-    *,
-    config: GateConfig,
-    state: ReviewState | None,
-    head_sha: str,
-    pipeline_sha: str,
-    draft: bool,
-    from_fork: bool,
-    blocker_accepted: bool = False,
+    *, config: GateConfig, state: ReviewState | None, head_sha: str, pipeline_sha: str, from_fork: bool
 ) -> GatePlan:
     """What the gate check of ``pipeline_sha`` does (design §3.5)."""
     if not config.external_processing_allowed:
         return GatePlan(GateDecision.DISABLED, GateOutcome.PASS, None, "gate.forbidden")
     if not config.enabled:
         return GatePlan(GateDecision.DISABLED, GateOutcome.PASS, None, "gate.disabled")
-    if config.pipeline == "off":
-        return GatePlan(GateDecision.DISABLED, GateOutcome.PASS, None, "gate.pipeline_off")
     if pipeline_sha != head_sha:
         return GatePlan(GateDecision.SUPERSEDED, GateOutcome.PASS, None, "gate.superseded")
-    if config.skip:
-        return GatePlan(GateDecision.SKIPPED, GateOutcome.PASS, None, "gate.skipped")
     if from_fork:
         if config.forks == "auto":
             return GatePlan(GateDecision.FORK, None, "advisory")
         return GatePlan(GateDecision.FORK, GateOutcome.PASS, None, f"gate.fork_{config.forks}")
-    if draft and not config.review_drafts:
-        outcome = GateOutcome.BLOCK if config.blocking else GateOutcome.PASS
-        return GatePlan(GateDecision.DRAFT, outcome, None, "gate.draft")
-    gate = state.gate if state is not None else GateState.NONE
-    if state is not None and gate is GateState.BLOCKED and state.gate_sha == head_sha and blocker_accepted:
-        # a person resolved or deleted a blocking thread since: recheck without new commits (no model call)
-        return GatePlan(GateDecision.RE_REVIEW, None, "re_review")
-    if state is not None and gate is not GateState.NONE and state.gate_sha == head_sha:
-        outcome = GateOutcome.BLOCK if gate is GateState.BLOCKED and config.blocking else GateOutcome.PASS
-        return GatePlan(GateDecision.REUSED, outcome, None, "gate.reused")
-    if gate is GateState.NONE:
+    if state is None or state.gate is GateState.NONE:
         return GatePlan(GateDecision.FULL_REVIEW, None, "full")
-    if gate is GateState.BLOCKED or config.pipeline == "every_push":
-        return GatePlan(GateDecision.RE_REVIEW, None, "re_review")
-    return GatePlan(GateDecision.NOT_NEEDED, GateOutcome.PASS, None, "gate.not_needed")
+    return GatePlan(GateDecision.RE_REVIEW, None, "re_review")
 
 
 def plan_on_demand(config: GateConfig) -> GatePlan:
-    """An on-demand review (manual job, ``/ai-review``): the project switches still apply (F-PROJ-04);
-    the skip label and ``triggers.pipeline`` do not — they concern pipelines (design §3.5)."""
+    """An on-demand review (``/ai-review``, Tier 2): the project switches still apply (F-PROJ-04)."""
     if not config.external_processing_allowed:
         return GatePlan(GateDecision.DISABLED, GateOutcome.PASS, None, "gate.forbidden")
     if not config.enabled:
@@ -104,12 +79,10 @@ class GateFacts:
 
     config: GateConfig
     head_sha: str  # the MR's head now
-    draft: bool
     from_fork: bool
     state: (
         ReviewState | None
     )  # the summary note's state block: the gate, its commit, the last reviewed commit
-    blocker_accepted: bool  # a person resolved or deleted a blocking thread (review_orchestrator)
     review: NewReview  # the review to create, if one is needed: kind, range and requester are filled in
 
 
@@ -125,9 +98,7 @@ def gate_decider(facts: GateFacts) -> GateDecider:
             state=state,
             head_sha=facts.head_sha,
             pipeline_sha=inputs.check.head_sha,
-            draft=facts.draft,
             from_fork=facts.from_fork,
-            blocker_accepted=facts.blocker_accepted,
         )
         if plan.review is None:
             assert plan.outcome is not None

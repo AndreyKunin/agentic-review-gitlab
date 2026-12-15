@@ -33,8 +33,6 @@ from ai_review.ports.state import (
     AttemptOutcome,
     AttemptRecord,
     CandidateState,
-    ConfigRevision,
-    ConfigStatus,
     DatabaseVersionError,
     EventOutcome,
     FinishedAttempt,
@@ -50,16 +48,11 @@ from ai_review.ports.state import (
     JobKind,
     JobRef,
     JsonObject,
-    NewConfigRevision,
     NewGateCheck,
     NewQuestion,
     NewReview,
     QuestionRecord,
     QuestionStatus,
-    ReportCheck,
-    ReportFacts,
-    ReportFinding,
-    ReportReview,
     ReviewFinding,
     ReviewKind,
     ReviewOutcome,
@@ -291,38 +284,6 @@ class SqliteStateStore:
                 (mr.project_id, mr.mr_iid),
             ).fetchone()
             return None if row is None else _review_record(row)
-
-        return await self._run(read)
-
-    async def list_reviews(
-        self,
-        *,
-        project_id: int | None = None,
-        mr_iid: int | None = None,
-        status: ReviewStatus | None = None,
-        before: str | None = None,
-        limit: int = 20,
-    ) -> list[ReviewRecord]:
-        """Newest first (ids sort by creation time); ``before`` is the cursor: the previous page's last id."""
-        clauses: list[str] = []
-        values: list[object] = []
-        for column, value in (("project_id", project_id), ("mr_iid", mr_iid)):
-            if value is not None:
-                clauses.append(f"{column} = ?")
-                values.append(value)
-        if status is not None:
-            clauses.append("status = ?")
-            values.append(status.value)
-        if before is not None:
-            clauses.append("id < ?")
-            values.append(before)
-        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
-
-        def read() -> list[ReviewRecord]:
-            rows = self._db.execute(
-                f"SELECT * FROM reviews {where}ORDER BY id DESC LIMIT ?", (*values, limit)
-            ).fetchall()
-            return [_review_record(row) for row in rows]
 
         return await self._run(read)
 
@@ -937,11 +898,48 @@ class SqliteStateStore:
             raise StateStoreError(f"a gate decider returned {type(decided).__name__}, not GateDecided")
         db.execute("UPDATE gate_checks SET decision = ? WHERE id = ?", (decided.decision.value, check_id))
         if decided.review is not None:
-            review = self._create_review(db, decided.review)
+            resumed = self._resume_failed_review(db, decided.review)
+            review = resumed if resumed is not None else self._create_review(db, decided.review)
             db.execute("UPDATE gate_checks SET review_id = ? WHERE id = ?", (review.id, check_id))
             return
         assert decided.outcome is not None
         self._finish_check(db, check_id, decided.outcome, decided.failure, decided.message_id)
+
+    def _resume_failed_review(self, db: sqlite3.Connection, review: NewReview) -> ReviewRecord | None:
+        """The MR's latest review, queued again, if it is the same review that failed: same commit, kind,
+        range and settings (design §5.3: the job's Retry, or the next pipeline of the commit, resumes the
+        failed review from its saved steps; found missing by I-FAIL-02). None: a new review is needed."""
+        row = db.execute(
+            "SELECT * FROM reviews WHERE project_id = ? AND mr_iid = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (review.mr.project_id, review.mr.mr_iid),
+        ).fetchone()
+        if row is None:
+            return None
+        latest = _review_record(row)
+        same = (
+            latest.status is ReviewStatus.FAILED
+            and latest.head_sha == review.head_sha
+            and latest.kind is review.kind
+            and latest.range_from_sha == review.range_from_sha
+            and latest.config_revision == review.config_revision
+        )
+        if not same:
+            return None
+        db.execute(
+            "UPDATE reviews SET status = 'queued', next_trigger = ?, next_requested_by = ?, "
+            "pipeline_project_id = ?, pipeline_id = ?, cancel_requested = 0, finished_at = NULL, "
+            "updated_at = ? WHERE id = ?",
+            (
+                review.trigger.value,
+                review.requested_by,
+                review.pipeline.project_id if review.pipeline else None,
+                review.pipeline.pipeline_id if review.pipeline else None,
+                self._stamp(),
+                latest.id,
+            ),
+        )
+        return self._review(db, latest.id)
 
     async def get_gate_check(self, check_id: str) -> GateCheckRecord | None:
         def read() -> GateCheckRecord | None:
@@ -1000,71 +998,28 @@ class SqliteStateStore:
 
     # ── configuration, deduplication, idempotency ────────────────────────────
 
-    async def add_config_revision(self, revision: NewConfigRevision) -> int:
-        """A new pending revision; fails while another revision is pending."""
+    async def record_config(self, content_sha256: str) -> int:
+        """The defaults.yaml the service starts with: the active revision when its content is the same, else a
+        new active one (the one before superseded). Reviews name the revision they ran with."""
 
         def tx() -> int:
             with self._transaction(immediate=True) as db:
-                try:
-                    cursor = db.execute(
-                        "INSERT INTO config_revisions (status, content_sha256, summary, submitted_by, "
-                        "submitted_at) VALUES ('pending', ?, ?, ?, ?)",
-                        (revision.content_sha256, revision.summary, revision.submitted_by, self._stamp()),
-                    )
-                except sqlite3.IntegrityError as error:
-                    raise StateStoreError("another configuration revision is still being applied") from error
+                row = db.execute(
+                    "SELECT revision, content_sha256 FROM config_revisions WHERE status = 'active'"
+                ).fetchone()
+                if row is not None and row["content_sha256"] == content_sha256:
+                    return int(row["revision"])
+                now = self._stamp()
+                db.execute("UPDATE config_revisions SET status = 'superseded' WHERE status = 'active'")
+                cursor = db.execute(
+                    "INSERT INTO config_revisions (status, content_sha256, submitted_by, submitted_at, "
+                    "applied_at) VALUES ('active', ?, 'file', ?, ?)",
+                    (content_sha256, now, now),
+                )
                 assert cursor.lastrowid is not None
                 return cursor.lastrowid
 
         return await self._run(tx)
-
-    async def activate_config_revision(self, revision: int) -> None:
-        """The service started with ``revision``: it becomes active, the previous active one superseded."""
-
-        def tx() -> None:
-            with self._transaction(immediate=True) as db:
-                self._pending(db, revision)
-                now = self._stamp()
-                db.execute("UPDATE config_revisions SET status = 'superseded' WHERE status = 'active'")
-                db.execute(
-                    "UPDATE config_revisions SET status = 'active', applied_at = ? WHERE revision = ?",
-                    (now, revision),
-                )
-
-        await self._run(tx)
-
-    async def reject_config_revision(self, revision: int, error: JsonObject) -> None:
-        def tx() -> None:
-            with self._transaction(immediate=True) as db:
-                self._pending(db, revision)
-                db.execute(
-                    "UPDATE config_revisions SET status = 'rejected', error_json = ? WHERE revision = ?",
-                    (_json(error), revision),
-                )
-
-        await self._run(tx)
-
-    def _pending(self, db: sqlite3.Connection, revision: int) -> None:
-        row = db.execute("SELECT status FROM config_revisions WHERE revision = ?", (revision,)).fetchone()
-        if row is None or row["status"] != ConfigStatus.PENDING.value:
-            state = "missing" if row is None else row["status"]
-            raise StateStoreError(f"configuration revision {revision} is {state}, not pending")
-
-    async def config_revisions(self) -> list[ConfigRevision]:
-        def read() -> list[ConfigRevision]:
-            rows = self._db.execute("SELECT * FROM config_revisions ORDER BY revision").fetchall()
-            return [
-                ConfigRevision(
-                    revision=r["revision"], status=ConfigStatus(r["status"]),
-                    content_sha256=r["content_sha256"],
-                    summary=r["summary"], submitted_by=r["submitted_by"],
-                    submitted_at=parse_timestamp(r["submitted_at"]) or self._now(),
-                    applied_at=parse_timestamp(r["applied_at"]), error=_load(r["error_json"]),
-                )
-                for r in rows
-            ]  # fmt: skip
-
-        return await self._run(read)
 
     async def remember_event(self, event: GitLabEvent) -> bool:
         """Record a webhook delivery; False when this delivery (same UUID) was already recorded. A comment is
@@ -1163,93 +1118,6 @@ class SqliteStateStore:
         return await self._run(tx)
 
     # ── the admin report ─────────────────────────────────────────────────────
-
-    async def report_facts(self, start: datetime, end: datetime, project_id: int | None) -> ReportFacts:
-        """The database's records for ``[start, end)`` (design §5.3), read in one transaction."""
-
-        def read() -> ReportFacts:
-            since, until = timestamp(start), timestamp(end)
-            only = "" if project_id is None else " AND r.project_id = :project"
-            args: dict[str, Any] = {"since": since, "until": until, "project": project_id}
-            with self._transaction() as db:
-                reviews = [
-                    ReportReview(
-                        kind=ReviewKind(row["kind"]),
-                        status=ReviewStatus(row["status"]),
-                        failure_kind=_failure_kind(row["failure_json"]),
-                    )
-                    for row in db.execute(
-                        "SELECT kind, status, failure_json FROM reviews r "
-                        f"WHERE created_at >= :since AND created_at < :until{only}",
-                        args,
-                    )
-                ]  # fmt: skip
-                checks = [
-                    ReportCheck(
-                        mr=MrRef(row["project_id"], row["mr_iid"]),
-                        outcome=row["outcome"],
-                        reviewed=row["decision"] in ("full_review", "re_review"),
-                        created_at=parse_timestamp(row["created_at"]) or start,
-                        finished_at=parse_timestamp(row["finished_at"]) or start,
-                    )
-                    for row in db.execute(
-                        "SELECT project_id, mr_iid, outcome, decision, created_at, finished_at "
-                        "FROM gate_checks r "
-                        f"WHERE status = 'finished' AND created_at >= :since AND created_at < :until{only} "
-                        "ORDER BY created_at, id",
-                        args,
-                    )
-                ]  # fmt: skip
-                findings = [
-                    ReportFinding(MrRef(row[0], row[1]), row[2], Severity(row[3]))
-                    for row in db.execute(  # the severity the latest review gave it (SQLite's bare column)
-                        "SELECT r.project_id, r.mr_iid, f.finding_id, f.severity, MAX(r.created_at) "
-                        "FROM review_findings f "
-                        "JOIN reviews r ON r.id = f.review_id WHERE f.state = 'published' "
-                        f"AND r.created_at >= :since AND r.created_at < :until{only} "
-                        "GROUP BY r.project_id, r.mr_iid, f.finding_id ORDER BY 1, 2, 3",
-                        args,
-                    )
-                ]  # fmt: skip
-                review_tokens = [
-                    TokenAmounts(row[0], row[1])
-                    for row in db.execute(
-                        "SELECT SUM(u.input_tokens), SUM(u.output_tokens) FROM llm_usage u "
-                        "JOIN reviews r ON u.job_kind = 'review' AND r.id = u.job_id "
-                        f"WHERE r.created_at >= :since AND r.created_at < :until{only} GROUP BY r.id",
-                        args,
-                    )
-                ]  # fmt: skip
-                days = {"first": start.date().isoformat(), "after": end.date().isoformat(), **args}
-                if project_id is None:
-                    total = db.execute(
-                        "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0) FROM ("
-                        "  SELECT input_tokens, output_tokens, usage_day FROM llm_usage UNION ALL "
-                        "  SELECT input_tokens, output_tokens, usage_day FROM usage_daily"
-                        ") WHERE usage_day >= :first AND usage_day < :after",
-                        days,
-                    ).fetchone()
-                else:  # daily totals name no project: only the detailed rows count
-                    total = db.execute(
-                        "SELECT COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0) "
-                        "FROM llm_usage u WHERE u.usage_day >= :first AND u.usage_day < :after AND ("
-                        "  (u.job_kind = 'review' AND u.job_id IN "
-                        "      (SELECT id FROM reviews WHERE project_id = :project))"
-                        "  OR (u.job_kind = 'question' AND u.job_id IN "
-                        "      (SELECT id FROM questions WHERE project_id = :project)))",
-                        days,
-                    ).fetchone()
-                return ReportFacts(
-                    reviews=reviews,
-                    checks=checks,
-                    findings=findings,
-                    review_tokens=review_tokens,
-                    tokens_total=TokenAmounts(total[0], total[1]),
-                )
-
-        return await self._run(read)
-
-    # ── housekeeping ─────────────────────────────────────────────────────────
 
     async def housekeep(self, cutoffs: HousekeepingCutoffs) -> HousekeepingReport:
         """Steps 1-4 of design §4.8, *Daily housekeeping*, in one transaction. Active reviews, waiting

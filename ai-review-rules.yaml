@@ -1,0 +1,103 @@
+# AI review of this project's own merge requests (INSTALL.md "Project settings"). Used only where the CI/CD
+# variable SELF_REVIEW_IMAGE switches the review on (.gitlab-ci.yml); anywhere else this file does nothing.
+version: 1
+enabled: true
+
+components:
+  - name: domain
+    paths: ["ai_review/domain/**", "ai_review/ports/**"]
+  - name: application
+    paths: ["ai_review/application/**"]
+    depends_on: [domain]
+  - name: adapters
+    paths: ["ai_review/adapters/**"]
+    depends_on: [domain]
+  - name: service
+    paths: ["ai_review/http/**", "ai_review/*.py"]
+    depends_on: [application, adapters]
+  - name: deployment
+    paths: ["Dockerfile", "deploy/**", "ai_review/ci_jobs.yml", "ci/**", "Makefile", ".gitlab-ci.yml"]
+    depends_on: [service]
+  - name: tests
+    paths: ["tests/**"]
+    depends_on: [service]
+
+ignore:
+  - "**/*.lock"
+  - "**/generated/**"
+  - "openapi.json"
+
+instructions: |
+  This project is an AI code reviewer for GitLab merge requests, in Python (asyncio). It handles GitLab tokens,
+  model API keys and untrusted merge request content, and its pipeline job can block merges. A finding that
+  breaks a rule below gives the rule's id (for example SEC-3) in rule_id. The heading of each group is the
+  least severity of its rules; use a higher one when the impact is worse (the severity rubric decides).
+
+  ## Critical: security
+  - SEC-1 SQL built by concatenating or formatting strings instead of parameters (the state store is SQLite).
+  - SEC-2 An authentication or authorisation check that can be skipped or passed without the credential:
+    the HTTP API, the webhook token, the CI job's ID token (audience ai-review), the admin commands.
+  - SEC-3 A secret written where people or the model can read it: a log line, an MR note or summary, an error
+    message, an exception text, a model request. Secrets are GitLab tokens, model API keys, ID tokens and
+    values found by the secret scan; they must pass through the redaction in ai_review/domain/secrets.py.
+  - SEC-4 Merge request content (code, diffs, comments, titles, descriptions, file names, analyser reports)
+    put into a system prompt as instructions, or used to choose a command, a tool, a host or a file outside
+    the workspace without checking it. It is data, never instructions.
+  - SEC-5 A process started with shell=True or from a command string, or a git command that takes a path or
+    ref from the merge request without `--` before it.
+  - SEC-6 A file path from the merge request or the model that is not confined to the workspace (`..`,
+    absolute paths, symlinks leading out).
+  - SEC-7 A new outbound host (a model endpoint, a secret provider) that the network.allowed_hosts check in
+    ai_review/adapters/config does not cover.
+  - SEC-8 Deployment files that weaken isolation: privileged containers, added Linux capabilities, a root user,
+    a writable root filesystem, disabled seccomp (Dockerfile, deploy/**, ai_review/ci_jobs.yml).
+
+  ## High: correctness of the review and the gate
+  - GATE-1 A failure of the review (model, GitLab or configuration error) that ends with exit code 0 or 1.
+    Exit 1 means "blocking findings"; a review that could not finish exits 2 and posts the failure note.
+  - GATE-2 A pipeline job or review that decides on a stale commit: it must compare the pipeline's commit
+    with the merge request's head and stop as superseded when they differ.
+  - ARCH-1 A dependency against the layers: ai_review/domain and ai_review/ports import nothing from the
+    rest of ai_review; ai_review/application imports no adapter, only ports.
+  - DATA-1 Data that GitLab already keeps (threads, notes, MR text, pipeline reports) copied into the SQLite
+    state. The state keeps ids and pointers and reads the rest from GitLab.
+  - ASYNC-1 A blocking call inside async code: time.sleep, a synchronous HTTP client, subprocess.run, reading
+    large files, without a thread or the async variant.
+  - ASYNC-2 A resource that is not closed on every path, including errors and cancellation: HTTP clients,
+    database connections, child processes, temporary files. Use context managers.
+  - API-1 A breaking change for users without an entry in CHANGELOG.md: a CLI command or option, a CI/CD
+    variable, a setting of ai-review-rules.yaml or the settings file, an HTTP API path or field.
+  - CFG-1 A Tier 1 setting read from anywhere but CI/CD variables, or a new setting that the schema in
+    ai_review/adapters/config/schema.py does not validate.
+
+  ## Medium: tests and robustness
+  - TEST-1 A bug fix without a test that fails without the fix; a new feature without tests of success,
+    failure and edge cases.
+  - TEST-2 A test deleted, skipped or marked xfail to make a failing run pass, or an assertion weakened
+    without a reason in the change.
+  - TEST-3 A test outside tests/live that calls a real model provider or the internet, or a test, fixture or
+    recording that contains a real-looking credential.
+  - ERR-1 An exception caught broadly (except Exception, bare except) and dropped or turned into a success.
+  - TIME-1 Application or domain code that reads the time or sleeps directly instead of through the Clock
+    port (ai_review/ports/clock.py), so tests cannot control it.
+  - PY-1 A mutable default argument, a naive datetime, or a comparison of floats for equality.
+  - DOC-1 A change visible to users (a command, an option, a variable, a setting, a message) without the
+    matching change in README.md, INSTALL.md or REFERENCE.md; user-facing text in ai_review/application/user_messages.py that refers to
+    internal design sections or code names a user does not know.
+
+  ## Low: maintainability
+  - MAINT-1 New code that repeats logic an existing helper already has (name the helper), or a function that
+    grows a long list of flags instead of a small value object.
+  - MAINT-2 A plain string used where an enum or a typed value already exists for it.
+
+  ## Never flag
+  - Formatting, import order, line length and lint rules: ruff format and ruff check own them. Types: mypy
+    (strict) owns them.
+  - Naming preferences, wording of docstrings and comments, and the length of a function by itself.
+  - Generated files: openapi.json (make openapi writes it) and uv.lock.
+  - Placeholder values in documentation and examples, such as <reviewer image> or <image tag>.
+
+  ## How to write a finding
+  - Name the concrete case that fails: the input or state, and the wrong result or the exposure.
+  - Point to the exact line and give the smallest fix that removes the problem.
+  - One problem per finding. No praise, no questions without a finding, no general advice.

@@ -10,12 +10,12 @@ from typing import Any
 import pytest
 import yaml
 
-from ai_review.adapters.config.loader import builtin_defaults
 from ai_review.adapters.config.schema import validate_defaults
+from ai_review.adapters.config.variables import settings_from_variables
 from ai_review.application.supervisor import SubprocessLauncher, spec_message
 from ai_review.cli import EXIT_ENVIRONMENT, EXIT_OK, main, serve_main
 from ai_review.domain.secrets import SecretValue
-from tests.unit.config.helpers import defaults_data
+from tests.unit.config.helpers import complete_defaults, defaults_data
 
 TOKEN = "glpat-" + "cli0secret0value0001"
 SERVICE = {
@@ -23,8 +23,15 @@ SERVICE = {
     "GITLAB_API_TOKEN": TOKEN,
     "GITLAB_WEBHOOK_SECRET": "hook",
     "ANTHROPIC_API_KEY": "sk-ant-" + "cli-value-abcdefghijklmnopqrstu",
-    "AI_REVIEW_ADMINS": "ops",
 }
+
+
+@pytest.fixture(autouse=True)
+def _installation_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The service's seed: required (the built-in file has no model); a test may replace it."""
+    path = tmp_path / "installation.yaml"
+    path.write_bytes(yaml.safe_dump(defaults_data()).encode())
+    monkeypatch.setitem(SERVICE, "AI_REVIEW_DEFAULTS_FILE", str(path))
 
 
 def _defaults_file(tmp_path: Path, secrets: dict[str, Any]) -> Path:
@@ -91,15 +98,12 @@ def test_serve_does_not_start_without_its_secrets(capsys: pytest.CaptureFixture[
     assert "secrets (environment): GITLAB_WEBHOOK_SECRET is missing" in capsys.readouterr().err
 
 
-def test_tier_1_reads_only_the_environment(tmp_path: Path) -> None:
-    path = _defaults_file(tmp_path, {"provider": "aws", "aws": {"region": "eu-central-1", "secret_id": "x"}})
-    data = yaml.safe_load(path.read_bytes())
-    data["network"]["allowed_hosts"].append("secretsmanager.eu-central-1.amazonaws.com")
-    path.write_bytes(yaml.safe_dump(data).encode())
-    out, err = io.StringIO(), io.StringIO()
-    environ = {**SERVICE, "AI_REVIEW_DEFAULTS_FILE": str(path), "CI_MERGE_REQUEST_IID": "1"}
-    assert main(["run"], environ=environ, out=out, err=err) == 2
-    assert "secrets.provider must be environment in Tier 1" in err.getvalue()
+def test_tier_1_reads_only_the_environment() -> None:
+    """A Tier 1 job's secrets are CI/CD variables: its settings have no other secret provider to choose."""
+    settings = settings_from_variables(
+        {"AI_REVIEW_MODEL_ADAPTER": "openai", "AI_REVIEW_MODEL": "m", "AI_REVIEW_MODEL_API_KEY": "k"}
+    )
+    assert settings.secrets.provider == "environment"
 
 
 # ── children: secrets on stdin, never in their environment ──────────────────
@@ -137,7 +141,7 @@ async def test_a_child_is_started_without_the_secret_names(
 def test_the_hidden_names_are_every_secret_of_the_service() -> None:
     from ai_review.adapters.secrets.registry import hidden_names
 
-    names = hidden_names(validate_defaults(builtin_defaults()))
+    names = hidden_names(validate_defaults(complete_defaults()))
     assert set(names) == {
         "GITLAB_API_TOKEN",
         "GITLAB_WEBHOOK_SECRET",

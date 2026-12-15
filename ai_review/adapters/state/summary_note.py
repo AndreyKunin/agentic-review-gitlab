@@ -34,11 +34,15 @@ class SummaryNoteStore:
             reason = "the summary note has no state block"
         facts = [
             ThreadFacts(
-                finding_id=t.finding_id, body=t.body, resolved=t.resolved, resolved_by_bot=t.resolved_by_bot
+                finding_id=t.finding_id,
+                body=t.body,
+                resolved=t.resolved,
+                resolved_by_bot=t.resolved_by_bot,
+                accepted=t.accepted,
             )
             for t in threads
         ]
         return LoadedState(state=rebuild_state(facts), origin="rebuilt", reason=reason)
 
-    async def save(self, mr: MrRef, summary_md: str, state: ReviewState) -> None:
-        await self.gitlab.upsert_summary_note(mr, summary_md, state)
+    async def save(self, mr: MrRef, summary_md: str, state: ReviewState, *, shown: bool = True) -> None:
+        await self.gitlab.upsert_summary_note(mr, summary_md, state, shown=shown)

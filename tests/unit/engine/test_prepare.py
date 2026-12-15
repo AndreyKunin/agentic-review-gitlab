@@ -92,10 +92,38 @@ async def test_full_was_asked_for(repo: Path) -> None:
     assert prepared.kind == "full"
 
 
-async def test_a_rerun_without_new_commits_only_rechecks(repo: Path) -> None:
+def _reviewed_from(base: str | None, head: str) -> ReviewState:
+    s = review_state(head)
+    return ReviewState(
+        gate=s.gate, gate_sha=s.gate_sha, last_reviewed_sha=head, findings=s.findings, last_reviewed_base=base
+    )
+
+
+async def test_a_reviewed_commit_reviews_the_last_range_again(repo: Path) -> None:
+    """UAT 2026-12-12/13: a review without new commits had no diff, so the model rechecked findings blind, or
+    a rerun reused the outcome. Every review of a reviewed commit (a rerun, a Retry, ``/ai-review``) reviews
+    the last review's range again (user decisions 2026-12-12 and 2026-12-13)."""
+    base = git_commits.sha_of(repo, "refs/heads/planted")
+    git_commits.commit(repo, "planted", {"services/pipeline/later.py": "x = 1\n"})
     head = git_commits.sha_of(repo, "refs/heads/planted")
-    prepared = (await _prepare(repo, state=review_state(head))).review
-    assert (prepared.kind, prepared.base_sha, prepared.changed_files) == ("recheck_only", head, ())
+    prepared = (await _prepare(repo, state=_reviewed_from(base, head))).review
+    assert (prepared.kind, prepared.base_sha) == ("repeat", base)
+    assert [f.path for f in prepared.changed_files] == ["services/pipeline/later.py"]
+
+
+async def test_without_a_known_range_the_whole_mr_is_reviewed_again(repo: Path) -> None:
+    """A state written before the range was kept: the whole MR diff is the range."""
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    prepared = (await _prepare(repo, state=_reviewed_from(None, head))).review
+    assert (prepared.kind, prepared.base_sha) == ("repeat", prepared.merge_base)
+    assert len(prepared.changed_files) == 4
+
+
+async def test_after_a_range_that_is_gone_the_whole_mr_is_reviewed_again(repo: Path) -> None:
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    unrelated = git_commits.sha_of(repo, "refs/heads/small")  # rebased away: not in the head's history
+    prepared = (await _prepare(repo, state=_reviewed_from(unrelated, head))).review
+    assert (prepared.kind, prepared.base_sha) == ("repeat", prepared.merge_base)
 
 
 async def test_a_rebased_branch_gets_a_full_review(repo: Path) -> None:
@@ -135,11 +163,39 @@ def test_open_findings_leave_out_what_people_accepted_and_what_was_fixed() -> No
     assert open_findings(None, threads) == []
 
 
+def test_an_open_finding_carries_its_note_and_what_people_replied() -> None:
+    """The recheck reads them (UAT 2026-12-12): hidden details and the reviewer's own replies left out."""
+    from dataclasses import replace
+
+    from ai_review.ports.gitlab import ThreadNote
+
+    finding = tracked(file="a/keys.py")
+    finding_id = fingerprint(finding.file, finding.key, finding.evidence)
+    posted = replace(
+        thread(finding_id),
+        body="**Secret in the code**\n\nIt is in the Git history. <!-- ai-review:details x -->",
+        replies=(
+            ThreadNote(author="dev", body="This is a fake generated test key.", by_bot=False),
+            ThreadNote(author="bot", body="↩️ answered", by_bot=True),
+            ThreadNote(author="ann", body="<!-- only hidden -->", by_bot=False),
+        ),
+    )
+    raised_on = replace(finding, found_sha="b" * 40)
+    (found,) = open_findings(review_state("a" * 40, {finding_id: raised_on}), [posted])
+    assert found.found_sha == "b" * 40  # the recheck reads that commit's code (UAT 2026-12-13)
+    assert found.note == "**Secret in the code**\n\nIt is in the Git history."
+    assert found.replies == ("@dev: This is a fake generated test key.",)
+    (summary_only,) = open_findings(
+        review_state("a" * 40, {finding_id: replace(finding, has_thread=False)}), []
+    )
+    assert (summary_only.note, summary_only.replies) == ("", ())
+
+
 # ── secrets ──────────────────────────────────────────────────────────────────
 
 REPORT_ITEM = {
     "name": "AWS access token",
-    "raw_source_code_extract": "AKIAIOSFODNN7EXAMPLE",
+    "raw_source_code_extract": "AKIAQX4RZ7TW2YB3NM5K",
     "location": {"file": "app/config.py", "start_line": 3, "commit": {"sha": "abcdef1234567890"}},
 }
 
@@ -156,7 +212,7 @@ def test_secrets_are_read_from_the_report() -> None:
         3,
         "abcdef1234567890",
     )
-    assert secret.value.reveal() == "AKIAIOSFODNN7EXAMPLE"
+    assert secret.value.reveal() == "AKIAQX4RZ7TW2YB3NM5K"
 
 
 @pytest.mark.parametrize(
@@ -197,14 +253,66 @@ def test_a_secret_becomes_a_critical_finding_without_its_value() -> None:
     )
     assert finding.evidence == "AWS access token in app/config.py line 3, commit abcdef123456"
     assert "AKIA" not in finding.model_dump_json()
+    assert finding.commit == "abcdef1234567890"  # the code is the commit's that added it (UAT 2026-12-13)
 
 
 async def test_prepare_keeps_secret_values_in_the_redactor_only(repo: Path) -> None:
     prepared = await _prepare(repo, secret_report=_report(REPORT_ITEM, REPORT_ITEM))
     assert prepared.review.secret_detection_ran and len(prepared.review.secrets) == 2
     assert len(prepared.secret_findings) == 1  # the same secret twice is one finding
-    assert prepared.redact("key AKIAIOSFODNN7EXAMPLE") == "key [REDACTED: AWS access token]"
+    assert prepared.redact("key AKIAQX4RZ7TW2YB3NM5K") == "key [REDACTED: AWS access token]"
     assert "AKIA" not in prepared.review.model_dump_json()
+
+
+def _item(value: str, file: str, line: int, commit: str) -> dict[str, Any]:
+    return {
+        "name": "AWS access token",
+        "raw_source_code_extract": value,
+        "location": {"file": file, "start_line": line, "commit": {"sha": commit}},
+    }
+
+
+async def test_a_placeholder_secret_is_listed_not_raised(repo: Path) -> None:
+    """User decision 2026-12-09: test data such as AWS's example key is no critical finding."""
+    git_commits.branch_from(repo, "keys", "refs/heads/planted")
+    sha = git_commits.commit(
+        repo,
+        "keys",
+        {
+            "app/keys.py": (
+                'EXAMPLE_KEY = "AKIAIOSFODNN7EXAMPLE"\n'
+                'REAL_KEY = "AKIAQX4RZ7TW2YB3NM5K"\n'
+                'TOKEN = "AKIAQX4RZ7TW2YB3NM5K"  # a fake token, see the docs\n'
+            )
+        },
+    )
+    report = _report(
+        _item("AKIAIOSFODNN7EXAMPLE", "app/keys.py", 1, sha),
+        _item("AKIAQX4RZ7TW2YB3NM5K", "app/keys.py", 2, sha),
+        _item("AKIAQX4RZ7TW2YB3NM5K", "app/keys.py", 3, sha),  # the same value, but its line says it is fake
+    )
+    prepared = await _prepare(repo, "keys", secret_report=report)
+    reasons = [(s.line, s.placeholder) for s in prepared.review.secrets]
+    assert reasons == [(1, "the value contains 'EXAMPLE'"), (2, None), (3, "its line says 'fake'")]
+    assert [(f.line, f.severity) for f in prepared.secret_findings] == [(2, "critical")]  # only the real one
+    raised = {f.id for f in prepared.secret_findings}
+    assert set(prepared.placeholders) == {
+        secret_finding(s).id for s in found_secrets(report) if s.line in (1, 3)
+    } and not raised & set(prepared.placeholders)
+    assert prepared.redact("AKIAIOSFODNN7EXAMPLE") != "AKIAIOSFODNN7EXAMPLE"  # placeholders are redacted too
+    assert "AKIA" not in prepared.review.model_dump_json()
+
+
+async def test_a_secret_line_falls_back_to_the_head_and_to_nothing(repo: Path) -> None:
+    head = git_commits.sha_of(repo, "refs/heads/planted")
+    report = _report(
+        _item("AKIAQX4RZ7TW2YB3NM5K", "services/pipeline/db.py", 1, "0" * 40),  # a commit the repo lacks
+        _item("AKIAQX4RZ7TW2YB3NM5K", "no/such/file.py", 1, head),
+        _item("AKIAQX4RZ7TW2YB3NM5K", "services/pipeline/db.py", 10_000, head),  # past the end
+    )
+    prepared = await _prepare(repo, secret_report=report)
+    assert [s.placeholder for s in prepared.review.secrets] == [None, None, None]
+    assert len(prepared.secret_findings) == 3
 
 
 # ── repository map ───────────────────────────────────────────────────────────

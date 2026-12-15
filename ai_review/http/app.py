@@ -8,18 +8,16 @@ supervisor started) and not while it drains.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any, cast
 
 from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
 from ai_review import __version__
-from ai_review.application.reconfigure import Reconfiguration
 from ai_review.application.service import ReviewService
-from ai_review.http import configuration, gitlab_events, problem, reviews
-from ai_review.http import report as report_api
+from ai_review.http import gitlab_events, problem, reviews
 from ai_review.http.auth import Authenticator
 from ai_review.http.gitlab_events import Background
-from ai_review.http.report import ReportSources
 from ai_review.ports.state import StateStore
 
 
@@ -35,25 +33,20 @@ def create_app(
     store: StateStore,
     auth: Authenticator,
     ready: Callable[[], bool] = lambda: True,
-    reconfiguration: Reconfiguration | None = None,
-    report: ReportSources | None = None,
+    draining: Callable[[], bool] = lambda: False,  # long polls answer at once: a restart is not held up
 ) -> ServiceApp:
     app = FastAPI(
         title="AI review service",
         version=__version__,
-        description="Tier 2 Review Service (design §5): gate checks, reviews and GitLab events.",
+        description="Tier 2 Review Service: gate checks, reviews and GitLab events.",
         openapi_url="/v1/openapi.json",
         docs_url=None,
         redoc_url=None,
     )
     problem.install(app)
     background = Background()
-    app.include_router(reviews.router(service, store, auth))
+    app.include_router(reviews.router(service, store, auth, draining))
     app.include_router(gitlab_events.router(service, store, auth, background))
-    if reconfiguration is not None:
-        app.include_router(configuration.router(reconfiguration, auth))
-    if report is not None:
-        app.include_router(report_api.router(store=store, sources=report, auth=auth))
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
@@ -66,3 +59,21 @@ def create_app(
         return JSONResponse({"status": "ready"})
 
     return ServiceApp(app=app, background=background)
+
+
+def openapi_document() -> dict[str, Any]:
+    """The service's OpenAPI document without a running service (``make openapi`` writes ``openapi.json``).
+
+    The routers only describe their endpoints here; no handler is called, so stand-ins take the services'
+    place.
+    """
+    stand_in = cast(Any, object())
+    app = create_app(service=stand_in, store=stand_in, auth=stand_in)
+    return app.app.openapi()
+
+
+if __name__ == "__main__":  # make openapi
+    import json
+    import sys
+
+    sys.stdout.buffer.write(json.dumps(openapi_document(), indent=2, ensure_ascii=False).encode() + b"\n")

@@ -15,7 +15,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
-from ai_review.domain.findings import FindingState, Severity, require_line, require_text
+from ai_review.domain.findings import BRIEF_CHARS, FindingState, Severity, require_line, require_text
 from ai_review.domain.fingerprints import FINGERPRINT_HEX_LENGTH, FindingId, check_evidence, fingerprint
 from ai_review.domain.scope import is_clean_repository_path
 
@@ -43,15 +43,16 @@ class GateOutcome(StrEnum):
 class GateDecision(StrEnum):
     """Why a gate check did what it did (design §5.3; ``gate_checks.decision`` in design §4.8)."""
 
-    NOT_NEEDED = "not_needed"
-    DRAFT = "draft"
     FORK = "fork"
     DISABLED = "disabled"
-    SKIPPED = "skipped"
     SUPERSEDED = "superseded"
-    REUSED = "reused"
     FULL_REVIEW = "full_review"
     RE_REVIEW = "re_review"
+    # decided before 2026-12-13 only; kept so the service still reads the gate checks it recorded then
+    NOT_NEEDED = "not_needed"
+    DRAFT = "draft"
+    SKIPPED = "skipped"
+    REUSED = "reused"
 
 
 # ── hidden markers ───────────────────────────────────────────────────────────
@@ -76,6 +77,11 @@ def find_finding_markers(text: str) -> list[FindingId]:
 _SHA = re.compile(r"[0-9a-f]{7,64}")
 
 
+def is_sha(value: str) -> bool:
+    """A commit SHA as the state block keeps it: 7-64 lowercase hex characters."""
+    return bool(_SHA.fullmatch(value))
+
+
 def _require_sha(value: str | None, name: str) -> None:
     if value is not None and not _SHA.fullmatch(value):
         raise ValueError(f"{name} must be 7-64 lowercase hex characters")
@@ -94,15 +100,22 @@ class TrackedFinding:
     evidence: str
     has_thread: bool  # False: shown only in the summary table (design §3.6)
     state_changed_sha: str | None  # commit where it was fixed, became obsolete or reappeared
+    brief: str = ""  # 2-3 sentences under the summary table; "" for findings posted before it existed
+    # the commit whose code it was raised on — the review's head, or the commit a scanner names — so a recheck
+    # reads that code even when the head has not changed (UAT 2026-12-13); None for findings from before
+    found_sha: str | None = None
 
     def __post_init__(self) -> None:
         if not is_clean_repository_path(self.file):
             raise ValueError("file path is not a clean repository path")
+        if len(self.brief) > BRIEF_CHARS or "\n" in self.brief:
+            raise ValueError(f"brief must be one line of at most {BRIEF_CHARS} characters")
         require_line(self.line)
         require_text(self.title, "title")
         require_text(self.key, "key")
         check_evidence(self.evidence)
         _require_sha(self.state_changed_sha, "state_changed_sha")
+        _require_sha(self.found_sha, "found_sha")
         if self.state is FindingState.ACCEPTED and not self.has_thread:
             raise ValueError("only a finding with a thread can be accepted (by resolving or deleting it)")
 
@@ -115,12 +128,25 @@ class ReviewState:
     gate_sha: str | None  # commit of the deciding gate check; None while the gate is NONE
     last_reviewed_sha: str | None
     findings: Mapping[FindingId, TrackedFinding]
+    # files a partial review could not read closely (too large to read whole, or stopped before the review):
+    # the next review reads their whole MR diff (user decision 2026-12-09)
+    unread: tuple[str, ...] = ()
+    # where the last review's diff began: a review of an already reviewed commit reviews that range again
+    # (user decision 2026-12-12); None in states written before
+    last_reviewed_base: str | None = None
 
     def __post_init__(self) -> None:
         if (self.gate is GateState.NONE) != (self.gate_sha is None):
             raise ValueError("gate_sha is set exactly when the gate is blocked or clear")
+        if len(self.unread) > MAX_UNREAD:
+            raise ValueError(f"unread lists more than {MAX_UNREAD} files")
+        if any(not is_clean_repository_path(p) for p in self.unread) or len(set(self.unread)) != len(
+            self.unread
+        ):
+            raise ValueError("unread holds a path that is not a clean repository path, or one twice")
         _require_sha(self.gate_sha, "gate_sha")
         _require_sha(self.last_reviewed_sha, "last_reviewed_sha")
+        _require_sha(self.last_reviewed_base, "last_reviewed_base")
         for finding_id, finding in self.findings.items():
             if finding_id != fingerprint(finding.file, finding.key, finding.evidence):
                 raise ValueError(f"finding id {finding_id} does not match its file, key and evidence")
@@ -141,9 +167,14 @@ _BLOCK_SUFFIX = " -->"
 _BLOCK = re.compile(re.escape(_BLOCK_PREFIX) + r"(.*?)" + re.escape(_BLOCK_SUFFIX), re.DOTALL)
 
 _TOP_KEYS = frozenset({"v", "gate", "gate_sha", "last_reviewed_sha", "findings"})
+# written only when there is some (a known base, unread files): older readers know no more
+_OPTIONAL_TOP_KEYS = frozenset({"unread", "last_reviewed_base"})
+MAX_UNREAD = 2000  # files a state block lists as unread
 _FINDING_KEYS = frozenset(
     {"severity", "state", "file", "line", "title", "key", "evidence", "thread", "state_changed_sha"}
 )
+# written only when there is one (state block and details)
+_OPTIONAL_FINDING_KEYS = frozenset({"brief", "found_sha"})
 
 
 @dataclass(frozen=True)
@@ -166,7 +197,7 @@ type StateBlockResult = StateBlockFound | StateBlockMissing | StateBlockUnreadab
 
 def encode_state_block(state: ReviewState) -> str:
     """The hidden comment for the summary note: one line, deterministic, safe inside ``<!-- -->``."""
-    payload = {
+    payload: dict[str, Any] = {
         "v": STATE_BLOCK_VERSION,
         "gate": state.gate.value,
         "gate_sha": state.gate_sha,
@@ -183,9 +214,15 @@ def encode_state_block(state: ReviewState) -> str:
                 "thread": f.has_thread,
                 "state_changed_sha": f.state_changed_sha,
             }
+            | ({"brief": f.brief} if f.brief else {})
+            | ({"found_sha": f.found_sha} if f.found_sha else {})
             for finding_id, f in sorted(state.findings.items())
         },
     }
+    if state.unread:
+        payload["unread"] = list(state.unread)
+    if state.last_reviewed_base is not None:
+        payload["last_reviewed_base"] = state.last_reviewed_base
     text = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
     # No '>' may appear inside the comment, or text such as '-->' in a title would end it early.
     # '<' and '>' only occur inside JSON strings here, where \u escapes are equivalent.
@@ -220,8 +257,11 @@ def _parse_state(payload: Any) -> ReviewState:
     version = payload.get("v")
     if type(version) is not int or version != STATE_BLOCK_VERSION:
         raise _Invalid(f"the state block version is missing or not {STATE_BLOCK_VERSION}")
-    if set(payload) != _TOP_KEYS:
+    if not _TOP_KEYS <= set(payload) <= _TOP_KEYS | _OPTIONAL_TOP_KEYS:
         raise _Invalid("the state block has missing or unknown keys")
+    unread = payload.get("unread", [])
+    if not isinstance(unread, list) or not all(isinstance(p, str) for p in unread):
+        raise _Invalid("unread: not a list of paths")
     findings_payload = payload["findings"]
     if not isinstance(findings_payload, dict):
         raise _Invalid("findings: not a JSON object")
@@ -235,6 +275,8 @@ def _parse_state(payload: Any) -> ReviewState:
             gate_sha=_optional_str(payload["gate_sha"], "gate_sha"),
             last_reviewed_sha=_optional_str(payload["last_reviewed_sha"], "last_reviewed_sha"),
             findings=findings,
+            unread=tuple(unread),
+            last_reviewed_base=_optional_str(payload.get("last_reviewed_base"), "last_reviewed_base"),
         )
     except ValueError as error:
         raise _Invalid(f"inconsistent state: {_field_of(error)}") from None
@@ -248,7 +290,7 @@ def _parse_id(text: str) -> FindingId:
 
 def _parse_finding(item: Any, finding_id: str) -> TrackedFinding:
     where = f"findings.{finding_id}"
-    if not isinstance(item, dict) or set(item) != _FINDING_KEYS:
+    if not isinstance(item, dict) or not _FINDING_KEYS <= set(item) <= _FINDING_KEYS | _OPTIONAL_FINDING_KEYS:
         raise _Invalid(f"{where}: not an object with the expected keys")
     line = item["line"]
     if line is not None and type(line) is not int:
@@ -266,6 +308,8 @@ def _parse_finding(item: Any, finding_id: str) -> TrackedFinding:
             evidence=_str(item["evidence"], f"{where}.evidence"),
             has_thread=item["thread"],
             state_changed_sha=_optional_str(item["state_changed_sha"], f"{where}.state_changed_sha"),
+            brief=_str(item.get("brief", ""), f"{where}.brief"),
+            found_sha=_optional_str(item.get("found_sha"), f"{where}.found_sha"),
         )
     except ValueError as error:
         raise _Invalid(f"{where}: {_field_of(error)}") from None
@@ -309,7 +353,7 @@ def encode_finding_details(finding: TrackedFinding) -> str:
     It lets a lost or unreadable state block be rebuilt from the threads (design §4.5). Escaped like the
     state block, so no text in it can end the comment early.
     """
-    payload = {
+    payload: dict[str, Any] = {
         "v": STATE_BLOCK_VERSION,
         "severity": finding.severity.value,
         "file": finding.file,
@@ -318,6 +362,10 @@ def encode_finding_details(finding: TrackedFinding) -> str:
         "key": finding.key,
         "evidence": finding.evidence,
     }
+    if finding.brief:
+        payload["brief"] = finding.brief
+    if finding.found_sha:
+        payload["found_sha"] = finding.found_sha
     text = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
     text = text.replace("<", "\\u003c").replace(">", "\\u003e")
     return f"{_DETAILS_PREFIX}{text}{_BLOCK_SUFFIX}"
@@ -332,7 +380,11 @@ def decode_finding_details(text: str, finding_id: FindingId, state: FindingState
         item = json.loads(blocks[0])
     except ValueError, RecursionError:
         return None
-    if not isinstance(item, dict) or set(item) != _DETAIL_KEYS or item["v"] != STATE_BLOCK_VERSION:
+    if (
+        not isinstance(item, dict)
+        or not _DETAIL_KEYS <= set(item) <= _DETAIL_KEYS | _OPTIONAL_FINDING_KEYS
+        or item["v"] != STATE_BLOCK_VERSION
+    ):
         return None
     line = item["line"]
     if line is not None and type(line) is not int:
@@ -348,12 +400,20 @@ def decode_finding_details(text: str, finding_id: FindingId, state: FindingState
             evidence=_str(item["evidence"], "evidence"),
             has_thread=True,
             state_changed_sha=None,
+            brief=_str(item.get("brief", ""), "brief"),
+            found_sha=_optional_str(item.get("found_sha"), "found_sha"),
         )
     except _Invalid, ValueError:
         return None
     if fingerprint(tracked.file, tracked.key, tracked.evidence) != finding_id:
         return None
     return tracked
+
+
+# The reviewer's reply accepting a person's reason. GitLab unresolves a thread when a reply without "resolve"
+# is published, so that reply resolves the thread again and GitLab names the bot as the resolver; the marker
+# tells such a thread from one resolved as fixed (2026-12-10).
+ACCEPTED_MARKER = "<!-- ai-review:accepted -->"
 
 
 @dataclass(frozen=True)
@@ -364,12 +424,14 @@ class ThreadFacts:
     body: str  # the first note
     resolved: bool
     resolved_by_bot: bool
+    accepted: bool = False  # the reviewer accepted a person's reason in it (ACCEPTED_MARKER)
 
 
 def rebuild_state(threads: Iterable[ThreadFacts]) -> ReviewState:
     """A state from the threads alone, when the block is missing or unreadable (design §4.5).
 
-    An unresolved thread is open; one the reviewer resolved was fixed; one a person resolved was accepted. The
+    An unresolved thread is open; one the reviewer resolved was fixed — unless it accepted a person's reason
+    there; one a person resolved was accepted. The
     gate is *none* and there is no last reviewed commit, so the next review is a full one. Threads without
     readable details are left out: their findings are found again by that full review.
     """
@@ -377,7 +439,7 @@ def rebuild_state(threads: Iterable[ThreadFacts]) -> ReviewState:
     for thread in threads:
         if not thread.resolved:
             state = FindingState.OPEN
-        elif thread.resolved_by_bot:
+        elif thread.resolved_by_bot and not thread.accepted:
             state = FindingState.FIXED
         else:
             state = FindingState.ACCEPTED
