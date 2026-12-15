@@ -25,7 +25,7 @@ from ai_review.domain.secrets import SecretValue
 from ai_review.http.problem import Problem
 from ai_review.ports.gitlab import MrSnapshot
 
-# How each endpoint is authenticated, as the OpenAPI document and the README say it (x-authentication)
+# How each endpoint is authenticated, as the OpenAPI document and REFERENCE.md say it (x-authentication)
 CI_TOKEN = {"x-authentication": "A CI job's ID token (`Authorization: Bearer`, audience ai-review)."}
 WEBHOOK_SECRET = {
     "x-authentication": "GitLab's `X-Gitlab-Token` header: the webhook secret, GITLAB_WEBHOOK_SECRET."

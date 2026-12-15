@@ -1,4 +1,4 @@
-"""The /ai-review comment webhooks of every active project in a group (setup scripts; README "Install
+"""The /ai-review comment webhooks of every active project in a group (setup scripts; INSTALL.md "Install
 Tier 2").
 
 Run by the setup scripts in the reviewer image: ``python - add|remove``, with GITLAB_URL, GROUP, HOOK_URL,

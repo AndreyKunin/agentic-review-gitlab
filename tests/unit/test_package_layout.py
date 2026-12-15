@@ -137,8 +137,8 @@ def test_the_version_is_the_one_pyproject_declares() -> None:
     assert ai_review.__version__ == str(Version(declared["project"]["version"]))
 
 
-def test_the_release_candidate_version() -> None:
-    assert Version(ai_review.__version__) == Version("1.0.0rc1")  # 1.0.0-rc.1, plan step 23
+def test_the_release_version() -> None:
+    assert Version(ai_review.__version__) == Version("1.0.0")  # the first release (was 1.0.0-rc.1)
 
 
 @pytest.mark.parametrize("module_name", DESIGN_MODULES)

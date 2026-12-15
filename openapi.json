@@ -3,7 +3,7 @@
   "info": {
     "title": "AI review service",
     "description": "Tier 2 Review Service: gate checks, reviews and GitLab events.",
-    "version": "1.0.0rc1"
+    "version": "1.0.0"
   },
   "paths": {
     "/v1/projects/{project_id}/merge-requests/{mr_iid}/gate-checks": {

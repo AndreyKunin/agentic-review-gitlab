@@ -1,6 +1,6 @@
 [project]
 name = "ai-review"
-version = "1.0.0rc1"
+version = "1.0.0"
 description = "AI code review for GitLab merge requests"
 readme = "README.md"
 requires-python = ">=3.15"

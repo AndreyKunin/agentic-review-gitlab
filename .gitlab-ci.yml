@@ -19,8 +19,8 @@ variables:
   UV_PYTHON_DOWNLOADS: "never"   # use the image's Python 3.15
   UV_LINK_MODE: copy
   AST_ENABLE_MR_PIPELINES: "true"   # Secret Detection runs in MR pipelines too: the AI review reads its report
-  # The make targets' parameters (README "Building from the reviewer's repository"). CI has no .env.local: these are
-  # the values; override them in the project's CI/CD variables or when running a pipeline by hand.
+  # The make targets' parameters (INSTALL.md "Building and deploying from the source with make"). CI has no
+  # .env.local: these are the values; override them in the project's CI/CD variables or when running a pipeline by hand.
   IMAGE_NAME:
     value: "ai-review"
     description: "make image-ci: name of the reviewer image (required)."
@@ -39,9 +39,9 @@ include:
 
 # AI review of this project's own merge requests: the job `ai-review ci-template` prints (ai_review/ci_jobs.yml),
 # with the image from SELF_REVIEW_IMAGE, a project CI/CD variable that is not set by default: the reviewer's
-# image with its image tag, e.g. registry.example.com/platform/ai-review:1.0.0-rc.1. Without it there is no AI
-# review job. With it, the project also needs the Tier 1 CI/CD variables (README "Building from the reviewer's
-# repository").
+# image with its image tag, e.g. registry.example.com/platform/ai-review:1.0.0. Without it there is no AI
+# review job. With it, the project also needs the Tier 1 CI/CD variables (INSTALL.md "The source
+# repository's own pipeline").
 ai-review:
   image:
     name: $SELF_REVIEW_IMAGE

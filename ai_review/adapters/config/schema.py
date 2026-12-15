@@ -1,6 +1,6 @@
 """Typed schema of defaults.yaml and ai-review-rules.yaml (design §4.6, §9.1, §9.2).
 
-Every field carries a description: the README's settings reference is generated from them (design §11).
+Every field carries a description: INSTALL.md's settings reference is written from them (design §11).
 Validation rejects unknown keys, wrong types (no "5" for 5), an unknown adapter, a model endpoint missing from
 ``network.allowed_hosts``, sections a project may not set, and values that look like secrets. Errors name the
 file, line and field, never the value.

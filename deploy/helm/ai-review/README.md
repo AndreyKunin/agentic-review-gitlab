@@ -5,7 +5,7 @@ The AI review service (Tier 2) on Kubernetes, with Helm 3 or 4. The chart runs e
 comes with a network policy that blocks all traffic you do not allow.
 
 `deploy/setup/setup-k8s.sh` (and `setup-aws.sh` on EKS) installs, upgrades and removes it: see the repository's
-[README, *Install Tier 2*](../../../README.md#install-tier-2). The script passes `/opt/ai-review/defaults.yaml`
+[INSTALL.md, *Install Tier 2*](../../../INSTALL.md#install-tier-2). The script passes `/opt/ai-review/defaults.yaml`
 as `defaults`, writes `/opt/ai-review/values.yaml` from its options, and adds your own values file (`--values`)
 on top, for example for the network policy.
 

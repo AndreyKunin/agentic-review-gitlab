@@ -1,4 +1,4 @@
-# Shared by setup-compose.sh, setup-k8s.sh and setup-aws.sh (README "Install Tier 2"); not run by itself.
+# Shared by setup-compose.sh, setup-k8s.sh and setup-aws.sh (INSTALL.md "Install Tier 2"); not run by itself.
 # Each script defines platform_option, platform_install, platform_upgrade, platform_uninstall and
 # platform_secret, then calls main "$@".
 set -eu

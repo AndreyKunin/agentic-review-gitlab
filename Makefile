@@ -1,4 +1,4 @@
-# Developer and CI entry points: tests, the image, deployments (README "Building and deploying with make").
+# Developer and CI entry points: tests, the image, deployments (INSTALL.md "Building and deploying from the source with make").
 # Works from PowerShell, cmd and sh: recipes are plain commands, no shell syntax. Rules about where a
 # test level may run live in tests/support/levels.py, not here.
 #
@@ -107,7 +107,7 @@ image-push:
 image-ci:
 	$(call require,TRIVY_IMAGE)sh ci/image-ci.sh $(IMAGE) $(TRIVY_IMAGE)
 
-# Tier 2 (README "Install Tier 2"): the image is the deployed one; the scripts ask for secrets or read them from
+# Tier 2 (INSTALL.md "Install Tier 2"): the image is the deployed one; the scripts ask for secrets or read them from
 # the environment
 service-install:
 	$(SETUP_SCRIPT) --install --image $(DEPLOYED) $(SETUP_ARGS)

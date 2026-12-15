@@ -1,4 +1,4 @@
-# AI review of this project's own merge requests (README "Project settings"). Used only where the CI/CD
+# AI review of this project's own merge requests (INSTALL.md "Project settings"). Used only where the CI/CD
 # variable SELF_REVIEW_IMAGE switches the review on (.gitlab-ci.yml); anywhere else this file does nothing.
 version: 1
 enabled: true
@@ -82,7 +82,7 @@ instructions: |
     port (ai_review/ports/clock.py), so tests cannot control it.
   - PY-1 A mutable default argument, a naive datetime, or a comparison of floats for equality.
   - DOC-1 A change visible to users (a command, an option, a variable, a setting, a message) without the
-    matching change in README.md; user-facing text in ai_review/application/user_messages.py that refers to
+    matching change in README.md, INSTALL.md or REFERENCE.md; user-facing text in ai_review/application/user_messages.py that refers to
     internal design sections or code names a user does not know.
 
   ## Low: maintainability
