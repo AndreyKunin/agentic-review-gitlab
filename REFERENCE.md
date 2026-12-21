@@ -38,8 +38,8 @@ Install, reconfigure, upgrade, and uninstall the Tier 2 Review Service through i
 | `--gitlab-url <url>` | all | Where the service reaches GitLab. Required by `--install` |
 | `--adapter`, `--model`, `--verifier-model`, `--region`, `--endpoint-host`, `--context-window` | all | Write a new `defaults.yaml` (`--install` only; it asks before replacing an existing file) ([step 5](INSTALL.md#tier-2-step-5-run-the-setup-script)) |
 | `--env NAME=value` | all | A plain environment variable of the service; repeat for more |
-| `--service-url <url>` | all | The service's address for GitLab and the CI jobs, for the webhooks. Kubernetes: default `https://<host>` |
-| `--webhook-group <group>` | all | Create the comment webhooks in the projects of this group and its subgroups (needs `GITLAB_MAINTAINER_TOKEN`) |
+| `--service-url <url>` | all | The service's address for GitLab and the CI jobs, for the webhooks. Required: asked by `--install` when not given. Kubernetes: default `https://<host>` |
+| `--webhook-group <group>` | all | Create the comment webhooks in the projects of this group and its subgroups (needs `GITLAB_MAINTAINER_TOKEN`). Asked by `--install` when not given; empty: no webhooks |
 | `--port <n>` | compose | The machine's port. Default `8080` |
 | `--listen <address>` | compose | The machine's address the service listens on. Default `127.0.0.1`: only a local reverse proxy reaches it |
 | `--host <name>` | k8s, aws | The service's host name for the ingress. Required by `--install` |

@@ -498,6 +498,13 @@ class GitLabClient:
         )
         return NoteRef(note_id=int(response.json()["id"]), discussion_id=discussion_id)
 
+    async def create_note(self, mr: MrRef, body_md: str) -> NoteRef:
+        """A comment of its own on the MR: the answer to a comment outside the reviewer's own threads, which
+        the reviewer never writes into (user decision 2026-12-20)."""
+        self._check_write()
+        response = await self._send("POST", self._mr_path(mr) + "/notes", json={"body": body_md}, retry=False)
+        return NoteRef(note_id=int(response.json()["id"]))
+
     async def resolve_discussion(self, mr: MrRef, discussion_id: str) -> None:
         """Resolve a thread: the one a reply to a plain comment made (design §5.3); setting a state, so
         repeating it changes nothing."""

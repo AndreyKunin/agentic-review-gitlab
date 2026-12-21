@@ -127,6 +127,13 @@ collect_secrets() {
     done
 }
 
+asked() {  # a visible answer; no terminal: empty
+    [ -t 0 ] || { printf ''; return 0; }
+    printf '%s: ' "$1" >&2
+    read -r value
+    printf '%s' "$value"
+}
+
 typed() {
     [ -t 0 ] || { printf ''; return 0; }
     printf '%s: ' "$1" >&2
@@ -178,6 +185,11 @@ main() {
     case $ACTION in
     install)
         [ -n "$IMAGE" ] && [ -n "$GITLAB_URL" ] || die "--install needs --image and --gitlab-url"
+        [ -n "$SERVICE_URL" ] || [ -n "${HOST-}" ] ||  # Kubernetes: https://HOST
+            SERVICE_URL=$(asked "The service's address for GitLab and the CI jobs, e.g. https://ai-review.example.com")
+        [ -n "$SERVICE_URL" ] || [ -n "${HOST-}" ] || die "--service-url is required"
+        [ -n "$WEBHOOK_GROUP" ] ||
+            WEBHOOK_GROUP=$(asked "GitLab group whose projects get the /ai-review comment webhooks (empty: none)")
         config_dir
         write_defaults
         check_defaults

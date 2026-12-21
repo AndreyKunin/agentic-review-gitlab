@@ -356,6 +356,7 @@ async def test_read_only_client_refuses_every_write() -> None:
         client.upsert_summary_note(MR, "x", ReviewState.empty()),
         client.publish_review(MR, refs, []),
         client.reply_in_discussion(MR, "d", "x"),
+        client.create_note(MR, "x"),
     ):
         with pytest.raises(GitLabError) as caught:
             await call
@@ -460,6 +461,17 @@ def test_an_unreadable_time_is_none(value: object) -> None:
 
 async def test_the_bot_is_the_tokens_owner() -> None:
     assert (await _replay().client().bot()).username == BOT
+
+
+async def test_a_note_of_its_own_is_posted_on_the_mr() -> None:
+    """The reviewer's answer to a comment outside its own threads (user decision 2026-12-20)."""
+    replay = _replay(note_create_summary="")
+    posted = await replay.client().create_note(MR, "Answer")
+    raw = recorded("note_create_summary")["response"]["body"]
+    assert posted.note_id == raw["id"]
+    request = replay.seen[-1]
+    assert request.method == "POST" and request.url.raw_path.decode() == path("note_create_summary")
+    assert json.loads(request.content) == {"body": "Answer"}
 
 
 async def test_a_thread_is_resolved_by_setting_its_state() -> None:

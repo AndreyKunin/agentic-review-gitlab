@@ -135,7 +135,7 @@ def lines(path: Path) -> dict[str, str]:
 
 
 INSTALL = ("--install", "--image", IMAGE, "--gitlab-url", "https://gitlab.test", "--adapter", "openai",
-           "--model", "gpt-x")  # fmt: skip
+           "--model", "gpt-x", "--service-url", "https://ai-review.test")  # fmt: skip
 SECRETS = {"GITLAB_API_TOKEN": "glpat-bot", "AI_REVIEW_MODEL_API_KEY": "sk-key"}
 
 
@@ -181,6 +181,48 @@ def test_an_existing_defaults_file_is_kept_without_a_terminal_to_ask(stubs: Path
 def test_install_without_the_bot_token_and_no_terminal_stops(stubs: Path) -> None:
     done = run(stubs, "setup-compose.sh", *INSTALL)
     assert done.returncode == 2 and "GITLAB_API_TOKEN is required" in done.stderr
+
+
+def in_terminal(
+    state: Path, script: str, *args: str, answers: str, **secrets: str
+) -> subprocess.CompletedProcess[str]:
+    """Runs a setup script with a terminal as its input, which already holds the typed answers."""
+    openpty = getattr(os, "openpty")  # noqa: B009 - Unix only; the functional suite runs on Linux
+    leader, follower = openpty()
+    try:
+        os.write(leader, answers.encode())
+        env = {
+            **{k: v for k, v in os.environ.items() if not k.startswith(("GITLAB_", "AI_REVIEW_"))},
+            "PATH": f"{state.parent / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            "STUB_STATE": str(state),
+            **secrets,
+        }
+        return subprocess.run(
+            ["sh", str(SETUP / script), *args], env=env, capture_output=True, text=True, timeout=300,
+            stdin=follower,
+        )  # fmt: skip
+    finally:
+        os.close(follower)
+        os.close(leader)
+
+
+WITHOUT_ADDRESS = INSTALL[:-2]
+
+
+def test_install_without_the_service_address_and_no_terminal_stops(stubs: Path) -> None:
+    done = run(stubs, "setup-compose.sh", *WITHOUT_ADDRESS, **SECRETS)
+    assert done.returncode == 2 and "--service-url is required" in done.stderr
+
+
+def test_install_asks_for_the_service_address_and_the_webhook_group_which_may_be_empty(stubs: Path) -> None:
+    done = in_terminal(
+        stubs, "setup-compose.sh", *WITHOUT_ADDRESS, answers="https://asked.test\n\n", **SECRETS
+    )
+    assert done.returncode == 0, done.stderr
+    assert "The service's address" in done.stderr and "comment webhooks (empty: none)" in done.stderr
+    saved = lines(CONFIG / "setup.env")
+    assert (saved["SERVICE_URL"], saved["WEBHOOK_GROUP"]) == ("'https://asked.test'", "''")
+    assert "webhooks: no --webhook-group" in done.stderr
 
 
 def test_compose_upgrade_applies_what_changed_and_restarts(stubs: Path) -> None:
@@ -308,3 +350,15 @@ def test_the_webhooks_are_made_updated_and_removed_in_the_group(env: Harness, st
     assert f"{mr.project}: webhook updated" in again.stderr and len(ours()) == 1  # never twice
     removed = run(stubs, "setup-compose.sh", "--uninstall", GITLAB_MAINTAINER_TOKEN=OPS_TOKEN)
     assert f"{mr.project}: webhook removed" in removed.stderr and ours() == []
+
+
+def test_the_webhook_group_typed_at_install_gets_its_webhooks(env: Harness, stubs: Path) -> None:
+    mr = env.mr()
+    group = mr.project.rsplit("/", 1)[0]
+    options = ("--gitlab-url", GITLAB, "--service-url", "https://ai-review.test")
+    done = in_terminal(stubs, "setup-compose.sh", *INSTALL[:3], *INSTALL[5:9], *options, answers=f"{group}\n",
+                       GITLAB_MAINTAINER_TOKEN=OPS_TOKEN, **SECRETS)  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert f"{mr.project}: webhook added" in done.stderr
+    assert lines(CONFIG / "setup.env")["WEBHOOK_GROUP"] == f"'{group}'"
+    run(stubs, "setup-compose.sh", "--uninstall", GITLAB_MAINTAINER_TOKEN=OPS_TOKEN)  # the webhook is removed

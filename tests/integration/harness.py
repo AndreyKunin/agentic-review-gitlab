@@ -248,10 +248,21 @@ class It:
         return created
 
     def bot_replies(self, mr: Mr, discussion_id: str) -> list[dict[str, Any]]:
-        found = self._ok(
-            self.dev.get(f"/projects/{mr.project_id}/merge_requests/{mr.iid}/discussions/{discussion_id}")
+        """The bot's answers to the comments of a discussion, wherever they are: since 2026-12-20 an answer
+        to a comment outside the bot's own threads is a note of its own, found by its reply marker."""
+        discussions = self._ok(
+            self.dev.get(
+                f"/projects/{mr.project_id}/merge_requests/{mr.iid}/discussions", params={"per_page": 100}
+            )
         )
-        return [n for n in found["notes"] if n["author"]["username"] == self.bot]
+        asked = {n["id"] for d in discussions if d["id"] == discussion_id for n in d["notes"]}
+        return [
+            n
+            for d in discussions
+            for n in d["notes"]
+            if n["author"]["username"] == self.bot
+            and any(f"<!-- ai-review:reply {i} -->" in n["body"] for i in asked)
+        ]
 
     @staticmethod
     def until(check: Callable[[], Any], timeout_s: float, failure: str) -> Any:

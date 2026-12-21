@@ -135,30 +135,38 @@ def unanswered_asks(
     return sorted(found, key=lambda pair: pair[1].note_id)
 
 
+def started_by(discussion: MrDiscussion, username: str) -> bool:
+    """The discussion's first comment (system notes aside) is ``username``'s."""
+    first = next((n for n in discussion.notes if not n.system), None)
+    return first is not None and first.author_username == username
+
+
 async def post_reply(
     gitlab: GitLabPort, mr: MrRef, discussion_id: str, note_id: int, text: str
 ) -> NoteRef | None:
-    """Reply under the comment ``note_id`` with the marker, once: a comment that already has the bot's reply
-    gets no second one (its reply is returned). None when the comment's discussion is gone.
+    """Answer the comment ``note_id`` with the marker, once: a comment that already has the bot's answer gets
+    no second one (that answer is returned). None when the comment's discussion is gone.
 
-    GitLab turns a plain comment into an unresolved thread when someone replies (checked on 19.6.2), which
-    would hold the merge back where all threads must be resolved; so the thread the reply made is resolved.
-    A reply inside a person's thread leaves it as it was."""
+    The reviewer never writes into a discussion a person started (user decision 2026-12-20): a comment in one
+    of the reviewer's own discussions (a finding's thread, the summary note) is answered there; any other
+    comment is answered in a comment of its own on the MR, which links to it. A comment of its own is not a
+    thread, so it holds no merge back, and the person's comment stays as they left it."""
     bot = (await gitlab.bot()).username
     discussions = await gitlab.list_discussions(mr)
     discussion = next((d for d in discussions if d.discussion_id == discussion_id), None)
     if discussion is None:
         return None
-    for note in discussion.notes:
-        if note.author_username == bot and str(note_id) in _REPLY_MARKER.findall(note.body):
-            return NoteRef(note_id=note.note_id, discussion_id=discussion_id)
-    posted = await gitlab.reply_in_discussion(mr, discussion_id, f"{text}\n\n{reply_marker(note_id)}")
-    if discussion.individual:
-        try:
-            await gitlab.resolve_discussion(mr, discussion_id)
-        except GitLabError as error:
-            log.warning("the reply's thread on MR !%s stays open: GitLab %s", mr.mr_iid, error.kind.value)
-    return posted
+    for each in discussions:
+        for note in each.notes:
+            if note.author_username != bot or note.system:
+                continue
+            if str(note_id) in _REPLY_MARKER.findall(note.body):
+                return NoteRef(note_id=note.note_id, discussion_id=each.discussion_id)
+    if started_by(discussion, bot):
+        return await gitlab.reply_in_discussion(mr, discussion_id, f"{text}\n\n{reply_marker(note_id)}")
+    snapshot = await gitlab.get_merge_request(mr)
+    link = f"<sub>↩ In reply to [this comment]({snapshot.web_url}#note_{note_id}).</sub>"
+    return await gitlab.create_note(mr, f"{text}\n\n{link}\n\n{reply_marker(note_id)}")
 
 
 def answer_body(answer: str, model: str, max_chars: int) -> str:
@@ -202,6 +210,14 @@ def conversation(
     def line(note: MrNote) -> str:
         return _note_line(note, bot, note_chars)
 
+    # answers posted as comments of their own (since 2026-12-20), by the comment they answer
+    answers = {
+        int(asked): n
+        for d in discussions
+        for n in d.notes
+        if n.author_username == bot and not n.system
+        for asked in _REPLY_MARKER.findall(n.body)
+    }
     own: list[str] = []
     threads: list[str] = []
     earlier: list[str] = []
@@ -217,7 +233,18 @@ def conversation(
         if first.author_username == bot and find_finding_markers(first.body):
             threads.append("\n".join(line(n) for n in notes))
         elif any(ask_text(n.body) is not None for n in notes):
-            earlier.append("\n".join(line(n) for n in notes))
+            ids = {n.note_id for n in notes}
+            with_answers = [
+                *notes,
+                *(
+                    answers[n.note_id]
+                    for n in notes
+                    if ask_text(n.body) is not None
+                    and n.note_id in answers
+                    and answers[n.note_id].note_id not in ids
+                ),
+            ]
+            earlier.append("\n".join(line(n) for n in with_answers))
     budget = max_chars
 
     def take(parts: Sequence[str]) -> tuple[list[str], int]:
@@ -742,8 +769,8 @@ class QuestionRunner:
     async def _end(
         self, record: QuestionRecord, reply: str | None, *, failure: Failure | None, quiet: bool = False
     ) -> None:
-        """Finish a question without an answer: with ``reply`` or the failure's message under the comment
-        (never twice), or silently (withdrawn)."""
+        """Finish a question without an answer: with ``reply`` or the failure's message as the answer to the
+        comment (never twice), or silently (withdrawn)."""
         text = reply
         if failure is not None:
             text = question_failure_message(failure, reference=record.id).text

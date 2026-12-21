@@ -335,7 +335,7 @@ With `--install`, the setup script performs six actions
 2. Writes and validates `/opt/ai-review/defaults.yaml` from the image template for your chosen adapter and model. If the file already exists, it asks before overwriting (keeping it untouched when non-interactive). The scripts never delete `defaults.yaml`.
 3. Stores secrets in your platform's store: `/opt/ai-review/service.env` (mode `0600`) for Docker Compose, Kubernetes Secret `ai-review-env` for Helm, or AWS Secrets Manager on EKS.
 4. Starts the service, waits for readiness, and checks that every secret loads properly.
-5. With `--webhook-group`, creates per-project webhooks for comment commands (Step 9).
+5. With `--webhook-group`, creates per-project webhooks for comment commands (Step 9). When `--service-url` or `--webhook-group` is not given, `--install` asks for it: the address is required (Kubernetes: `https://<host>`), and an empty group means no webhooks.
 6. Saves non-secret flags to `/opt/ai-review/setup.env` so later `--upgrade` and `--uninstall` runs reuse them automatically.
 
 **Secrets input:** Export secrets as environment variables rather than passing them on the command line (where other users on the host could read them); any unset required secret is prompted interactively without echoing input:
@@ -358,6 +358,12 @@ With `--install`, the setup script performs six actions
 | `--region` | `bedrock`, `vertex` | AWS region (Bedrock) or Google Cloud location, e.g., `europe-west4` or `global` (Vertex AI)|
 | `--endpoint-host` | `azure_openai`, `openai_compatible` | Endpoint hostname, e.g. `myresource.openai.azure.com` |
 | `--context-window` | `openai_compatible` | Context window of the hosted model in tokens |
+
+**The service's address** (asked by `--install` when not given):
+
+| Option | Required for | Value |
+|---|---|---|
+| `--service-url` | Docker Compose (Kubernetes: default `https://<host>`) | The service's address as GitLab and the CI jobs reach it: `https://` and the host name from the [Prerequisites](#prerequisites), for example `https://ai-review.example.com`. Use the same value for `AI_REVIEW_SERVICE_URL` in Step 7. For local testing without HTTPS: `http://<WSL IP>:<port>` |
 
 Pass plain service environment variables using repeatable `--env NAME=value` options—for example
 `--env AI_REVIEW_MODEL_BASE_URL=https://myresource.openai.azure.com` (`azure_openai`, `openai_compatible`) or

@@ -194,7 +194,7 @@ async def run_all(env: Env) -> None:
     await env.runner.wait_idle()
 
 
-async def test_an_answer_is_posted_under_the_question_once_and_its_thread_resolved(
+async def test_an_answer_is_posted_once_in_a_note_of_its_own(
     env: Env, tmp_path: Path
 ) -> None:
     question = await env.queue()
@@ -205,7 +205,8 @@ async def test_an_answer_is_posted_under_the_question_once_and_its_thread_resolv
     assert reply.startswith("It is safe: `db.py` uses a pa…\n\n<sub>🤖 AI answer (qwen)")  # cut at 30
     assert reply.endswith(reply_marker(question.note_id))
     discussion = env.world.emu.state.discussion(env.world.mr, question.discussion_id)
-    assert not discussion.individual and all(n.resolved for n in discussion.notes)  # not left open
+    assert discussion.individual and len(discussion.notes) == 1  # the comment: untouched
+    assert f"#note_{question.note_id}).</sub>" in reply  # the answer links to the question
     usage = await env.store.usage_of_job(JobKind.QUESTION, question.id)
     assert (usage.calls, usage.input_tokens, usage.output_tokens) == (1, 300, 40)
     assert usage.reserved == TokenAmounts(0, 0)  # the reservation was released
@@ -242,9 +243,9 @@ async def test_a_question_the_service_ends_at_once_gets_the_reply_it_was_given(e
     question = await env.queue()
     env.preparer.starts[question.id] = QuestionStart(reply="AI review is not allowed for this project.")
     await run_all(env)
-    assert env.bot_notes() == [
-        f"AI review is not allowed for this project.\n\n{reply_marker(question.note_id)}"
-    ]
+    (reply,) = env.bot_notes()
+    assert reply.startswith("AI review is not allowed for this project.\n\n<sub>↩ In reply to")
+    assert reply.endswith(f"#note_{question.note_id}).</sub>\n\n{reply_marker(question.note_id)}")
     assert question.id not in env.launcher.children  # no process
     assert (await env.status(question)).status is QuestionStatus.ANSWERED
 

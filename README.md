@@ -540,7 +540,7 @@ sequenceDiagram
   API->>GL: Re-reads comment via GitLab API & checks commenter role (Developer or higher)
   API->>GL: Reads target-branch ai-review-rules.yaml (enabled & external_processing check)
   alt Unauthorized, disabled/forbidden, unknown command, or daily budget exhausted
-    API->>GL: Posts refusal or status reply under the comment
+    API->>GL: Posts refusal or status as a new comment linking to the command
   else /ai-review, /ai-review full, or /ai-review retry
     API->>Sup: Queues advisory review (never changes gate, retry resumes from SQLite checkpoint)
     Sup->>GL: Clones MR & reads pipeline reports, threads & hidden state
@@ -848,9 +848,11 @@ In Tier 2 deployments with webhooks configured, project members with the Develop
 | `/ai-review` | Reviews commits since the last review and rechecks open findings. Without new commits, re-reviews the last review's changes and judges new human thread replies |
 | `/ai-review full` | Runs a full review across the whole MR |
 | `/ai-review retry` | Resumes the last failed or partial review where it stopped |
-| `/ai-review ask <question>` | Answers a question from the MR's code, summary note, threads, and earlier discussion directly under your comment. For example `/ai-review ask is this migration reversible?` |
+| `/ai-review ask <question>` | Answers a question from the MR's code, summary note, threads, and earlier discussion. For example `/ai-review ask is this migration reversible?` |
 
 Answers to `/ai-review ask` use the same read-only repository tools and end with: `🤖 AI answer () — it can be wrong; check before you rely on it.`
+
+The reviewer never writes into a discussion that a person started. A command posted in one of the reviewer's own threads (a finding's thread or the summary note) is answered in that thread; any other command is answered in a new comment that links to yours (`↩ In reply to this comment`). Your comment and your threads stay exactly as you left them.
 
 ### 9. Merge requests from forks
 

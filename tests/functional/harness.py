@@ -377,8 +377,17 @@ class Harness:
         return found
 
     def bot_replies(self, mr: Mr, discussion_id: str) -> list[dict[str, Any]]:
-        found = next(d for d in self.inspect(mr)["discussions"] if d["id"] == discussion_id)
-        return [n for n in found["notes"] if n["author"]["username"] == "ai-review-bot"]
+        """The bot's answers to the comments of a discussion, wherever they are: since 2026-12-20 an answer
+        to a comment outside the bot's own threads is a note of its own, found by its reply marker."""
+        discussions = self.inspect(mr)["discussions"]
+        asked = {n["id"] for d in discussions if d["id"] == discussion_id for n in d["notes"]}
+        return [
+            n
+            for d in discussions
+            for n in d["notes"]
+            if n["author"]["username"] == "ai-review-bot"
+            and any(f"<!-- ai-review:reply {i} -->" in n["body"] for i in asked)
+        ]
 
     def wait_reply(self, mr: Mr, discussion_id: str, timeout_s: float = 120) -> dict[str, Any]:
         """Until the bot has replied in the discussion; its one reply (a second one fails the test)."""

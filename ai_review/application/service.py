@@ -470,8 +470,8 @@ class ReviewService:
         return "ignored"
 
     async def _reply(self, event: NoteEvent, text: str) -> None:
-        """A reply under the comment, with its marker, never twice; the thread a reply to a plain comment
-        makes is resolved (``question_handler.post_reply``)."""
+        """The answer to the comment, with its marker, never twice; never written into a discussion a person
+        started (``question_handler.post_reply``)."""
         await post_reply(self.gitlab, event.mr, event.discussion_id, event.note_id, text)
 
     # ── questions (plan step 15) ─────────────────────────────────────────────

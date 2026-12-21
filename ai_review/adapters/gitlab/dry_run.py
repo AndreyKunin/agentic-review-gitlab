@@ -41,6 +41,7 @@ class DryRunGitLab:
     shown: bool = True
     replies: list[tuple[str, str]] = field(default_factory=list)
     resolved: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
     async def get_merge_request(self, mr: MrRef) -> MrSnapshot:
         return await self.inner.get_merge_request(mr)
@@ -87,6 +88,10 @@ class DryRunGitLab:
     async def reply_in_discussion(self, mr: MrRef, discussion_id: str, body_md: str) -> NoteRef:
         self.replies.append((discussion_id, body_md))
         return NoteRef(note_id=0, discussion_id=discussion_id)
+
+    async def create_note(self, mr: MrRef, body_md: str) -> NoteRef:
+        self.notes.append(body_md)
+        return NoteRef(note_id=0)
 
     async def resolve_discussion(self, mr: MrRef, discussion_id: str) -> None:
         self.resolved.append(discussion_id)

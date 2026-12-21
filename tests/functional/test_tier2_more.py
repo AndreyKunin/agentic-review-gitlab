@@ -2,7 +2,6 @@
 which findings get threads when there are more than the limit, a review over its memory limit beside a
 healthy one, an unreachable service, the replies to commands."""
 
-import json
 from typing import Any
 
 from tests.fixtures.samples import MONOREPO_RULES
@@ -197,9 +196,8 @@ def _reply_in(env: Harness, mr: Mr, discussion_id: str, body: str, who: str = "d
     env.gitlab.post("/_emu/comments", json=comment).raise_for_status()
 
 
-def test_f_cmd_11_a_reply_resolves_the_thread_it_made_and_leaves_a_persons_thread_open(
-    service: Harness,
-) -> None:
+def test_f_cmd_11_the_bot_never_writes_into_a_persons_discussion(service: Harness) -> None:
+    """User decision 2026-12-20: a command outside the bot's own threads is answered in a note of its own."""
     mr = service.mr()
     service.hook(mr)
     plain = service.command(mr, "/ai-review help", repeat=2)  # delivered twice: answered once
@@ -207,12 +205,10 @@ def test_f_cmd_11_a_reply_resolves_the_thread_it_made_and_leaves_a_persons_threa
     replies = service.bot_replies(mr, plain["discussion_id"])
     assert len(replies) == 1 and f"<!-- ai-review:reply {plain['note_id']} -->" in reply["body"]
     discussion = next(d for d in service.inspect(mr)["discussions"] if d["id"] == plain["discussion_id"])
-    assert all(n["resolved"] for n in discussion["notes"] if n.get("resolvable"))  # the thread its reply made
+    assert len(discussion["notes"]) == 1  # the plain comment: no reply in it, so no thread made of it
     person = service.comment(mr, "Should we split this MR?")  # a person's comment, then a command inside it
     _reply_in(service, mr, person, "/ai-review help")
     service.wait_reply(mr, person)
     thread = next(d for d in service.inspect(mr)["discussions"] if d["id"] == person)
-    assert not all(
-        n["resolved"] for n in thread["notes"] if n.get("resolvable")
-    )  # a person's thread stays open
-    assert json.dumps(thread).count("<!-- ai-review:reply ") == 1
+    assert all(n["author"]["username"] != "ai-review-bot" for n in thread["notes"])  # nothing written into it
+    assert not all(n["resolved"] for n in thread["notes"] if n.get("resolvable"))  # and it stays open
