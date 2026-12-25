@@ -1,6 +1,7 @@
-"""This project reviews its own merge requests (test plan §6): .gitlab-ci.yml has the shipped AI review jobs,
-switched on by SELF_REVIEW_IMAGE, and ai-review-rules.yaml is a valid project file whose component map fits
-the repository."""
+"""A project reviews its own merge requests (test plan §6): a pipeline with the shipped AI review job,
+switched on by SELF_REVIEW_IMAGE (a stub, tests/fixtures/self_review/gitlab-ci.yml: this repository's own
+.gitlab-ci.yml may change; user decision 2026-12-25), and this repository's ai-review-rules.yaml, a valid
+project file whose component map fits the repository."""
 
 import subprocess
 from pathlib import Path, PurePosixPath
@@ -13,10 +14,11 @@ from ai_review.adapters.config.schema import validate_project
 from ai_review.cli import ci_template_text
 
 REPO = Path(__file__).resolve().parents[2]
+STUB_CI = REPO / "tests" / "fixtures" / "self_review" / "gitlab-ci.yml"
 
 
 def _ci() -> dict[str, Any]:
-    return cast(dict[str, Any], yaml.safe_load((REPO / ".gitlab-ci.yml").read_bytes()))
+    return cast(dict[str, Any], yaml.safe_load(STUB_CI.read_bytes()))
 
 
 def _shipped() -> dict[str, Any]:

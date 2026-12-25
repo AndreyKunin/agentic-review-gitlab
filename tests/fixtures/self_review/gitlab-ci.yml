@@ -1,0 +1,43 @@
+# A stub of a project's .gitlab-ci.yml that reviews its own merge requests (tests/unit/test_self_review.py):
+# GitLab Secret Detection in MR pipelines, and the job `ai-review ci-template` prints, with its image from the
+# CI/CD variable SELF_REVIEW_IMAGE and switched on only while that variable is set. A stub, not this repository's
+# own .gitlab-ci.yml, which may change.
+
+variables:
+  AST_ENABLE_MR_PIPELINES: "true"   # Secret Detection runs in MR pipelines too: the AI review reads its report
+
+stages: [test]
+
+include:
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+
+ai-review:
+  image:
+    name: $SELF_REVIEW_IMAGE
+    entrypoint: [""]
+  inherit:
+    default: false # the project's default: section (before_script, cache, ...) is not for this job
+  stage: test
+  timeout: 35m
+  tags: [ai-review]
+  resource_group: ai-review-$CI_MERGE_REQUEST_IID
+  rules:
+    - if: $CI_MERGE_REQUEST_LABELS =~ /(^|,)ai-review::skip(,|$)/
+      when: never # the MR's label ai-review::skip: no AI review in its pipelines
+    - if: $SELF_REVIEW_IMAGE && $CI_PIPELINE_SOURCE == "merge_request_event"
+  needs:
+    - job: secret_detection
+      artifacts: false
+      optional: true
+  id_tokens:
+    AI_REVIEW_ID_TOKEN:
+      aud: ai-review
+  # CI/CD variables scoped to the environment ai-review reach this job only; access: no deployment
+  environment: { name: ai-review, action: access }
+  variables:
+    GIT_STRATEGY: none
+    GITLAB_URL: $CI_SERVER_URL
+  allow_failure:
+    exit_codes: [2]
+  script:
+    - ai-review ci
