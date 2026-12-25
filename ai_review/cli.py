@@ -1080,22 +1080,39 @@ async def _run_local_service(
                 min_skill_version=settings.mcp.min_skill_version,
             )
         )
-        server = _Server(
-            uvicorn.Config(
-                create_local_app(
-                    authorization_server=settings.mcp.gitlab_public_url or gitlab_url,
-                    allow_plain_http=plain_http_allowed({PLAIN_HTTP: env.text(PLAIN_HTTP) or ""}),
-                    mcp=endpoint,
-                ),
-                host="0.0.0.0",
-                port=int(env.text("PORT") or 8080),
-                log_level=(env.text("LOG_LEVEL") or "INFO").lower(),
-                log_config=None,  # its lines go through our handler: JSON and redacted (design §3.7)
-                lifespan="off",
-            )
+        server = _local_server(
+            create_local_app(
+                authorization_server=settings.mcp.gitlab_public_url or gitlab_url,
+                allow_plain_http=plain_http_allowed({PLAIN_HTTP: env.text(PLAIN_HTTP) or ""}),
+                mcp=endpoint,
+            ),
+            port=int(env.text("PORT") or 8080),
+            log_level=(env.text("LOG_LEVEL") or "INFO").lower(),
         )
         async with endpoint.running():
             return await _serve_until_sigterm(server)
+
+
+# Tier 3: how long a stop waits for open connections before closing them, fixed in code. An agent keeps its
+# MCP stream open for its whole session; a closed one reconnects. Long enough for a tool call in progress.
+SHUTDOWN_GRACE_S = 10  # seconds
+
+
+def _local_server(app: Any, *, port: int, log_level: str, host: str = "0.0.0.0") -> _Server:
+    """The Tier 3 service's HTTP server. A stop waits ``SHUTDOWN_GRACE_S`` for open connections, then closes
+    them: without the limit it waited for the agents' MCP streams until the platform killed the container
+    (Docker Compose: 5 minutes; found 2026-12-25)."""
+    return _Server(
+        uvicorn.Config(
+            app,
+            host=host,
+            port=port,
+            log_level=log_level,
+            log_config=None,  # its lines go through our handler: JSON and redacted (design §3.7)
+            lifespan="off",
+            timeout_graceful_shutdown=SHUTDOWN_GRACE_S,
+        )
+    )
 
 
 async def _serve_until_sigterm(server: _Server) -> int:

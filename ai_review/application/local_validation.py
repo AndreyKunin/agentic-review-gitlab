@@ -2,7 +2,8 @@
 
 The service never reads the reviewed code, so it checks only what it can see: the format (allowed values, text
 lengths, a clean repository path for every finding), and that the rechecks and judgments name labels from the
-brief, each at most once. The agent has checked each finding's file, line and evidence in its checkout
+brief, each at most once, and that no finding outside the category secret quotes a known credential shape
+(``domain/credentials.py``). The agent has checked each finding's file, line and evidence in its checkout
 (tier-3 §4.7). There is no limit on the number of findings; only the whole request has a size limit
 (``http/mcp.py``). Every problem is listed at once, and no problem quotes what was sent.
 """
@@ -14,17 +15,45 @@ from typing import Any
 from pydantic import ValidationError
 
 from ai_review.application.local_review import LocalResult
+from ai_review.application.steps.model import CandidateSubmission
+from ai_review.domain.credentials import credential_kinds, names_a_secret
 
 
 def parse_result(data: Any) -> LocalResult | list[str]:
-    """The result, or every problem of its format: where it is and what is wrong, never the value."""
+    """The result, or every problem of its format: where it is and what is wrong, never the value. A finding
+    that is not reported as a secret but whose text holds a known credential shape is a problem too: it would
+    be posted unmasked (tier-3 §4.7; the review of the Tier 3 MR, 2026-12-25)."""
     try:
-        return LocalResult.model_validate(data)
+        result = LocalResult.model_validate(data)
     except ValidationError as error:
         return [
             f"{'.'.join(str(part) for part in problem['loc']) or 'result'}: {problem['msg']}"
             for problem in error.errors(include_input=False, include_url=False)
         ]
+    problems = [
+        f"findings.{n}: its text holds what looks like {kind}. Report a secret with the category secret, "
+        "or leave the value out of the text"
+        for n, finding in enumerate(result.findings)
+        if not names_a_secret(finding.category)
+        for kind in credential_kinds(_texts(finding))
+    ]
+    reasons = (
+        ("rechecks", [r.reason for r in result.rechecks]),
+        ("judgments", [j.reason for j in result.judgments]),
+    )
+    for where, texts in reasons:
+        problems += [
+            f"{where}.{n}.reason: it holds what looks like {kind}. Leave the value out of the reason"
+            for n, text in enumerate(texts)
+            for kind in credential_kinds(text)
+        ]
+    return problems or result
+
+
+def _texts(finding: CandidateSubmission) -> str:
+    parts = (finding.title, finding.explanation_md, finding.brief, finding.evidence, finding.suggestion,
+             finding.rule_id, finding.component)  # fmt: skip
+    return "\n".join(part for part in parts if part)
 
 
 def label_problems(

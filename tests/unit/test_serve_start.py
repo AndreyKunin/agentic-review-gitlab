@@ -3,6 +3,7 @@ AI_REVIEW_DEFAULTS_FILE once, checks it with its secrets and environment, and re
 A change is a restart (the setup scripts' --upgrade). The service itself (``_run_service``) is replaced by a
 recorder."""
 
+import asyncio
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -189,6 +190,35 @@ async def test_t5_the_tier3_service_serves_the_mcp_endpoint_behind_the_sign_in(
         'Bearer resource_metadata="https://review.example/'
     )
     assert metadata.json()["authorization_servers"] == ["https://gitlab.example"]
+
+
+async def _endless(scope: Any, receive: Any, send: Any) -> None:
+    """An ASGI app whose one response never ends: an agent's MCP stream, held open for its session."""
+    await send(
+        {"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/event-stream")]}
+    )
+    await send({"type": "http.response.body", "body": b": open\n\n", "more_body": True})
+    await asyncio.Event().wait()
+
+
+async def test_u_t3_srv_05_a_stop_does_not_wait_for_an_agents_open_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An agent keeps its MCP stream open for its whole session. A stop waits for open connections only
+    ``SHUTDOWN_GRACE_S``, then closes them: before, it waited until the platform killed the container (Docker
+    Compose: 5 minutes) on every upgrade while any developer had an agent open (found 2026-12-25)."""
+    monkeypatch.setattr(cli, "SHUTDOWN_GRACE_S", 1)
+    server = cli._local_server(_endless, port=0, log_level="warning", host="127.0.0.1")
+    serving = asyncio.create_task(server.serve())
+    async with asyncio.timeout(5):
+        while not server.started:  # noqa: ASYNC110 - uvicorn tells it only by this flag
+            await asyncio.sleep(0.01)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    async with httpx.AsyncClient() as client, client.stream("GET", f"http://127.0.0.1:{port}/mcp") as stream:
+        assert stream.status_code == 200
+        server.should_exit = True  # what SIGTERM does (_serve_until_sigterm)
+        async with asyncio.timeout(5):  # the grace period and a margin, far below the platform's limit
+            await serving
 
 
 def test_u_t3_srv_04_a_tier3_service_outside_its_hardened_container_reads_nothing(

@@ -4,7 +4,8 @@
 
 1. The fingerprint's signature must be the brief's (the client cannot change the MR, the version or the
    fingerprint), and the result's format must hold (``local_validation.py``). Neither needs the lease.
-2. It takes the MR's lease (``mr_lease.py``).
+2. It takes the MR's lease (``mr_lease.py``) and keeps it while it works. The refresh after each GitLab call
+   stops the publish with ``409 version-conflict`` when another change took the lease over.
 3. The version must still be ``N`` and the discussion fingerprint, read again from GitLab, still ``D``:
    otherwise ``409 version-conflict``. The MR must be open (``409 mr-closed``) and its head the reviewed one
    (``409 head-moved``). The rechecks and judgments must name labels of the brief (``422``).
@@ -55,6 +56,7 @@ from ai_review.application.steps.model import (
 from ai_review.application.steps.publish import NoteAttribution, PublishOutcome, publish
 from ai_review.application.steps.replies import people_replies, to_judge
 from ai_review.application.threads import ThreadRules
+from ai_review.domain.credentials import names_a_secret
 from ai_review.domain.findings import FindingState, Severity
 from ai_review.domain.fingerprints import normalise_evidence
 from ai_review.domain.review_state import Requester, ReviewState
@@ -73,6 +75,12 @@ SECRET_EXPLANATION = (
 )
 SECRET_BRIEF = "A secret is committed. Anyone who can read the repository or its history can use it."
 SECRET_FIX = "Remove the secret from the code and rotate it: treat it as leaked."
+# A judgment on a secret's thread is posted with these reasons only (``judgments``), by outcome
+SECRET_REASONS = {
+    "accepted": "The reason given shows that this secret needs no fix.",
+    "disputed": "The secret is still in the code: remove it and rotate it, and treat it as leaked.",
+    "no_claim": "",
+}
 SECRET_TAG_CHARS = 16  # of the signature that stands for the evidence: 64 bits, enough to tell secrets apart
 
 log = logging.getLogger(__name__)
@@ -153,10 +161,11 @@ class LocalApplyService:
             model=_name(submission.model),
         )
         try:
-            snapshot, published = await self._publish(
-                mr, submission, parsed, gitlab, held.version, attribution
-            )
-        except BaseException as error:
+            async with held.kept():  # a slow GitLab request does not let the lease time out
+                snapshot, published = await self._publish(
+                    mr, submission, parsed, gitlab, held.version, attribution
+                )
+        except BaseException as error:  # also the lease taken over: a refresh stops the publish (409)
             if not gitlab.wrote:
                 await held.free()
                 if isinstance(error, GitLabError):
@@ -284,11 +293,12 @@ def engine_result(
 
 
 def masked(submitted: CandidateSubmission, signer: Signer) -> CandidateSubmission:
-    """A finding of the category ``secret`` with nothing the agent wrote (tier-3 §4.7, rule SEC-3): its value
+    """A finding whose category names a secret (``secret``, ``secrets``, ``hardcoded-password``…;
+    ``credentials.names_a_secret``) with nothing the agent wrote (tier-3 §4.7, rule SEC-3): its value
     may be in any text, and a note keeps it and goes out in GitLab's emails. The evidence becomes a tag
     signed with the installation's key, so the same secret keeps its finding and no one without the key can
     test guesses of it against the note. File, line, side and severity stay. Other findings are unchanged."""
-    if submitted.category.strip().casefold() != "secret":
+    if not names_a_secret(submitted.category):
         return submitted
     tag = signer.sign(Purpose.SECRET, submitted.file, normalise_evidence(submitted.evidence))
     return CandidateSubmission(
@@ -310,11 +320,12 @@ def judgments(
 ) -> tuple[ReplyJudgment, ...]:
     """As Tier 2 decides them (``steps/replies.py``): a thread a person resolved without a reply gets
     ``no_reason`` by code; otherwise the agent's verdict — valid: accepted; no_claim in an open thread:
-    no answer; anything else: disputed. A thread without a judgment gets none, and its finding stays open."""
+    no answer; anything else: disputed. A thread without a judgment gets none, and its finding stays open.
+    On a secret's thread the reply carries a fixed text, not the agent's reason (``SECRET_REASONS``)."""
     given = {j.id.strip(): j for j in result.judgments}
     by_finding = {finding_id: label for label, finding_id in judge_labels.items()}
     decided: list[ReplyJudgment] = []
-    for finding_id, _, thread in to_judge(state, threads):
+    for finding_id, tracked, thread in to_judge(state, threads):
         if not people_replies(thread):
             decided.append(ReplyJudgment(id=finding_id, outcome="no_reason"))
             continue
@@ -328,7 +339,9 @@ def judgments(
             if judgment.verdict == "no_claim" and not thread.resolved
             else "disputed"
         )
-        decided.append(ReplyJudgment(id=finding_id, outcome=outcome, reason=judgment.reason.strip()))
+        # the agent reads a secret's value and may quote it: a secret's thread gets a fixed text (rule SEC-3)
+        reason = SECRET_REASONS[outcome] if names_a_secret(tracked.key) else judgment.reason.strip()
+        decided.append(ReplyJudgment(id=finding_id, outcome=outcome, reason=reason))
     return tuple(decided)
 
 

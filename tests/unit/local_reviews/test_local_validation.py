@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from ai_review.application.local_review import LocalResult
+from ai_review.application.local_review import LocalResult, result_schema
 from ai_review.application.local_validation import label_problems, parse_result
 
 FINDING: dict[str, Any] = {
@@ -122,3 +122,59 @@ def test_u_t3_val_14_no_limit_on_the_number_of_findings() -> None:
     many = [FINDING | {"evidence": f"x = {n}"} for n in range(500)]
     parsed = parse_result(result(*many))
     assert isinstance(parsed, LocalResult) and len(parsed.findings) == 500
+
+
+# ── a secret under another category (found by the review of the Tier 3 MR, 2026-12-25) ──
+
+# real-looking values, built here so that the repository's own scan finds none of them literally
+GITLAB_TOKEN = "glpat-" + "x9Y8z7W6v5U4t3S2r1Q0"
+PRIVATE_KEY = "-----BEGIN " + "RSA PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(
+    ("field", "text", "kind"),
+    [
+        ("evidence", f'TOKEN = "{GITLAB_TOKEN}"', "a GitLab token"),
+        ("title", f"The token {GITLAB_TOKEN} is committed", "a GitLab token"),
+        ("suggestion", f"Remove {PRIVATE_KEY} from the file", "a private key"),
+    ],
+)
+def test_u_t3_val_15_a_credential_in_a_finding_of_another_category_is_refused(
+    field: str, text: str, kind: str
+) -> None:
+    """The service cannot know what the agent named the category: a finding that is not reported as a
+    secret, and whose text holds a known credential shape, is refused before anything is published."""
+    problems = parse_result(result(FINDING | {field: text}))
+    assert problems == [
+        f"findings.0: its text holds what looks like {kind}. Report a secret with the category secret, "
+        "or leave the value out of the text"
+    ]
+    assert GITLAB_TOKEN not in str(problems)  # the value is never repeated
+
+
+@pytest.mark.parametrize(
+    "category", ["secret", "Secrets", "hardcoded-secret", "leaked credentials", "api-key"]
+)
+def test_u_t3_val_15_a_credential_in_a_secret_finding_is_accepted_to_be_masked(category: str) -> None:
+    assert isinstance(
+        parse_result(result(FINDING | {"category": category, "evidence": GITLAB_TOKEN})), LocalResult
+    )
+
+
+def test_u_t3_val_16_the_schema_tells_the_agent_to_use_the_category_secret() -> None:
+    schema = result_schema()
+    category = schema["$defs"]["CandidateSubmission"]["properties"]["category"]  # type: ignore[index]
+    assert "secret" in category["description"] and "none of its text" in category["description"]
+
+
+@pytest.mark.parametrize("where", ["rechecks", "judgments"])
+def test_u_t3_val_15_a_credential_in_a_reason_is_refused(where: str) -> None:
+    item = (
+        {"id": "O1", "status": "still_present", "reason": f"It still holds {GITLAB_TOKEN}."}
+        if where == "rechecks"
+        else {"id": "R1", "verdict": "invalid", "reason": f"{GITLAB_TOKEN} is used in production."}
+    )
+    problems = parse_result(result(**{where: [item]}))
+    assert problems == [
+        f"{where}.0.reason: it holds what looks like a GitLab token. Leave the value out of the reason"
+    ]

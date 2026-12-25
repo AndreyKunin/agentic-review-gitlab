@@ -25,7 +25,7 @@ from ai_review.domain.signing import Purpose, Signer
 from ai_review.ports.config import LocalReviewDefaults
 from tests.emulators.gitlab_emu.state import Fault
 from tests.support.fakes import FakeClock
-from tests.support.gitlab_world import BASE, TOKENS, World
+from tests.support.gitlab_world import BASE, TOKENS, World, client_for
 
 SIGNER = Signer(SecretValue("k" * 32))
 DEFAULTS = LocalReviewDefaults(
@@ -63,6 +63,7 @@ class Env:
     gitlab: GitLabClient
     briefs: LocalReviewService
     apply_service: LocalApplyService
+    http: httpx.AsyncClient  # the emulator's API, for acting as another person (client_for)
 
     @property
     def dev(self) -> Any:
@@ -114,6 +115,7 @@ async def env(world: World, tmp_path: Path) -> AsyncIterator[Env]:
                 signer=SIGNER,
                 focus=DEFAULTS.focus,
             ),
+            http=http,
         )
 
 
@@ -240,6 +242,36 @@ async def test_u_t3_apply_02b_a_publish_during_the_brief_makes_it_stale(
     recheck = {"id": first, "status": "fixed", "reason": "Fixed."}
     refused = await env.refused(submission(stale, result={"rechecks": [recheck]}))
     assert (refused.status, refused.name) == (409, "version-conflict")
+
+
+class _TakenOverAfter:
+    """The store, except that another change takes the MR's lease over once the holder has made ``calls``
+    GitLab calls (as after a request that outlasted the time-out on a holder that stopped refreshing)."""
+
+    def __init__(self, inner: SqliteStateStore, calls: int) -> None:
+        self._inner, self._calls = inner, calls
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
+
+    async def refresh_lease(self, mr: Any, change: str) -> bool:
+        self._calls -= 1
+        if self._calls == 0:
+            await self._inner.free_lease(mr, change)
+            assert (await self._inner.take_lease(mr, "chg_other", timedelta(seconds=30))).taken
+        return await self._inner.refresh_lease(mr, change)
+
+
+async def test_u_t3_apply_07b_a_publish_that_lost_its_lease_writes_nothing_more(env: Env) -> None:
+    """Found by the review of the Tier 3 MR (2026-12-25): the refresh's answer was thrown away, so a publish
+    whose lease was taken over went on writing beside the new holder, with the same bot."""
+    brief = await env.brief()
+    env.apply_service.lease = MrLease(_TakenOverAfter(env.store, 2), timedelta(seconds=30))  # type: ignore[arg-type]
+    refused = await env.refused(submission(brief, SQL, NULLS))
+    assert (refused.status, refused.name) == (409, "version-conflict")
+    assert env.notes() == []  # no thread, no summary note
+    assert await env.store.mr_version(env.world.ref) == 0  # the new holder's lease is untouched
+    assert (await env.store.take_lease(env.world.ref, "chg_probe", timedelta(seconds=30))).taken is False
 
 
 # ── U-T3-APPLY-02 to 05, 07: the checks under the lease ──────────────────────
@@ -411,6 +443,42 @@ async def test_u_t3_apply_12b_a_secret_is_posted_and_stored_masked(env: Env) -> 
     (thread,) = await env.gitlab.list_bot_threads(env.world.ref)
     assert "Critical — secret" in thread.body and "rotate" in thread.body
     assert "[REDACTED: secret " in thread.body
+
+
+@pytest.mark.parametrize("category", ["secrets", "Hardcoded-Secret", "leaked credentials", "api-key"])
+async def test_u_t3_apply_12e_a_secret_under_another_category_that_names_one_is_masked(
+    env: Env, category: str
+) -> None:
+    """The category is free text: any one that names a secret is masked like secret (the review of the Tier
+    3 MR, 2026-12-25: only the exact word was masked)."""
+    await env.apply(submission(await env.brief(), SECRET | {"category": category}))
+    notes = env.notes()
+    assert notes and not [n for n in notes if "hunter2" in n]
+    (thread,) = await env.gitlab.list_bot_threads(env.world.ref)
+    assert "Critical — secret" in thread.body and "[REDACTED: secret " in thread.body
+
+
+@pytest.mark.parametrize("verdict", ["valid", "invalid"])
+async def test_u_t3_apply_12f_a_judgment_on_a_secrets_thread_posts_no_reason_of_the_agent(
+    env: Env, verdict: str
+) -> None:
+    """The agent reads the value in its checkout and may quote it in a judgment's reason: on a secret's
+    thread the reply carries a fixed text instead (the review of the Tier 3 MR, 2026-12-25)."""
+    await env.apply(submission(await env.brief(), SECRET))
+    (thread,) = await env.gitlab.list_bot_threads(env.world.ref)
+    dev = client_for(env.http, "dev")
+    await dev.reply_in_discussion(env.world.ref, thread.discussion_id, "this is only a test password")
+    if verdict == "valid":
+        await dev.resolve_discussion(env.world.ref, thread.discussion_id)
+    brief = await env.brief()
+    (judge,) = brief.threads
+    reason = "hunter2-real-value is also used in the production config"
+    judgment = {"id": judge.label, "verdict": verdict, "reason": reason}
+    applied = await env.apply(submission(brief, result={"judgments": [judgment]}))
+    assert applied.replies == 1
+    assert not [n for n in env.notes() if "hunter2" in n]
+    (after,) = await env.gitlab.list_bot_threads(env.world.ref)
+    assert after.replies[-1].body.count("secret") >= 1
 
 
 async def test_u_t3_apply_12c_a_masked_secret_keeps_its_finding_across_reviews(env: Env) -> None:

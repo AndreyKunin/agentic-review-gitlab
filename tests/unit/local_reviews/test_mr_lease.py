@@ -1,6 +1,7 @@
 """U-T3-LEASE, the application's part: waiting for an MR's lease, the takeover, the commit and its fence
 (tier-3 §9, plan T7). A real SQLite store on a fake clock; the waits move the clock instead of sleeping."""
 
+import asyncio
 import inspect
 import logging
 from collections.abc import AsyncIterator, Callable
@@ -126,7 +127,7 @@ async def test_u_t3_lease_06_a_refreshed_lease_keeps_a_waiting_change_out(
 
 async def test_u_t3_lease_07_commit_returns_the_new_version(store: SqliteStateStore, clock: Clock) -> None:
     held = await lease(store, clock).take(MR)
-    assert await held.refresh()
+    await held.refresh()  # still ours: no error
     assert await held.commit() == 1
     assert await store.mr_version(MR) == 1
 
@@ -137,7 +138,6 @@ async def test_u_t3_lease_08_a_stopped_holder_that_comes_back_changes_nothing_an
     stopped = await lease(store, clock, name="chg_a").take(MR)
     clock.value += timedelta(seconds=31)
     taker = await lease(store, clock, name="chg_b").take(MR)
-    assert not await stopped.refresh()
     with (
         caplog.at_level(logging.ERROR, "ai_review.application.mr_lease"),
         pytest.raises(LocalReviewRefused) as refused,
@@ -149,6 +149,46 @@ async def test_u_t3_lease_08_a_stopped_holder_that_comes_back_changes_nothing_an
     assert "was taken over while change chg_a held it" in caplog.text
     assert await store.mr_version(MR) == 0
     assert await taker.commit() == 1
+
+
+async def test_u_t3_lease_13_a_refresh_that_finds_the_lease_taken_over_stops_the_change(
+    store: SqliteStateStore, clock: Clock
+) -> None:
+    """The refresh after each GitLab call is the check before the next one: a change whose lease was taken
+    over must write nothing more (found by the review of the Tier 3 MR, 2026-12-25: its result was thrown
+    away, and both changes wrote with the same bot)."""
+    stopped = await lease(store, clock, name="chg_a").take(MR)
+    clock.value += timedelta(seconds=31)
+    await lease(store, clock, name="chg_b").take(MR)
+    with pytest.raises(LocalReviewRefused) as refused:
+        await stopped.refresh()
+    assert (refused.value.status, refused.value.name) == (409, "version-conflict")
+
+
+async def test_u_t3_lease_14_a_held_lease_is_kept_alive_through_a_request_longer_than_the_time_out(
+    store: SqliteStateStore, clock: Clock
+) -> None:
+    """One GitLab request may take longer than the time-out (three attempts of 30 s each). While a change
+    holds the lease, a timer refreshes it every third of the time-out, so only a change that has stopped is
+    taken over."""
+    beats: list[float] = []
+    six = asyncio.Event()
+
+    async def beat(seconds: float) -> None:  # time passes during the one slow request
+        if len(beats) == 6:
+            six.set()
+            await asyncio.Event().wait()  # the request goes on
+        beats.append(seconds)
+        clock.value += timedelta(seconds=seconds)
+        await asyncio.sleep(0)
+
+    held = await MrLease(store, TIMEOUT, beat=beat, new_change=lambda: "chg_a").take(MR)
+    async with held.kept():
+        await six.wait()
+        assert sum(beats) == 60  # twice the time-out
+        assert not (await store.take_lease(MR, "chg_b", TIMEOUT)).taken
+    assert beats == [10.0] * 6
+    assert await held.commit() == 1
 
 
 async def test_u_t3_lease_09_freeing_leaves_the_version(store: SqliteStateStore, clock: Clock) -> None:
