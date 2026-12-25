@@ -69,7 +69,8 @@ def test_f_t1_03_a_fix_unblocks_and_resolves_the_thread(env: Harness) -> None:
         for d in env.inspect(mr)["discussions"]
         if d["notes"][0]["body"].startswith("<!-- ai-review:summary")
     ]
-    assert note_after == note_before  # the same note, edited
+    # one summary note, posted again at the end of the MR (user decision 2026-12-25: it was edited in place)
+    assert len(note_before) == len(note_after) == 1 and note_after != note_before
 
 
 def test_f_t1_02_a_commit_after_a_clear_gate_is_reviewed(env: Harness) -> None:

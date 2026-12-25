@@ -21,7 +21,7 @@
 ##                            own agents' reviews. Another tier on --upgrade writes a new defaults.yaml (the old
 ##                            one kept as defaults.yaml.bak) and removes the old tier's secrets and webhooks
 ##   --image REF              the reviewer image in your registry and its image tag, e.g.
-##                            registry.example.com/platform/ai-review:1.0.0; it runs pinned by the registry's digest
+##                            registry.example.com/platform/ai-review:1.1.0; it runs pinned by the registry's digest
 ##   --gitlab-url URL         where the service reaches GitLab
 ##   --host NAME              the service's host name for the ingress, e.g. ai-review.example.com
 ##   --tls-secret NAME        a TLS Secret for that host (or let cert-manager make one)

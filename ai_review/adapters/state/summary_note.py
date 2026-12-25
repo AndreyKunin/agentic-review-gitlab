@@ -2,7 +2,8 @@
 
 The state block in the reviewer's summary note is the MR's memory between pipelines. When the note has no
 block, or an unreadable one, the state is rebuilt from the reviewer's threads (their hidden finding details);
-an MR with neither note nor threads has never been reviewed. Saving edits the one summary note in place.
+an MR with neither note nor threads has never been reviewed. Saving posts the note anew at the end of the MR
+and deletes the one before (user decision 2026-12-25).
 """
 
 from ai_review.domain.review_state import (

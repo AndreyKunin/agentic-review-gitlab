@@ -381,23 +381,70 @@ class GitLabClient:
         )
 
     async def find_summary_note(self, mr: MrRef) -> SummaryNote | None:
-        """The reviewer's summary note: written by the bot and carrying the summary marker; else the bot's
-        draft that keeps the state while nothing is open (``hidden``)."""
+        """The reviewer's summary note: written by the bot and carrying the summary marker, the newest when a
+        save stopped between posting the new note and deleting the old one; else the bot's draft that keeps
+        the state while nothing is open (``hidden``)."""
         self._check_project(mr.project_id)
-        bot = await self.bot()
-        notes = await self._pages(self._mr_path(mr) + "/notes", {"sort": "asc", "order_by": "created_at"})
-        for note in notes:
-            if note.get("system") or (note.get("author") or {}).get("username") != bot.username:
-                continue
-            body = note.get("body", "")
-            if SUMMARY_MARKER in body:
-                return SummaryNote(note_id=int(note["id"]), body=body, state=decode_state_block(body))
+        notes = await self._summary_notes(mr)
+        if notes:
+            body = notes[-1].get("body", "")
+            return SummaryNote(note_id=int(notes[-1]["id"]), body=body, state=decode_state_block(body))
         draft = await self._state_draft(mr)
         if draft is not None:
             body = str(draft.get("note") or "")
             state = decode_state_block(body)
             return SummaryNote(note_id=int(draft["id"]), body=body, state=state, hidden=True)
         return None
+
+    async def _summary_notes(self, mr: MrRef) -> list[dict[str, Any]]:
+        """The bot's visible summary notes, oldest first: one, or two after an interrupted save."""
+        bot = await self.bot()
+        notes = await self._pages(self._mr_path(mr) + "/notes", {"sort": "asc", "order_by": "created_at"})
+        return [
+            note
+            for note in notes
+            if not note.get("system")
+            and (note.get("author") or {}).get("username") == bot.username
+            and SUMMARY_MARKER in note.get("body", "")
+        ]
+
+    async def _retire_notes(self, mr: MrRef, notes: list[dict[str, Any]], newest: int | None) -> None:
+        """Take earlier summary notes away: delete them, but a note that people replied under becomes one
+        line pointing at the newest summary note (``newest``; None: nothing is open), without the marker and
+        the state, and its thread is resolved. GitLab 19.6.2 keeps the replies of a deleted note as an
+        unresolved thread, which holds the merge back where all threads must be resolved (probed
+        2026-12-25); the stub keeps what they answered."""
+        if not notes:
+            return
+        discussions = await self._pages(self._mr_path(mr) + "/discussions")
+        by_note = {int(n["id"]): d for d in discussions for n in d.get("notes") or []}
+        stub: str | None = None
+        for note in notes:
+            note_id = int(note["id"])
+            discussion = by_note.get(note_id)
+            replied = discussion is not None and any(
+                int(n["id"]) != note_id and not n.get("system") for n in discussion.get("notes") or []
+            )
+            if not replied:
+                try:
+                    await self._send("DELETE", self._mr_path(mr) + f"/notes/{note_id}")
+                except GitLabError as error:
+                    if error.kind is not GitLabErrorKind.NOT_FOUND:  # gone already: what deleting wants
+                        raise
+                continue
+            assert discussion is not None
+            if stub is None:
+                stub = await self._stub_text(mr, newest)
+            await self._send("PUT", self._mr_path(mr) + f"/notes/{note_id}", json={"body": stub})
+            if discussion.get("resolved") is False:
+                await self.resolve_discussion(mr, str(discussion["id"]))
+
+    async def _stub_text(self, mr: MrRef, newest: int | None) -> str:
+        if newest is None:
+            return "<sub>🤖 AI review: nothing is open now, so there is no summary note.</sub>"
+        web_url = (await self.get_merge_request(mr)).web_url
+        link = f"[the newest summary note]({web_url}#note_{newest})"
+        return f"<sub>🤖 AI review: the summary moved to {link}.</sub>"
 
     async def _state_draft(self, mr: MrRef) -> dict[str, Any] | None:
         """The bot's draft holding the state. Only its author sees a draft (recorded from GitLab 19.6)."""
@@ -477,36 +524,31 @@ class GitLabClient:
     async def upsert_summary_note(
         self, mr: MrRef, body_md: str, state: ReviewState, *, shown: bool = True
     ) -> NoteRef:
-        """Create the summary note, or edit it in place (design §3.6). ``shown=False``: nothing is open, so
-        the note is deleted and the state kept in the bot's draft, which only the bot sees; shown again, the
-        note is posted anew and the draft deleted (user decision 2026-12-09)."""
+        """Post the summary note at the end of the MR and delete the one before (design §3.6; user decision
+        2026-12-25: it was edited in place, and GitLab's pagination hid it among many threads). The new note
+        is posted first, so a save that stops in between leaves two notes and the newest is read; the next
+        save takes both away. An earlier note with replies becomes a resolved stub (``_retire_notes``).
+        ``shown=False``: nothing is open, so the note is taken away and the state kept in the
+        bot's draft, which only the bot sees; shown again, the note is posted anew and the draft deleted (user
+        decision 2026-12-09)."""
         self._check_write()
         body = f"{SUMMARY_MARKER}\n{encode_state_block(state)}\n{body_md}"
-        existing = await self.find_summary_note(mr)
-        visible = existing if existing is not None and not existing.hidden else None
-        draft: dict[str, Any] | None = None
-        if existing is not None and existing.hidden:
-            draft = {"id": existing.note_id}
-        elif visible is not None:  # a draft left by a run that stopped between the two writes
-            draft = await self._state_draft(mr)
+        self._check_project(mr.project_id)
+        visible = await self._summary_notes(mr)
+        draft = await self._state_draft(mr)  # with a visible note: left by a run stopped between two writes
         if not shown:
             if draft is None:
                 data = await self._create_draft(mr, {"note": body})
             else:
                 path = self._mr_path(mr) + f"/draft_notes/{draft['id']}"
                 data = (await self._send("PUT", path, json={"note": body})).json()
-            if visible is not None:  # after the state is safe in the draft
-                await self._send("DELETE", self._mr_path(mr) + f"/notes/{visible.note_id}")
+            await self._retire_notes(mr, visible, None)  # after the state is safe in the draft
             return NoteRef(note_id=int(data["id"]))
-        if visible is None:
-            data = (
-                await self._send("POST", self._mr_path(mr) + "/notes", json={"body": body}, retry=False)
-            ).json()
-        else:
-            data = (
-                await self._send("PUT", self._mr_path(mr) + f"/notes/{visible.note_id}", json={"body": body})
-            ).json()
-        if draft is not None:  # after the state is safe in the note
+        data = (
+            await self._send("POST", self._mr_path(mr) + "/notes", json={"body": body}, retry=False)
+        ).json()
+        await self._retire_notes(mr, visible, int(data["id"]))  # after the state is safe in the new note
+        if draft is not None:
             await self._delete_drafts(mr, [draft])
         return NoteRef(note_id=int(data["id"]))
 

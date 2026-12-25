@@ -7,7 +7,13 @@ import pytest
 
 from ai_review.adapters.gitlab.client import GitLabClient
 from ai_review.domain.fingerprints import FindingId
-from ai_review.domain.review_state import GateState, ReviewState, StateBlockFound, finding_marker
+from ai_review.domain.review_state import (
+    SUMMARY_MARKER,
+    GateState,
+    ReviewState,
+    StateBlockFound,
+    finding_marker,
+)
 from ai_review.ports.gitlab import (
     DEVELOPER,
     MAINTAINER,
@@ -184,14 +190,76 @@ async def test_nothing_to_publish_makes_no_review(gitlab: GitLabClient, world: W
 # ── summary note, threads of people ──────────────────────────────────────────
 
 
-async def test_summary_note_is_created_then_edited_in_place(gitlab: GitLabClient, world: World) -> None:
+async def test_summary_note_is_posted_anew_at_the_end_of_the_mr(gitlab: GitLabClient, world: World) -> None:
+    """Every save posts the note again and deletes the old one, so it is the MR's newest comment and GitLab's
+    pagination does not hide it among many threads (user decision 2026-12-25; it was edited in place)."""
     state = ReviewState(gate=GateState.BLOCKED, gate_sha="a" * 7, last_reviewed_sha="a" * 7, findings={})
     first = await gitlab.upsert_summary_note(world.ref, "### 🤖 AI review — first", state)
+    dev = next(u for u in world.emu.state.users.values() if u.username == "dev")
+    world.emu.state.add_note(world.mr, "a person's comment after the review", dev, individual=True)
     second = await gitlab.upsert_summary_note(world.ref, "### 🤖 AI review — second", ReviewState.empty())
-    assert first.note_id == second.note_id
+    assert first.note_id != second.note_id
+    bodies = [n.body for d in world.mr.discussions for n in d.notes if not n.system]
+    assert bodies[-1].endswith("second") and not [b for b in bodies if b.endswith("first")]
     note = await gitlab.find_summary_note(world.ref)
-    assert note is not None and note.body.endswith("second")
+    assert note is not None and note.note_id == second.note_id
     assert note.state == StateBlockFound(state=ReviewState.empty())
+
+
+async def _replied_summary(http: httpx.AsyncClient, gitlab: GitLabClient, world: World) -> tuple[int, str]:
+    """A summary note a person replied under: its note id and discussion id."""
+    first = await gitlab.upsert_summary_note(world.ref, "### 🤖 AI review — first", ReviewState.empty())
+    (discussion,) = [
+        d
+        for d in await gitlab.list_discussions(world.ref)
+        if any(n.note_id == first.note_id for n in d.notes)
+    ]
+    await client_for(http, "dev").reply_in_discussion(
+        world.ref, discussion.discussion_id, "why is this high?"
+    )
+    return first.note_id, discussion.discussion_id
+
+
+@pytest.mark.parametrize("shown", [True, False])
+async def test_a_summary_note_with_replies_becomes_a_resolved_stub(
+    http: httpx.AsyncClient, gitlab: GitLabClient, world: World, shown: bool
+) -> None:
+    """GitLab 19.6.2 keeps the replies when the note they answer is deleted, as an unresolved thread that
+    holds the merge back (probed 2026-12-25). So a note with replies is not deleted: it becomes one line
+    pointing at the new note, without the summary's marker and state, and its thread is resolved."""
+    old_id, discussion_id = await _replied_summary(http, gitlab, world)
+    new = await gitlab.upsert_summary_note(
+        world.ref, "### 🤖 AI review — second", ReviewState.empty(), shown=shown
+    )
+    (discussion,) = [d for d in world.mr.discussions if d.id == discussion_id]
+    stub, reply = discussion.notes
+    assert stub.id == old_id and SUMMARY_MARKER not in stub.body and "ai-review:state" not in stub.body
+    assert reply.body == "why is this high?" and all(n.resolved for n in discussion.notes)
+    if shown:
+        assert f"#note_{new.note_id}" in stub.body
+        found = await gitlab.find_summary_note(world.ref)
+        assert found is not None and found.note_id == new.note_id and found.body.endswith("second")
+    else:
+        assert "nothing is open" in stub.body.lower()
+    summaries = [n for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == (1 if shown else 0)
+
+
+async def test_a_summary_note_left_by_an_interrupted_save_newest_wins_then_one_is_left(
+    gitlab: GitLabClient, world: World
+) -> None:
+    """A save that stopped after posting the new note and before deleting the old one leaves two: the newest
+    holds the newest state, and the next save leaves one."""
+    await gitlab.upsert_summary_note(world.ref, "old", ReviewState.empty())
+    old = await gitlab.find_summary_note(world.ref)
+    assert old is not None
+    bot = next(u for u in world.emu.state.users.values() if u.username == "ai-review-bot")
+    world.emu.state.add_note(world.mr, old.body.replace("\nold", "\nnew"), bot, individual=True)
+    found = await gitlab.find_summary_note(world.ref)
+    assert found is not None and found.body.endswith("new")
+    await gitlab.upsert_summary_note(world.ref, "third", ReviewState.empty())
+    summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == 1 and summaries[0].endswith("third")
 
 
 async def test_a_persons_comment_with_a_pasted_marker_is_ignored(

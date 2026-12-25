@@ -136,7 +136,7 @@ docker push <reviewer image>:<image tag>
 ```
 
 - `<reviewer image>`: the image's name in your registry, for example `registry.example.com/platform/ai-review`.
-- `<image tag>`: Reviewer version tag, for example `1.0.0`.
+- `<image tag>`: Reviewer version tag, for example `1.1.0`.
 - `--pull` fetches a fresh base image so the latest security fixes are included; `--target runtime` builds the minimal runtime image without build tools.
 
 Log in to the registry first (`docker login <your registry's host>`). Scan the image before you use it, for
@@ -1292,8 +1292,8 @@ Prerequisites: Docker (on Windows, Docker inside a WSL distribution) and GNU mak
    `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`. For example:
 
    ```
-   built ai-review:1.0.0
-   pushed registry.example.com/platform/ai-review:1.0.0
+   built ai-review:1.1.0
+   pushed registry.example.com/platform/ai-review:1.1.0
    ```
 
 That pushed name is the `<reviewer image>:<image tag>` the rest of this README uses. To build a different
@@ -1323,10 +1323,10 @@ The parameters in `.env.local`:
 |---|---|---|
 | `WSL_DISTRO` | Docker targets, on Windows | The WSL distribution with Docker, e.g. `Ubuntu-22.04` |
 | `IMAGE_NAME` | `image*`, deploying targets | The name of the reviewer image, e.g. `ai-review` |
-| `IMAGE_TAG` | `image*`, deploying targets | The image tag of the reviewer image, e.g. `1.0.0` |
+| `IMAGE_TAG` | `image*`, deploying targets | The image tag of the reviewer image, e.g. `1.1.0` |
 | `IMAGE_REGISTRY` | `image-push`, deploying targets | The registry path, e.g. `registry.example.com/platform`. Empty: the local image only |
 | `TRIVY_IMAGE` | `image-scan`, `image-ci` | Trivy's image, e.g. `aquasec/trivy:0.77.0` |
-| `DEPLOY_IMAGE` | deploying targets | The reviewer image to run, e.g. `registry.example.com/platform/ai-review:1.0.0`. Empty: `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, or the local image without a registry |
+| `DEPLOY_IMAGE` | deploying targets | The reviewer image to run, e.g. `registry.example.com/platform/ai-review:1.1.0`. Empty: `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, or the local image without a registry |
 | `SETUP` | `service-*` | The platform: `compose`, `k8s` or `aws` |
 | `SETUP_ARGS` | `service-install`, `service-upgrade` | The script's options besides `--image` and `--tier`, e.g. Tier 2: `--gitlab-url https://gitlab.example.com --adapter openai --model <model id>`; Tier 3: `--gitlab-url https://gitlab.example.com --oauth-group <group> --agents claude-code` |
 | `TIER` | `service-install`, `service-upgrade` | `2` or `3`. Empty: the installed tier, `2` at a first install |

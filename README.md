@@ -170,7 +170,7 @@ Migrating from Tier 1 to Tier 2 requires no changes to individual projects' `.gi
 | **Bot user** | A GitLab user created solely for the reviewer; all review comments are authored by this user. |
 | **Finding** | One problem the reviewer found, with a **severity**: `critical`, `high`, `medium` or `low`. |
 | **Thread** | The comment thread the reviewer opens on the changed line of a finding. |
-| **Summary note** | One comment per MR listing open findings and the review's outcome. Updated on every review and deleted when nothing remains open. |
+| **Summary note** | One comment per MR listing open findings and the review's outcome. Posted again at the end of the MR on every review, replacing the previous one, and deleted when nothing remains open. A previous note with replies stays as one line linking to the new note, its thread resolved. |
 | **Gate** | The reviewer's verdict on the pipeline. **Blocked** means an important finding is still open, failing the review job (`exit 1`). **Clear** means nothing stands in the way. |
 | **Blocking finding** | A finding at or above the severity the project chose (default `high`) that is neither fixed nor accepted ([Disputing a finding or accepting a risk](#c-disputing-a-finding-or-accepting-a-risk)). |
 | **Review range** | The commits analyzed by a review. The first review covers everything from where the MR branch left the target branch; later reviews cover commits pushed since the last review. |
@@ -190,7 +190,7 @@ Because **Tag** has two distinct meanings in GitLab and Docker, this document al
 
 | Term | Meaning |
 |---|---|
-| **Image tag** | The Docker version identifier after : in the image name, for example `1.0.0` in `registry.example.com/platform/ai-review:1.0.0`, indicating which version of the reviewer runs |
+| **Image tag** | The Docker version identifier after : in the image name, for example `1.1.0` in `registry.example.com/platform/ai-review:1.1.0`, indicating which version of the reviewer runs |
 | **Runner tag** | A GitLab runner label used for job routing. The `ai-review` job runs only on runners carrying the runner tag `ai-review`.|
 
 In commands and examples, text inside angle brackets (such as `<reviewer image>` or `<image tag>`) is a placeholder you replace with your own value; everything else is written verbatim. Concrete sample values follow with "for example" where helpful.
@@ -250,7 +250,7 @@ flowchart TB
 
 6. **Judge replies (one small model call, conditional):** Runs only when a human has replied to or resolved a bot thread since the reviewer's last comment there. It determines whether the person's reason holds given the finding, current code, and team rules ([5. Responding to findings](#5-responding-to-findings)).
 
-7. **Publish (code only):** Opens a thread for each qualifying new finding, replies in updated threads (such as `✅ Fixed in …` or `👍 Accepted: …`), resolves or reopens threads, and rewrites (or deletes) the summary note. Everything is posted in one batch so MR participants get a single notification matching a human review, and the open findings set the verdict and CI exit code.
+7. **Publish (code only):** Opens a thread for each qualifying new finding, replies in updated threads (such as `✅ Fixed in …` or `👍 Accepted: …`), resolves or reopens threads, and posts the summary note again at the end of the MR, deleting the previous one (or deletes it). Everything is posted in one batch so MR participants get a single notification matching a human review, and the open findings set the verdict and CI exit code.
 
 Every step's output is saved alongside a fingerprint of its inputs. In Tier 2, a resumed review—or a step re-run with identical inputs—reuses saved outputs rather than paying for the same model calls twice
 

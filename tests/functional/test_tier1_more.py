@@ -46,7 +46,8 @@ def test_f_gate_06_a_push_that_does_not_fix_the_blocker_keeps_blocking(env: Harn
     job = env.run(mr)
     assert job.code == 1 and "re_review" in job.out, job.out
     assert len(env.threads(mr)) == 2  # no duplicate thread
-    assert _summary_ids(env, mr) == note  # the same summary note, edited
+    after = _summary_ids(env, mr)  # one summary note, posted again at the end of the MR (2026-12-25)
+    assert len(note) == len(after) == 1 and after != note
 
 
 def test_f_gate_07_advisory_mode_posts_the_critical_finding_and_passes(env: Harness) -> None:
@@ -111,15 +112,21 @@ def test_f_thr_01_three_findings_three_threads_one_publish(env: Harness) -> None
 
 
 def test_f_thr_06_one_summary_note_across_three_reviews(env: Harness) -> None:
+    # every review posts the note again at the end of the MR and deletes the one before (user decision
+    # 2026-12-25: it was edited in place, and GitLab's pagination hid it among many threads)
     mr = blocked_mr(env)  # review 1
-    note = _summary_ids(env, mr)
+    notes = [_summary_ids(env, mr)]
     env.push(mr, {"services/pipeline/notes.py": "NOTE = 'unrelated'\n"})
     env.scenario(NOTHING_NEW)
     assert env.run(mr).code == 1  # review 2: still blocked
+    notes.append(_summary_ids(env, mr))
     env.push(mr, {"services/pipeline/db.py": BASE_FILES["services/pipeline/db.py"]})
     env.scenario(FIX_SCENARIO)
     assert env.run(mr).code == 0  # review 3: fixed
-    assert _summary_ids(env, mr) == note and len(note) == 1
+    notes.append(_summary_ids(env, mr))
+    assert [len(ids) for ids in notes] == [1, 1, 1] and len({ids[0] for ids in notes}) == 3
+    last = env.inspect(mr)["discussions"][-1]["notes"][0]
+    assert last["id"] == notes[-1][0]  # the MR's newest discussion
     summary = env.summary(mr) or ""  # kept: these jobs run without Secret Detection, and the note warns
     rows = [row for row in summary.splitlines() if row.startswith("|")]
     assert not any(

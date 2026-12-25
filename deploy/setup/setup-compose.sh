@@ -19,7 +19,7 @@
 ##   --tier 2 | 3             Tier 2 (default at install) reviews in the service; Tier 3 publishes the developers'
 ##                            own agents' reviews. Another tier on --upgrade writes a new defaults.yaml (the old
 ##                            one kept as defaults.yaml.bak) and removes the old tier's secrets and webhooks
-##   --image REF              the reviewer image and its image tag, e.g. registry.example.com/platform/ai-review:1.0.0;
+##   --image REF              the reviewer image and its image tag, e.g. registry.example.com/platform/ai-review:1.1.0;
 ##                            it runs pinned by digest (a registry's image is pulled first)
 ##   --gitlab-url URL         where the service reaches GitLab
 ##   --adapter, --model, --verifier-model, --region, --endpoint-host, --context-window
