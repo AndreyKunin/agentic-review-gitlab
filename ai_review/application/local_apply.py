@@ -13,7 +13,8 @@
    attribution (tier-3 §4.10), and every text goes through ``safe_text``. Tier 3 has no gate (tier-3 §8.2):
    the state block records none, and the summary note has no verdict line; a team that wants merges blocked
    turns on GitLab's "All threads must be resolved". The finding ids are computed from file, key and
-   evidence; nothing is redacted, and no Secret Detection report is read (tier-3 §4.7).
+   evidence. A finding of the category ``secret`` is masked first (``masked``): none of the agent's text is
+   posted or stored, and a signed tag stands for its evidence. No Secret Detection report is read (§4.7).
 5. It commits: the version goes to ``N+1`` and the lease is freed in one statement.
 
 Every write to GitLab changes the version: once a request other than GET was sent, the change commits even
@@ -41,6 +42,7 @@ from ai_review.application.local_review import (
 from ai_review.application.local_validation import label_problems, parse_result
 from ai_review.application.mr_lease import MrLease, version_conflict
 from ai_review.application.steps.model import (
+    CandidateSubmission,
     EngineResult,
     FindingData,
     PreparedReview,
@@ -54,6 +56,7 @@ from ai_review.application.steps.publish import NoteAttribution, PublishOutcome,
 from ai_review.application.steps.replies import people_replies, to_judge
 from ai_review.application.threads import ThreadRules
 from ai_review.domain.findings import FindingState, Severity
+from ai_review.domain.fingerprints import normalise_evidence
 from ai_review.domain.review_state import Requester, ReviewState
 from ai_review.domain.signing import Purpose, Signer
 from ai_review.ports.gitlab import BotThread, GitLabError, GitLabErrorKind, GitLabPort, MrRef, MrSnapshot
@@ -61,6 +64,16 @@ from ai_review.ports.state import MrStateStore
 
 SOURCE = "local review"  # FindingData.source of a finding the developer's agent reported
 AGENT_CHARS = 100  # the agent's and the model's names, as the visible line shows them
+
+# A secret the agent found is posted with these texts only (``masked``)
+SECRET_TITLE = "A secret in the code"
+SECRET_EXPLANATION = (
+    "The reviewing agent found a secret here: a key, a token, a password or a connection string. It is not "
+    "shown in this note. Removing it in a later commit does not remove it from the Git history."
+)
+SECRET_BRIEF = "A secret is committed. Anyone who can read the repository or its history can use it."
+SECRET_FIX = "Remove the secret from the code and rotate it: treat it as leaked."
+SECRET_TAG_CHARS = 16  # of the signature that stands for the evidence: 64 bits, enough to tell secrets apart
 
 log = logging.getLogger(__name__)
 
@@ -209,7 +222,7 @@ class LocalApplyService:
         problems = label_problems(result, recheck_labels, judge_labels)
         if problems:
             raise _invalid(problems)
-        engine = engine_result(result, snapshot, state, threads, recheck_labels, judge_labels)
+        engine = engine_result(result, snapshot, state, threads, recheck_labels, judge_labels, self.signer)
         threshold = Severity(result.severity_threshold)
         published = await publish(
             gitlab=gitlab,
@@ -232,14 +245,15 @@ def engine_result(
     threads: list[BotThread],
     recheck_labels: dict[str, Any],
     judge_labels: dict[str, Any],
+    signer: Signer,
 ) -> EngineResult:
     """The parts of an ``EngineResult`` that ``publish`` reads, from the agent's result. Ids are computed
-    (``FindingData.from_submission``); a finding given twice counts once."""
+    (``FindingData.from_submission``), a secret's after it is masked; a finding given twice counts once."""
     refs = snapshot.diff_refs
     assert refs is not None  # refused before as mr-not-ready
     confirmed: dict[str, FindingData] = {}
     for submitted in result.findings:
-        finding = FindingData.from_submission(submitted, SOURCE).model_copy(
+        finding = FindingData.from_submission(masked(submitted, signer), SOURCE).model_copy(
             update={"commit": snapshot.head_sha}
         )
         confirmed.setdefault(finding.id, finding)
@@ -266,6 +280,28 @@ def engine_result(
         usage=UsageData(),
         replies=RepliesResult(judgments=judgments(result, state, threads, judge_labels)),
         unread=tuple(dict.fromkeys(result.unread)),
+    )
+
+
+def masked(submitted: CandidateSubmission, signer: Signer) -> CandidateSubmission:
+    """A finding of the category ``secret`` with nothing the agent wrote (tier-3 §4.7, rule SEC-3): its value
+    may be in any text, and a note keeps it and goes out in GitLab's emails. The evidence becomes a tag
+    signed with the installation's key, so the same secret keeps its finding and no one without the key can
+    test guesses of it against the note. File, line, side and severity stay. Other findings are unchanged."""
+    if submitted.category.strip().casefold() != "secret":
+        return submitted
+    tag = signer.sign(Purpose.SECRET, submitted.file, normalise_evidence(submitted.evidence))
+    return CandidateSubmission(
+        severity=submitted.severity,
+        category="secret",
+        file=submitted.file,
+        line=submitted.line,
+        side=submitted.side,
+        title=SECRET_TITLE,
+        explanation_md=SECRET_EXPLANATION,
+        brief=SECRET_BRIEF,
+        evidence=f"[REDACTED: secret {tag[:SECRET_TAG_CHARS]}]",
+        suggestion=SECRET_FIX,
     )
 
 

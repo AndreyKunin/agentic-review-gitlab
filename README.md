@@ -824,6 +824,8 @@ If a later commit reintroduces a problem previously marked fixed, the reviewer r
 
 GitLab Secret Detection flags values shaped like keys or passwords. AI Code Review turns each real match into a **critical finding** naming the file, line, and rule without ever sending the secret value to the model. Remove the secret from your code and **rotate it immediately**—because it entered Git history, treat it as leaked.
 
+In Tier 3, the developer's agent looks for secrets itself and reports each one as a **critical finding**. Its thread shows only where the secret is and the advice to remove and rotate it: the service never posts or stores the value, nor anything else the agent wrote about it.
+
 Obvious placeholder values are suppressed automatically when they contain markers like `EXAMPLE`, `FAKE`, `DUMMY`, or `TEST`, a run of six sequential or repeated characters (`ABCDEF`, `123456`, `XXXXXX`), a pattern repeated three times (`SECRETSECRETSECRET`), or an inline marker on the line (`# a fake token, placeholder, not a real key`). Suppressed placeholders are counted in the job log (`placeholder secrets not raised: 2`) and omitted from the MR. If real test data does not match those heuristics, reply in its thread as in C..
 
 #### I. Binary files in the change

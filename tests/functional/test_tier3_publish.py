@@ -286,16 +286,20 @@ async def test_f_t3_pub_13_three_hundred_findings_get_three_hundred_threads(loca
     assert len(local.threads(mr)) == 300
 
 
-async def test_f_t3_pub_14_a_secret_is_posted_as_submitted_after_safe_text_only(local: Harness) -> None:
+async def test_f_t3_pub_14_text_is_posted_after_safe_text_and_a_secret_masked(local: Harness) -> None:
     mr = local.mr()
+    commands = SQL | {"explanation_md": "@ops\n/close"}  # a quick action only at the start of a line
     secret = SQL | {
         "category": "secret",
+        "line": 3,
+        "title": "hunter2-real-value",
         "evidence": 'password = "hunter2-real-value"',
-        "explanation_md": "@ops\n/close",  # a quick action only at the start of a line
     }
-    await Agent(local, mr).review(secret)
-    body = local.threads(mr)[0]["notes"][0]["body"]
-    assert 'password = "hunter2-real-value"' in body and "@\u200bops\n&#47;close" in body
+    await Agent(local, mr).review(commands, secret)
+    bodies = [t["notes"][0]["body"] for t in local.threads(mr)]
+    assert any("@\u200bops\n&#47;close" in b for b in bodies)
+    assert any("[REDACTED: secret " in b for b in bodies)
+    assert not [n for d in local.threads(mr) for n in d["notes"] if "hunter2" in n["body"]]
 
 
 @pytest.mark.parametrize(

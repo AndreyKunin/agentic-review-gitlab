@@ -323,21 +323,56 @@ async def test_u_t3_apply_10_gitlab_unavailable_before_writing_503_and_the_same_
 # ── U-T3-APPLY-12 to 15 ──────────────────────────────────────────────────────
 
 
-async def test_u_t3_apply_12_text_is_posted_after_safe_text_only_and_nothing_is_redacted(env: Env) -> None:
-    secret = {
-        "severity": "critical",
-        "category": "secret",
-        "file": "services/pipeline/db.py",
-        "line": 2,
-        "title": "A password in the code",
-        "explanation_md": "/close @alice\nIt is committed.",
-        "brief": "A password is committed.",
-        "evidence": 'password = "hunter2-real-value"',
-    }
-    await env.apply(submission(await env.brief(), secret))
+async def test_u_t3_apply_12_text_is_posted_after_safe_text(env: Env) -> None:
+    commands = SQL | {"explanation_md": "/close @alice\nIt is committed."}
+    await env.apply(submission(await env.brief(), commands))
     (thread,) = await env.gitlab.list_bot_threads(env.world.ref)
-    assert 'password = "hunter2-real-value"' in thread.body  # as submitted: Tier 3 redacts nothing
     assert "&#47;close @\u200balice" in thread.body  # no quick action, no mention
+
+
+SECRET: dict[str, Any] = {
+    "severity": "critical",
+    "category": "secret",
+    "file": "services/pipeline/db.py",
+    "line": 2,
+    "title": "The password hunter2-real-value in the code",
+    "explanation_md": "hunter2-real-value is committed.",
+    "brief": "The password hunter2-real-value is committed.",
+    "evidence": 'password = "hunter2-real-value"',
+    "suggestion": 'password = os.environ["DB_PASSWORD"]  # instead of hunter2-real-value',
+    "rule_id": "hunter2-real-value",
+}
+
+
+async def test_u_t3_apply_12b_a_secret_is_posted_and_stored_masked(env: Env) -> None:
+    applied = await env.apply(submission(await env.brief(), SECRET))
+    assert applied.new_threads == 1
+    notes = env.notes()
+    assert notes and not [n for n in notes if "hunter2" in n]  # threads, the summary note, its state block
+    (thread,) = await env.gitlab.list_bot_threads(env.world.ref)
+    assert "Critical — secret" in thread.body and "rotate" in thread.body
+    assert "[REDACTED: secret " in thread.body
+
+
+async def test_u_t3_apply_12c_a_masked_secret_keeps_its_finding_across_reviews(env: Env) -> None:
+    await env.apply(submission(await env.brief(), SECRET))
+    (first,) = await env.gitlab.list_bot_threads(env.world.ref)
+    again = await env.apply(submission(await env.brief(), SECRET | {"title": "Another title", "line": 3}))
+    assert again.new_threads == 0  # the same secret: the same finding
+    another = SECRET | {"evidence": 'token = "zq9-other"'}
+    other = await env.apply(submission(await env.brief(), SECRET, another))
+    assert other.new_threads == 1  # another secret in the same file: another finding
+    ids = {t.finding_id for t in await env.gitlab.list_bot_threads(env.world.ref)}
+    assert first.finding_id in ids and len(ids) == 2
+
+
+async def test_u_t3_apply_12d_the_mask_is_keyed_by_the_installation(env: Env) -> None:
+    """The tag that stands for the evidence is signed: without the signing key, no one can test guesses of
+    a short password against a posted note."""
+    await env.apply(submission(await env.brief(), {k: v for k, v in SECRET.items() if k != "rule_id"}))
+    (thread,) = await env.gitlab.list_bot_threads(env.world.ref)
+    unkeyed = fingerprint("services/pipeline/db.py", "secret", 'password = "hunter2-real-value"')
+    assert thread.finding_id != unkeyed
 
 
 async def test_u_t3_apply_13_the_mrs_author_publishes_like_anyone(env: Env) -> None:
