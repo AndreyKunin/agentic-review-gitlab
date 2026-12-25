@@ -236,6 +236,24 @@ async def test_hang_fault_never_answers(api: httpx.AsyncClient, control: httpx.A
             await _ask(api)
 
 
+async def test_a_hang_body_holds_the_last_byte_until_released(
+    api: httpx.AsyncClient, control: httpx.AsyncClient
+) -> None:
+    # F-FAIL-11: the review process holds a large answer for as long as the test needs
+    await _scenario(control, {"replies": [{"text": "the whole answer"}]})
+    await _faults(control, {"kind": "hang_body"})
+    asked = asyncio.create_task(_ask(api))
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.05):
+            await asyncio.shield(asked)
+    assert (await control.post("/_emu/release")).status_code == 200
+    answer = await asked
+    assert (
+        answer.status_code == 200 and answer.json()["choices"][0]["message"]["content"] == "the whole answer"
+    )
+    assert (await _ask(api)).status_code == 200  # the fault was used up: the next one answers at once
+
+
 async def test_a_hang_answers_once_released_and_a_later_one_hangs_again(
     api: httpx.AsyncClient, control: httpx.AsyncClient
 ) -> None:

@@ -283,7 +283,12 @@ class LocalReviewService:
         """The brief of ``mr``, or ``LocalReviewRefused``: 404 for an MR that does not exist or cannot be
         seen, 403 for a fork MR, 409 while GitLab prepares a new MR, 503 when GitLab cannot be reached. The
         project's own switches (enabled, external_processing, publish) are in its ai-review-rules.yaml, which
-        the agent reads and applies (tier-3 §1)."""
+        the agent reads and applies (tier-3 §1).
+
+        The version is read first and the discussions before the threads and the state they protect: a
+        publish or a reply that lands while the brief reads then makes the version or the fingerprint stale,
+        and the submit gets ``409 version-conflict`` instead of labels checked against an unseen state."""
+        version = await self.versions.mr_version(mr)
         snapshot = await self._snapshot(mr)
         if snapshot.diff_refs is None:
             raise LocalReviewRefused(
@@ -291,12 +296,11 @@ class LocalReviewService:
             )
         try:
             project = await self.gitlab.get_project(snapshot.target_project_id)
+            discussions = await self.gitlab.list_discussions(mr)
             threads = await self.gitlab.list_bot_threads(mr)
             state = (await self.mr_state.load(mr, threads)).state
-            discussions = await self.gitlab.list_discussions(mr)
         except GitLabError:
             raise _unavailable() from None
-        version = await self.versions.mr_version(mr)
         fingerprint = discussion_fingerprint(discussions)
         return Brief(
             schema_version=RESULT_SCHEMA_VERSION,

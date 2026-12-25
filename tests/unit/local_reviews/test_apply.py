@@ -183,6 +183,65 @@ async def test_a_second_review_rechecks_and_resolves(env: Env) -> None:
     assert thread.resolved and thread.replies[-1].body.startswith("✅ Fixed in")
 
 
+class _After:
+    """Delegates to ``inner``, and runs ``hook`` once after the first call of ``method``."""
+
+    def __init__(self, inner: Any, method: str, hook: Any) -> None:
+        self._inner, self._method, self._hook = inner, method, hook
+
+    def __getattr__(self, name: str) -> Any:
+        attribute = getattr(self._inner, name)
+        if name != self._method or self._hook is None:
+            return attribute
+
+        async def called(*args: Any, **kwargs: Any) -> Any:
+            value = await attribute(*args, **kwargs)
+            hook, self._hook = self._hook, None
+            await hook()
+            return value
+
+        return called
+
+
+@pytest.mark.parametrize(
+    ("reader", "method"),
+    [
+        ("gitlab", "get_project"),
+        ("gitlab", "list_bot_threads"),
+        ("mr_state", "load"),
+        ("gitlab", "list_discussions"),
+        ("versions", "mr_version"),
+    ],
+)
+async def test_u_t3_apply_02b_a_publish_during_the_brief_makes_it_stale(
+    env: Env, reader: str, method: str
+) -> None:
+    """A publish that commits while the brief reads must make the brief's version or fingerprint stale:
+    otherwise its labels (O1, R1) are checked against a state the brief did not show."""
+    await env.apply(submission(await env.brief(), SQL, NULLS))
+
+    async def resolve_the_sql_finding() -> None:
+        other = await env.brief()
+        (sql,) = [f for f in other.open_findings if f.title == SQL["title"]]
+        recheck = {"id": sql.label, "status": "fixed", "reason": "Parameters are bound now."}
+        assert (await env.apply(submission(other, result={"rechecks": [recheck]}))).version == 2
+
+    parts = {"gitlab": env.gitlab, "mr_state": SummaryNoteStore(env.gitlab), "versions": env.store}
+    parts[reader] = _After(parts[reader], method, resolve_the_sql_finding)
+    briefs = LocalReviewService(
+        gitlab=parts["gitlab"],
+        mr_state=parts["mr_state"],
+        defaults=DEFAULTS,
+        signer=SIGNER,
+        versions=parts["versions"],
+    )
+    stale = await briefs.brief(env.world.ref)
+    first = stale.open_findings[0].label
+    recheck = {"id": first, "status": "fixed", "reason": "Fixed."}
+    refused = await env.refused(submission(stale, result={"rechecks": [recheck]}))
+    assert (refused.status, refused.name) == (409, "version-conflict")
+
+
 # ── U-T3-APPLY-02 to 05, 07: the checks under the lease ──────────────────────
 
 

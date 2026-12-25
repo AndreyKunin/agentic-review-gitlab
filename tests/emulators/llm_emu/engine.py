@@ -53,6 +53,7 @@ FaultKind = Literal[
     "invalid_request",
     "slow",
     "hang",
+    "hang_body",  # the answer's body except its last byte, then held like hang
     "malformed_json",
     "invalid_tool_arguments",
 ]

@@ -156,6 +156,10 @@ def test_f_fail_11_a_review_over_its_memory_limit_stops_and_the_other_succeeds(e
     env.start_service(defaults=env.defaults(review_process__max_memory_mb=256))
     try:
         env.scenario({"rules": [first_triage_huge, review, check]})
+        # The supervisor reads a review's memory once a second (design §4.7). Without the hold, a fast machine
+        # took the answer in and dropped it between two reads, and the review ended partial at its output
+        # limit (2026-12-25). The last byte waits, so the review holds all the rest until it is stopped.
+        env.llm_faults({"kind": "hang_body"})
         greedy, fine = env.mr(), env.mr()
         env.hook(greedy)
         env.hook(fine)
