@@ -9,6 +9,10 @@
 4. Edit the one summary note: the open findings, each with its brief, and the hidden state block. With
    nothing open the note is deleted and the state kept in the bot's draft, which only the bot sees.
 
+Tier 3 (tier-3 §4.10) passes a ``NoteAttribution``: every note then ends with the signed marker of the person
+who asked for the change, the summary note shows who that was, and the state block records who raised each
+finding and who last changed its state. Tiers 1 and 2 pass none, and their notes are unchanged.
+
 Repeating the step changes nothing that is already there. Text that comes from the model or the MR is escaped
 before it reaches a note: a line starting with ``/`` would run a GitLab quick action as the bot, ``@name``
 would notify people, and ``<!--`` could fake one of the reviewer's hidden markers. Recorded from GitLab 19.6:
@@ -19,7 +23,7 @@ mentions get a zero-width space after the ``@`` instead.
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ai_review.application.steps.model import ChangedFileData, EngineResult, FindingData
 from ai_review.application.threads import (
@@ -35,11 +39,15 @@ from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import (
     ACCEPTED_MARKER,
     GateState,
+    NoteKind,
+    Requester,
     ReviewState,
     TrackedFinding,
+    attribution_marker,
     encode_finding_details,
     finding_marker,
 )
+from ai_review.domain.signing import Signer
 from ai_review.ports.gitlab import (
     DiffRefs,
     GitLabPort,
@@ -160,14 +168,76 @@ def position(finding: FindingData, files: Sequence[ChangedFileData]) -> LinePosi
     return LinePosition(new_path=finding.file, old_path=old_path, new_line=finding.line)
 
 
-def review_items(plan: ThreadPlan, result: EngineResult) -> list[ReviewItem]:
+@dataclass(frozen=True)
+class NoteAttribution:
+    """Tier 3: who asked for this change, and with what (tier-3 §4.10). ``by.version`` is the version that the
+    change produces. ``agent`` and ``model`` come from the client: they are shown only through ``cell``."""
+
+    signer: Signer
+    by: Requester
+    agent: str | None = None
+    model: str | None = None
+
+    def marker(self, kind: NoteKind, finding_id: FindingId | None) -> str:
+        return attribution_marker(self.signer, kind, finding_id, self.by)
+
+
+def requested_line(attribution: NoteAttribution) -> str:
+    """The summary note's visible line. The zero-width space after ``@`` keeps GitLab from notifying
+    anyone."""
+    tool = ""
+    if attribution.agent:
+        tool = f" with {cell(attribution.agent)}"
+        if attribution.model:
+            tool += f" ({cell(attribution.model)})"
+    elif attribution.model:
+        tool = f" with {cell(attribution.model)}"
+    by = attribution.by
+    who = f"{NO_MENTION}{cell(by.username)}"
+    return f"<sub>Last review requested by {who}{tool}, review version {by.version}.</sub>"
+
+
+def _attributed(
+    body: str, attribution: NoteAttribution | None, kind: NoteKind, finding: FindingId | None
+) -> str:
+    return body if attribution is None else f"{body}\n\n{attribution.marker(kind, finding)}"
+
+
+def review_items(
+    plan: ThreadPlan, result: EngineResult, attribution: NoteAttribution | None = None
+) -> list[ReviewItem]:
     items: list[ReviewItem] = []
     head = result.prepared.head_sha
     for finding in plan.new_threads:
+        finding_id = FindingId(finding.id)
         where = position(finding, result.prepared.changed_files)
-        items.append(NewThread(FindingId(finding.id), thread_body(finding, placed=where is not None), where))
-    items.extend(reply_item(reply, head) for reply in plan.replies)
+        body = _attributed(
+            thread_body(finding, placed=where is not None), attribution, NoteKind.THREAD, finding_id
+        )
+        items.append(NewThread(finding_id, body, where))
+    for reply in plan.replies:
+        item = reply_item(reply, head)
+        items.append(
+            replace(item, body=_attributed(item.body, attribution, NoteKind.REPLY, reply.finding_id))
+        )
     return items
+
+
+def attributed_findings(
+    findings: Mapping[FindingId, TrackedFinding], before: ReviewState | None, user_id: int
+) -> dict[FindingId, TrackedFinding]:
+    """Who raised each finding and who last changed its state (tier-3 §4.10), as GitLab user ids. A finding
+    the MR's state did not have was raised now; a finding whose state changed was changed now."""
+    result: dict[FindingId, TrackedFinding] = {}
+    for finding_id, finding in findings.items():
+        earlier = before.findings.get(finding_id) if before is not None else None
+        if earlier is None:
+            result[finding_id] = replace(finding, raised_by=user_id, changed_by=None)
+        elif earlier.state is not finding.state:
+            result[finding_id] = replace(finding, raised_by=earlier.raised_by, changed_by=user_id)
+        else:
+            result[finding_id] = replace(finding, raised_by=earlier.raised_by, changed_by=earlier.changed_by)
+    return result
 
 
 @dataclass(frozen=True)
@@ -227,7 +297,9 @@ def summary_note(
     files = len(prepared.changed_files)
     added = sum(f.added_lines for f in prepared.changed_files)
     removed = sum(f.removed_lines for f in prepared.changed_files)
-    title = f"### 🤖 AI review — `{head[:7]}` ({files} file{'s' * (files != 1)}, +{added} / -{removed})"
+    title = f"### 🤖 AI review — `{head[:7]}`"
+    if files:  # Tier 3 reads no diff (tier-3 §1), so it has no counts to show
+        title += f" ({files} file{'s' * (files != 1)}, +{added} / -{removed})"
     rows = open_rows(plan)
     if not note_shown(result, plan):
         return f"{title}\n\nNo open issues."  # kept out of sight: only the state needs it
@@ -288,12 +360,13 @@ async def publish(
     gate_sha: str | None = None,
     extras: SummaryExtras = SummaryExtras(),
     decide: GateHook | None = None,
+    attribution: NoteAttribution | None = None,
 ) -> PublishOutcome:
     """Post one review and save the MR's state. Safe to repeat after a crash at any point.
 
     ``decide`` (the gate check) sees the planned findings and returns the gate state, its commit and the
     verdict line for the summary note; without it, ``gate``, ``gate_sha`` and ``extras.verdict`` are used as
-    given.
+    given. ``attribution``: Tier 3 only (tier-3 §4.10).
     """
     threads = await gitlab.list_bot_threads(mr.ref)
     loaded = await store.load(mr.ref, threads)
@@ -310,15 +383,18 @@ async def publish(
     diff_refs = mr.diff_refs or DiffRefs(
         base_sha=prepared.merge_base, start_sha=prepared.target_sha, head_sha=prepared.head_sha
     )
-    published = await gitlab.publish_review(mr.ref, diff_refs, review_items(plan, result))
+    published = await gitlab.publish_review(mr.ref, diff_refs, review_items(plan, result, attribution))
     verdict = extras.verdict
     if decide is not None:
         gate, gate_sha, verdict = decide(plan, loaded)
+    findings = plan.findings
+    if attribution is not None:
+        findings = attributed_findings(findings, loaded.state, attribution.by.user_id)
     state = ReviewState(
         gate=gate,
         gate_sha=gate_sha,
         last_reviewed_sha=prepared.head_sha,
-        findings=plan.findings,
+        findings=findings,
         unread=result.unread,  # read by the next review (user decision 2026-12-09)
         last_reviewed_base=prepared.base_sha,  # where this review's diff began
     )
@@ -328,9 +404,13 @@ async def publish(
             *notes,
             f"<sub>The review state was rebuilt from the threads: {cell(loaded.reason or '')}.</sub>",
         )
+    if attribution is not None:
+        notes = (*notes, requested_line(attribution))
     briefs = {t.finding_id: brief_of(explanation_in(t.body)) for t in threads}
     shown = note_shown(result, plan)
-    body = summary_note(result, plan, SummaryExtras(verdict, notes), briefs)
+    body = _attributed(
+        summary_note(result, plan, SummaryExtras(verdict, notes), briefs), attribution, NoteKind.SUMMARY, None
+    )
     await store.save(mr.ref, body, state, shown=shown)
     return PublishOutcome(
         plan=plan, state=state, loaded=loaded, moved_to_mr=published.moved_to_mr, shown=shown

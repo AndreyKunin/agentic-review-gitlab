@@ -19,6 +19,7 @@ import yaml
 MAX_FILE_BYTES = 256 * 1024
 MAX_DEPTH = 32
 BUILTIN_DEFAULTS_SOURCE = "built-in defaults.yaml"
+BUILTIN_LOCAL_DEFAULTS_SOURCE = "built-in Tier 3 defaults.yaml"
 
 type FieldPath = tuple[str | int, ...]
 
@@ -185,3 +186,13 @@ def builtin_defaults_text() -> str:
 def builtin_defaults() -> LoadedYaml:
     """The defaults.yaml template shipped in the image (design §4.6): it chooses no model."""
     return parse_text(builtin_defaults_text().encode(), BUILTIN_DEFAULTS_SOURCE)
+
+
+def builtin_local_defaults_text() -> str:
+    """The Tier 3 defaults.yaml template shipped in the image, as text (comments included)."""
+    return resources.files("ai_review.adapters.config").joinpath("local-defaults.yaml").read_bytes().decode()
+
+
+def builtin_local_defaults() -> LoadedYaml:
+    """The Tier 3 defaults.yaml template (tier-3 §14): local_reviews without the GitLab client id."""
+    return parse_text(builtin_local_defaults_text().encode(), BUILTIN_LOCAL_DEFAULTS_SOURCE)

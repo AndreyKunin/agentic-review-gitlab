@@ -1,19 +1,45 @@
-# Shared by setup-compose.sh, setup-k8s.sh and setup-aws.sh (INSTALL.md "Install Tier 2"); not run by itself.
-# Each script defines platform_option, platform_install, platform_upgrade, platform_uninstall and
-# platform_secret, then calls main "$@".
+# Shared by setup-compose.sh, setup-k8s.sh and setup-aws.sh (INSTALL.md "Install Tier 2", "Install Tier 3");
+# not run by itself. Each script defines platform_option, platform_install, platform_upgrade, platform_uninstall
+# and platform_secret, then calls main "$@".
+#
+# The tier is the one given (--tier 2 or 3), else the one installed, else 2 (user decision 2026-12-24). An
+# upgrade to the other tier writes a new defaults.yaml from the image's template (the old one is kept as
+# defaults.yaml.bak), and removes what only the old tier used: its secrets, and Tier 2's comment webhooks.
+# GitLab's CI/CD variables are never touched.
 set -eu
 
 CONFIG_DIR=/opt/ai-review            # fixed: the golden defaults.yaml and the files the scripts manage
 DEFAULTS=$CONFIG_DIR/defaults.yaml   # the installation's settings; never deleted by the scripts
 SETTINGS=$CONFIG_DIR/setup.env       # what --install was given, reused by --upgrade and --uninstall; no secrets
 DEPLOY=$(cd "$(dirname "$0")/.." && pwd)   # deploy/: setup/, compose/, helm/ai-review/
-SECRET_NAMES="GITLAB_API_TOKEN GITLAB_READ_TOKEN GITLAB_WEBHOOK_SECRET AI_REVIEW_MODEL_API_KEY"
+TIER2_SECRETS="GITLAB_READ_TOKEN GITLAB_WEBHOOK_SECRET AI_REVIEW_MODEL_API_KEY"   # besides GITLAB_API_TOKEN
+TIER3_SECRETS="AI_REVIEW_SIGNING_KEY"
 
-ACTION= IMAGE= GITLAB_URL= SERVICE_URL= WEBHOOK_GROUP= ENVS=
-ADAPTER= MODEL= VERIFIER_MODEL= REGION= ENDPOINT_HOST= CONTEXT_WINDOW=
+ACTION= IMAGE= GITLAB_URL= SERVICE_URL= WEBHOOK_GROUP= ENVS= TIER= CURRENT= CHANGED= GROUP_GIVEN=
+ADAPTER= MODEL= VERIFIER_MODEL= REGION= ENDPOINT_HOST= CONTEXT_WINDOW= CLIENT_ID=
+OAUTH_GROUP= AGENTS= OAUTH_APP= CALLBACKS=  # Tier 3: the group's OAuth application, for these agents
+AGENT= PROJECT= APPROVAL= PRIVATE_NETWORK=
+LOCAL_IMAGES=  # yes: the platform runs an image of this machine that is in no registry (Docker Compose)
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 2; }
+
+# the last line of every action says whether it finished: "done: …", or "stopped: …" after any failure; a
+# listing (--agent-pack list) prints only its list
+CLEANUP= DONE= LISTING=
+finish() {
+    status=$?
+    [ -z "$CLEANUP" ] || eval "$CLEANUP"
+    if [ -n "$ACTION" ]; then
+        if [ "$status" = 0 ]; then
+            [ -n "$LISTING" ] || say "done: $DONE"
+        else
+            say "stopped: --$ACTION did not finish (the error is above)"
+        fi
+    fi
+    exit "$status"
+}
+trap finish EXIT
 need() { for c in "$@"; do command -v "$c" >/dev/null 2>&1 || die "$c is not installed"; done; }
 usage() { sed -n 's/^## \{0,1\}//p' "${AI_REVIEW_USAGE:-$0}"; exit "${1:-2}"; }
 
@@ -31,19 +57,27 @@ quote() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
 parse() {
     while [ $# -gt 0 ]; do
         case $1 in
-        --install | --upgrade | --uninstall)
-            [ -z "$ACTION" ] || die "give one of --install, --upgrade, --uninstall"
+        --install | --upgrade | --uninstall | --verify)
+            [ -z "$ACTION" ] || die "give one of --install, --upgrade, --uninstall, --verify, --agent-pack"
             ACTION=${1#--} ;;
+        --approval) APPROVAL=1 ;;
+        --private-network) PRIVATE_NETWORK=1 ;;
         -h | --help) usage 0 ;;
         *)
             [ $# -ge 2 ] && [ -n "$2" ] || die "$1 needs a value (--help lists the options)"
             case $1 in
+            --agent-pack)
+                [ -z "$ACTION" ] || die "give one of --install, --upgrade, --uninstall, --verify, --agent-pack"
+                ACTION=agent-pack AGENT=$2 ;;
+            --project) PROJECT=$2 ;;
             --image) IMAGE=$2 ;;
             --gitlab-url) GITLAB_URL=$2 ;;
             --service-url) SERVICE_URL=$2 ;;
-            --webhook-group) WEBHOOK_GROUP=$2 ;;
-            --env) case $2 in *=*) ENVS="$ENVS$2
-" ;; *) die "--env takes NAME=value" ;; esac ;;
+            --webhook-group) WEBHOOK_GROUP=$2 GROUP_GIVEN=1 ;;
+            --tier) TIER=$2 ;;
+            --oauth-group) OAUTH_GROUP=$2 ;;
+            --agents) AGENTS=$(printf %s "$2" | tr ',' ' ' | tr -s ' ' | sed 's/^ //; s/ $//') ;;
+            --env) case $2 in *=*) add_env "$2" ;; *) die "--env takes NAME=value" ;; esac ;;
             --adapter) ADAPTER=$2 ;;
             --model) MODEL=$2 ;;
             --verifier-model) VERIFIER_MODEL=$2 ;;
@@ -59,11 +93,20 @@ parse() {
     [ -n "$ACTION" ] || usage
 }
 
+# --env NAME=value: one line each (setup.env keeps no line break after the last: a command substitution strips
+# it), a NAME given again replaces its value
+add_env() {
+    kept=$(printf '%s\n' "$ENVS" | grep -v "^${1%%=*}=" | grep -v '^$' || true)
+    ENVS="${kept:+$kept
+}$1"
+}
+
 # what --install was given: read before the options (they win), written after a successful install or upgrade
 load_settings() { [ ! -f "$SETTINGS" ] || . "$SETTINGS"; }
 save_settings() {
     : >"$SETTINGS"
-    for name in IMAGE GITLAB_URL SERVICE_URL WEBHOOK_GROUP ENVS $PLATFORM_SETTINGS; do
+    for name in TIER IMAGE GITLAB_URL SERVICE_URL WEBHOOK_GROUP ENVS OAUTH_GROUP AGENTS OAUTH_APP CALLBACKS \
+        $PLATFORM_SETTINGS; do
         eval "value=\${$name-}"
         printf '%s=%s\n' "$name" "$(quote "$value")" >>"$SETTINGS"
     done
@@ -81,22 +124,34 @@ config_dir() {
     chmod 0700 "$CONFIG_DIR"
 }
 
-# install: write defaults.yaml from the image's template, unless it exists and is kept
+# install: write the tier's defaults.yaml from the image's template, unless it exists and is kept;
+# a tier change (replace): the old file is kept as defaults.yaml.bak and a new one is written
 write_defaults() {
-    if [ -f "$DEFAULTS" ] && ! ask "$DEFAULTS exists. Replace it with a new one from the image's template?"; then
-        say "keeping $DEFAULTS"
-        return 0
+    if [ -f "$DEFAULTS" ]; then
+        if [ "${1-}" = replace ]; then
+            cp "$DEFAULTS" "$DEFAULTS.bak"
+            say "the Tier $CURRENT settings are kept in $DEFAULTS.bak"
+        elif ! ask "$DEFAULTS exists. Replace it with a new one from the image's template?"; then
+            say "keeping $DEFAULTS"
+            [ "$TIER" = 2 ] || oauth_app "$DEFAULTS"  # its callback ports
+            return 0
+        fi
     fi
-    [ -n "$ADAPTER" ] && [ -n "$MODEL" ] || die "--adapter and --model are needed to write $DEFAULTS"
-    set -- --adapter "$ADAPTER" --model "$MODEL"
-    [ -z "$VERIFIER_MODEL" ] || set -- "$@" --verifier-model "$VERIFIER_MODEL"
-    [ -z "$REGION" ] || set -- "$@" --region "$REGION"
-    [ -z "$ENDPOINT_HOST" ] || set -- "$@" --endpoint-host "$ENDPOINT_HOST"
-    [ -z "$CONTEXT_WINDOW" ] || set -- "$@" --context-window "$CONTEXT_WINDOW"
+    if [ "$TIER" = 3 ]; then
+        set -- --gitlab-client-id pending  # the application's, once it is made from the file's callback ports
+    else
+        [ -n "$ADAPTER" ] && [ -n "$MODEL" ] || die "--adapter and --model are needed to write the Tier 2 $DEFAULTS"
+        set -- --adapter "$ADAPTER" --model "$MODEL"
+        [ -z "$VERIFIER_MODEL" ] || set -- "$@" --verifier-model "$VERIFIER_MODEL"
+        [ -z "$REGION" ] || set -- "$@" --region "$REGION"
+        [ -z "$ENDPOINT_HOST" ] || set -- "$@" --endpoint-host "$ENDPOINT_HOST"
+        [ -z "$CONTEXT_WINDOW" ] || set -- "$@" --context-window "$CONTEXT_WINDOW"
+    fi
     rm -f "$CONFIG_DIR/defaults.yaml.new"
     docker run --rm --user "$(id -u):$(id -g)" -v "$CONFIG_DIR:/out" "$IMAGE" \
-        ai-review config init "$@" --output /out/defaults.yaml.new >&2
+        ai-review config init "$@" --output /out/defaults.yaml.new >/dev/null
     platform_defaults "$CONFIG_DIR/defaults.yaml.new"
+    [ "$TIER" = 2 ] || oauth_app "$CONFIG_DIR/defaults.yaml.new"
     mv "$CONFIG_DIR/defaults.yaml.new" "$DEFAULTS"
     say "wrote $DEFAULTS: change it there, then run --upgrade"
 }
@@ -105,22 +160,186 @@ check_defaults() {
     [ -f "$DEFAULTS" ] || die "$DEFAULTS is missing: run --install first"
     docker run --rm -v "$DEFAULTS:/defaults.yaml:ro" "$IMAGE" ai-review config validate /defaults.yaml >&2 ||
         die "$DEFAULTS is not valid (above)"
+    written=2  # a Tier 3 file has local_reviews (tier-3 §14)
+    ! grep -q '^local_reviews:' "$DEFAULTS" || written=3
+    [ "$written" = "$TIER" ] || die "$DEFAULTS is a Tier $written file, but the tier is $TIER"
+}
+
+# ── the image ────────────────────────────────────────────────────────────────
+
+# --image <reviewer image>:<image tag> runs pinned by its registry's SHA-256 digest, so exactly that build runs: an
+# image tag pushed again changes nothing until the next --upgrade. An image in a registry is pulled first (a tag
+# pushed again is seen); one only on this machine runs by its tag where the platform allows it (Docker Compose).
+pin_image() {
+    case $IMAGE in *@sha256:*) return 0 ;; esac
+    repository=$IMAGE
+    case ${IMAGE##*/} in *:*) repository=${IMAGE%:*} ;; esac
+    registry=
+    case $IMAGE in */*) case ${IMAGE%%/*} in *.* | *:* | localhost) registry=${IMAGE%%/*} ;; esac ;; esac
+    if [ -n "$registry" ]; then
+        docker pull --quiet "$IMAGE" >/dev/null || die "cannot pull $IMAGE from $registry (docker login $registry?)"
+    else
+        docker image inspect "$IMAGE" >/dev/null 2>&1 || die "$IMAGE is not on this machine: build it, or give its name in your registry"
+    fi
+    for pinned in $(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE"); do
+        case $pinned in "$repository"@sha256:*) IMAGE=$pinned; say "the image: $IMAGE"; return 0 ;; esac
+    done
+    [ "$LOCAL_IMAGES" = yes ] || die "$IMAGE is in no registry: push it to your registry and give its name there"
+    say "the image: $IMAGE, only on this machine (in no registry)"
+}
+
+# ── Tier 3: the GitLab OAuth application, the agent packs ─────────────────────
+
+service_url() { printf '%s' "${SERVICE_URL:-https://${HOST-}}"; }  # Kubernetes: https://HOST by default
+
+image() {  # the reviewer image's own commands; plain HTTP only where --env allowed it (tests)
+    if plain_http; then docker run --rm -e AI_REVIEW_ALLOW_PLAIN_HTTP=1 "$@"; else docker run --rm "$@"; fi
+}
+
+plain_http() { case $ENVS in *AI_REVIEW_ALLOW_PLAIN_HTTP=1*) return 0 ;; *) return 1 ;; esac; }
+
+# Tier 3 accepts only HTTPS: an http:// address is stopped before anything changes, unless plain HTTP is allowed (tests)
+https_only() {
+    [ "$TIER" = 3 ] || return 0
+    case $(service_url) in https://*) return 0 ;; esac
+    plain_http || die "Tier 3 accepts only HTTPS, but the service's address is $(service_url):" \
+        "give --service-url https://<the service's host name> (your TLS proxy), or, for a test installation only," \
+        "--env AI_REVIEW_ALLOW_PLAIN_HTTP=1"
+}
+
+# the coding agents the installation serves: --agents, else asked, from the agents with a pack
+agent_rows() { image "$IMAGE" ai-review agent-pack list | awk -F '\t' '$3 == "supported" { print $1 "\t" $2 }'; }
+choose_agents() {
+    rows=$(agent_rows)
+    if [ -z "$AGENTS" ] && [ -t 0 ]; then
+        say "The coding agents your developers use (--agents, comma-separated):"
+        printf '%s\n' "$rows" | awk -F '\t' '{ printf "  %-16s %s\n", $1, $2 }' >&2
+        AGENTS=$(asked "Agents" | tr ',' ' ' | tr -s ' ' | sed 's/^ //; s/ $//')
+    fi
+    [ -n "$AGENTS" ] || die "--agents is required in Tier 3: $(printf '%s\n' "$rows" | cut -f1 | paste -sd, -)"
+    for agent in $AGENTS; do
+        printf '%s\n' "$rows" | cut -f1 | grep -qx "$agent" ||
+            die "$agent is not an agent the setup script knows: $(printf '%s\n' "$rows" | cut -f1 | paste -sd, -)"
+    done
+}
+agent_titles() {
+    rows=$(agent_rows) titles=
+    for agent in $AGENTS; do
+        titles="${titles:+$titles, }$(printf '%s\n' "$rows" | awk -F '\t' -v id="$agent" '$1 == id { print $2 }')"
+    done
+    printf '%s' "$titles"
+}
+
+choose_oauth_group() {
+    [ -n "$OAUTH_GROUP" ] || [ ! -t 0 ] ||
+        OAUTH_GROUP=$(asked "GitLab group that owns the OAuth application your developers sign in with (--oauth-group)")
+    [ -n "$OAUTH_GROUP" ] || die "--oauth-group is required in Tier 3: the GitLab group that owns the OAuth application"
+}
+
+owner_token() {
+    [ -n "${GITLAB_OWNER_TOKEN-}" ] ||
+        GITLAB_OWNER_TOKEN=$(typed "Your own GitLab token, Owner of the group $OAUTH_GROUP (scope api)")
+    [ -n "$GITLAB_OWNER_TOKEN" ] || die "GITLAB_OWNER_TOKEN is required for the group's OAuth application"
+}
+
+oauth_helper() {  # create | delete, in the image, with the owner's token (never stored)
+    GITLAB_OWNER_TOKEN=$GITLAB_OWNER_TOKEN docker run --rm -i --network host -e GITLAB_OWNER_TOKEN \
+        -e GITLAB_URL="$GITLAB_URL" -e GROUP="$OAUTH_GROUP" -e NAME="$1" -e REDIRECTS="$2" -e APP_ID="$OAUTH_APP" \
+        "$IMAGE" python - "$3" <"$DEPLOY/setup/oauth_app.py"
+}
+
+# The group's OAuth application lists the callback addresses of the agents and of the settings file $1's
+# callback ports. Made when there is none, made anew when they changed (GitLab cannot change them), and the
+# file is given its Application ID; nothing happens while they are the same.
+oauth_app() {
+    redirects=$(image -v "$1:/defaults.yaml:ro" "$IMAGE" ai-review agent-pack redirect-uris \
+        --defaults /defaults.yaml --service-url "$(service_url)" $(for a in $AGENTS; do printf ' --agent %s' "$a"; done)) ||
+        die "the callback addresses of $AGENTS could not be worked out (above)"
+    wanted=$(printf '%s' "$redirects" | tr '\n' ' ')
+    if [ -n "$OAUTH_APP" ] && [ "$wanted" = "$CALLBACKS" ]; then
+        CLIENT_ID=$(sed -n 's/^    gitlab_client_id: "\{0,1\}\([^" ]*\).*/\1/p' "$DEFAULTS")  # the file in use
+        set_client_id "$1"
+        return 0
+    fi
+    owner_token
+    name="AI Review ($(service_url | sed 's|^[a-z]*://||; s|/.*||'))"
+    replaced=
+    if [ -n "$OAUTH_APP" ]; then oauth_helper "" "" delete; replaced=1; fi
+    created=$(oauth_helper "$name" "$redirects" create) || die "the GitLab OAuth application was not made (above)"
+    OAUTH_APP=${created%% *} CLIENT_ID=${created#* } CALLBACKS=$wanted
+    set_client_id "$1"
+    say "configured the GitLab OAuth application \"$name\" in the group $OAUTH_GROUP, for $(agent_titles)"
+    [ -z "$replaced" ] || say "its Application ID is new: write the agent packs of your projects again (--agent-pack)"
+}
+
+set_client_id() {
+    sed -i "s|^    gitlab_client_id:.*|    gitlab_client_id: \"$CLIENT_ID\"   # the Application ID of the group's GitLab OAuth application, written by the setup script|" "$1"
+}
+
+remove_oauth_app() {  # a move to Tier 2, or an uninstall of Tier 3
+    [ -n "$OAUTH_APP" ] || return 0
+    owner_token
+    oauth_helper "" "" delete || die "the GitLab OAuth application was not removed (above)"
+    say "removed the GitLab OAuth application of the group $OAUTH_GROUP"
+    OAUTH_GROUP= AGENTS= OAUTH_APP= CALLBACKS=
+}
+
+agent_pack() {
+    [ "$TIER" = 3 ] || die "agent packs are for Tier 3; this installation is Tier $TIER"
+    if [ "$AGENT" = list ]; then  # the values of --agent-pack, and their agents
+        rows=$(agent_rows)
+        for agent in $AGENTS; do
+            printf '%s\n' "$rows" | awk -F '\t' -v id="$agent" '$1 == id { printf "%-16s %s\n", $1, $2 }'
+        done
+        LISTING=1
+        return 0
+    fi
+    printf ' %s ' "$AGENTS" | grep -q " $AGENT " || die "$AGENT is not an agent of this installation ($AGENTS):" \
+        "add it with --upgrade --agents $(printf %s "$AGENTS" | tr ' ' ','),$AGENT"
+    [ -n "$PROJECT" ] || die "--agent-pack needs --project, your project's folder"
+    [ -d "$PROJECT" ] || die "$PROJECT is not a folder"
+    set -- --agent "$AGENT" --output /project --service-url "$(service_url)" --defaults /defaults.yaml
+    [ -z "$APPROVAL" ] || set -- "$@" --approval
+    [ -z "$PRIVATE_NETWORK" ] || set -- "$@" --private-network
+    image --user "$(id -u):$(id -g)" -v "$(cd "$PROJECT" && pwd):/project" -v "$DEFAULTS:/defaults.yaml:ro" \
+        "$IMAGE" ai-review agent-pack write "$@"
+}
+
+# the service, as GitLab, the CI jobs and the agents reach it: ready, and in Tier 3 where its agents sign in
+verify() {
+    image -i --network host -e SERVICE_URL="$(service_url)" -e GITLAB_URL="$GITLAB_URL" -e TIER="$TIER" \
+        -v "$DEFAULTS:/defaults.yaml:ro" "$IMAGE" python - /defaults.yaml <"$DEPLOY/setup/verify.py" >&2 ||
+        die "the service at $(service_url) does not answer as it should (above)"
 }
 
 # ── secrets: from the environment, else typed (install only), never on the command line ──
 
-# install: every secret, typed when not in the environment; upgrade: only those in the environment
+tier_secrets() { if [ "$1" = 3 ]; then printf '%s' "$TIER3_SECRETS"; else printf '%s' "$TIER2_SECRETS"; fi; }
+random_secret() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }  # 32 random bytes, 64 hex characters
+
+# install, or a move to the other tier: every secret the tier needs, typed when not in the environment, the
+# generated ones made; otherwise only those in the environment. DROPPED: the old tier's, on a move.
 collect_secrets() {
     if [ "$ACTION" = install ]; then
         [ -n "${GITLAB_API_TOKEN-}" ] || GITLAB_API_TOKEN=$(typed "GitLab token of the bot user (scope api)")
         [ -n "$GITLAB_API_TOKEN" ] || die "GITLAB_API_TOKEN is required"
-        [ -n "${AI_REVIEW_MODEL_API_KEY-}" ] ||
-            AI_REVIEW_MODEL_API_KEY=$(typed "Model provider's API key (empty: Bedrock, Vertex AI, Entra ID)")
-        [ -n "${GITLAB_WEBHOOK_SECRET-}" ] ||
-            GITLAB_WEBHOOK_SECRET=$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')
     fi
+    if [ "$ACTION" = install ] || [ -n "$CHANGED" ]; then
+        if [ "$TIER" = 3 ]; then
+            # the stored key is kept: a new one would no longer verify the attribution markers in GitLab
+            [ -n "${AI_REVIEW_SIGNING_KEY-}" ] ||
+                AI_REVIEW_SIGNING_KEY=$(platform_secret AI_REVIEW_SIGNING_KEY 2>/dev/null || true)
+            [ -n "$AI_REVIEW_SIGNING_KEY" ] || AI_REVIEW_SIGNING_KEY=$(random_secret)
+        else
+            [ -n "${AI_REVIEW_MODEL_API_KEY-}" ] ||
+                AI_REVIEW_MODEL_API_KEY=$(typed "Model provider's API key (empty: Bedrock, Vertex AI, Entra ID)")
+            [ -n "${GITLAB_WEBHOOK_SECRET-}" ] || GITLAB_WEBHOOK_SECRET=$(random_secret)
+        fi
+    fi
+    DROPPED=
+    [ -z "$CHANGED" ] || DROPPED=$(tier_secrets "$CURRENT")
     SECRETS=
-    for name in $SECRET_NAMES; do
+    for name in GITLAB_API_TOKEN $(tier_secrets "$TIER"); do
         eval "value=\${$name-}"
         [ -z "$value" ] || SECRETS="$SECRETS$name=$value
 "
@@ -150,7 +369,7 @@ merge_lines() {
     (
         umask 077
         [ -f "$target" ] || : >"$target"
-        printf '%s' "$2" | while IFS= read -r line; do
+        printf '%s\n' "$2" | while IFS= read -r line; do
             [ -n "$line" ] || continue
             grep -v "^${line%%=*}=" "$target" >"$target.tmp" || true
             printf '%s\n' "$line" >>"$target.tmp"
@@ -158,6 +377,19 @@ merge_lines() {
         done
     )
     chmod 0600 "$target"
+}
+
+# the NAME= lines of the names $2 are removed from the file $1 (mode 0600, also while it is written)
+drop_lines() {
+    [ -f "$1" ] || return 0
+    (
+        umask 077
+        for name in $2; do
+            grep -v "^$name=" "$1" >"$1.tmp" || true
+            mv "$1.tmp" "$1"
+        done
+    )
+    chmod 0600 "$1"
 }
 
 # ── webhooks for /ai-review comments (with a maintainer's own token, never stored) ──
@@ -178,37 +410,78 @@ webhooks() {  # add | remove
 
 # ── main ─────────────────────────────────────────────────────────────────────
 
+# the tier: given, else installed (setup.env; one written before tiers were chosen is Tier 2), else 2
+choose_tier() {
+    if [ -f "$SETTINGS" ]; then CURRENT=${CURRENT:-2}; fi
+    [ -n "$TIER" ] || TIER=${CURRENT:-2}
+    case $TIER in 2 | 3) ;; *) die "--tier is 2 or 3" ;; esac
+    if [ -n "$CURRENT" ] && [ "$CURRENT" != "$TIER" ]; then
+        [ "$ACTION" = upgrade ] || die "this installation is Tier $CURRENT: change the tier with --upgrade --tier $TIER"
+        CHANGED=1
+    fi
+    [ "$TIER" = 2 ] || [ -z "$GROUP_GIVEN" ] || die "--webhook-group is for Tier 2: Tier 3 has no comment webhooks"
+}
+
 main() {
     load_settings
+    CURRENT=$TIER TIER=
     parse "$@"
     need docker $PLATFORM_COMMANDS
+    choose_tier
+    case $ACTION in install | upgrade) [ -z "$IMAGE" ] || pin_image ;; esac
+    if [ "$TIER" = 3 ] && plain_http; then
+        case $ACTION in install | upgrade) say "a test installation: plain HTTP is accepted (AI_REVIEW_ALLOW_PLAIN_HTTP=1), never in production" ;; esac
+    fi
     case $ACTION in
     install)
         [ -n "$IMAGE" ] && [ -n "$GITLAB_URL" ] || die "--install needs --image and --gitlab-url"
         [ -n "$SERVICE_URL" ] || [ -n "${HOST-}" ] ||  # Kubernetes: https://HOST
-            SERVICE_URL=$(asked "The service's address for GitLab and the CI jobs, e.g. https://ai-review.example.com")
+            SERVICE_URL=$(asked "The service's address for GitLab and the developers' agents, e.g. https://ai-review.example.com")
         [ -n "$SERVICE_URL" ] || [ -n "${HOST-}" ] || die "--service-url is required"
-        [ -n "$WEBHOOK_GROUP" ] ||
+        https_only
+        [ "$TIER" = 3 ] || [ -n "$WEBHOOK_GROUP" ] ||
             WEBHOOK_GROUP=$(asked "GitLab group whose projects get the /ai-review comment webhooks (empty: none)")
+        [ "$TIER" = 2 ] || { choose_oauth_group; choose_agents; }
         config_dir
         write_defaults
         check_defaults
         collect_secrets
         platform_install
         save_settings
-        webhooks add ;;
+        [ "$TIER" = 3 ] || webhooks add
+        DONE="Tier $TIER installed; the service runs" ;;
     upgrade)
         [ -f "$SETTINGS" ] || die "$SETTINGS is missing: run --install first"
+        https_only
+        [ "$TIER" = 2 ] || { choose_oauth_group; choose_agents; }
+        [ -z "$CHANGED" ] || { say "moving from Tier $CURRENT to Tier $TIER"; write_defaults replace; }
         check_defaults
+        [ "$TIER" = 2 ] || [ -n "$CHANGED" ] || oauth_app "$DEFAULTS"  # agents or callback ports changed
         collect_secrets
         platform_upgrade
+        if [ -n "$CHANGED" ] && [ "$CURRENT" = 2 ]; then  # Tier 2's comment webhooks: Tier 3 has none
+            webhooks remove
+            WEBHOOK_GROUP=
+        fi
+        [ -z "$CHANGED" ] || [ "$CURRENT" = 2 ] || remove_oauth_app  # Tier 3's OAuth application: Tier 2 has none
         save_settings
-        webhooks add ;;
+        [ "$TIER" = 3 ] || webhooks add
+        DONE="upgraded; the service runs as Tier $TIER" ;;
+    verify | agent-pack)
+        [ -f "$SETTINGS" ] || die "$SETTINGS is missing: run --install first"
+        if [ "$ACTION" = verify ]; then
+            verify
+            DONE="the service answers as it should"
+        else
+            agent_pack
+            DONE="the $AGENT pack is in $PROJECT: commit it"
+        fi ;;
     uninstall)
         [ -f "$SETTINGS" ] || die "$SETTINGS is missing: nothing to uninstall"
         webhooks remove
+        remove_oauth_app
         platform_uninstall
         rm -f "$SETTINGS"
-        say "uninstalled; $DEFAULTS is kept" ;;
+        DONE="uninstalled; $DEFAULTS is kept" ;;
     esac
 }

@@ -1136,7 +1136,7 @@ async def test_migration_3_drops_the_previous_engines_saved_steps_and_names(tmp_
                 StepRecord(step=name, part_no=0, attempt_no=1, status=StepStatus.SUCCEEDED, input_digest="d",
                            output={}),
             )  # fmt: skip
-    async with SqliteStateStore(path) as store:
+    async with SqliteStateStore(path, migrations=MIGRATIONS[:3]) as store:
         assert sorted(s.step for s in await store.load_steps(review.id)) == ["triage", "verify"]
         assert await store.integrity_check() == []
     db = sqlite3.connect(path)

@@ -310,6 +310,9 @@ class Supervisor:
                 continue
             run = _Run(attempt)
             self.running[attempt.review.id] = run
+            mr = attempt.review.mr
+            log.info("review %s of MR %s!%s started (attempt %s)",
+                     attempt.review.id, mr.project_id, mr.mr_iid, attempt.attempt_no)  # fmt: skip
             run.task = asyncio.create_task(self._run(run), name=f"review {attempt.review.id}")
             started += 1
         return started
@@ -418,6 +421,9 @@ class Supervisor:
             await asyncio.to_thread(shutil.rmtree, work, True)
             self.running.pop(review.id, None)
             self._wake.set()
+            # after the status is written: a line to wait for, where nothing else marks the end
+            ended = await self.store.get_review(review.id)
+            log.info("review %s ended: %s", review.id, ended.status.value if ended else "gone")
 
     async def _handle(self, run: _Run, message: Mapping[str, Any]) -> None:
         review, kind = run.attempt.review, message.get("type")

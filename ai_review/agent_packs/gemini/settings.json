@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "{{server}}": {
+      "httpUrl": "{{service_url}}",
+      "oauth": {
+        "enabled": true,
+        "clientId": "{{client_id}}",
+        "scopes": ["{{scope}}"],
+        "redirectUri": "http://127.0.0.1:${AI_REVIEW_OAUTH_PORT:-{{callback_port}}}/oauth/callback"{{private_network}}
+      }
+    }
+  }
+}

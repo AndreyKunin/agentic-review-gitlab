@@ -1,6 +1,7 @@
 # What the integration cluster holds besides the two Helm releases (test plan §5.1, as changed 2026-12-03).
 #
 #   ai-review        the product's chart; Pod Security "restricted" (design §8.1, I-SEC-02)
+#   ai-review-local  the product's chart again, as a Tier 3 service (tier-3 test plan §5); "restricted" too
 #   ai-review-test   llm-emu, the AI-provider emulator (dev image); control API on node port 30081
 #   gitlab-runner    the runner manager and its job pods; "baseline" (the runner's helper image runs as root)
 #
@@ -10,6 +11,14 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: ai-review
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ai-review-local
   labels:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted

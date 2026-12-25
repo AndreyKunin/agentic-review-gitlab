@@ -78,7 +78,7 @@ async def handle(http_request: Request, state: EmulatorState, protocol: Protocol
         if fault is not None and fault.kind not in _HANDLED_HERE:
             return protocol.error(fault.kind, fault)
         if fault is not None and fault.kind == "hang":
-            await asyncio.Event().wait()  # never answers; the client's timeout ends it
+            await state.held.wait()  # answers once released (``/_emu/release``, a reset), else never
         if fault is not None and fault.kind == "malformed_json":
             return Response('{"broken": [', media_type="application/json")
         if fault is not None and fault.kind == "slow":

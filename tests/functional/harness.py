@@ -24,7 +24,7 @@ import yaml
 
 from tests.fixtures.samples import build_samples
 from tests.support import git_commits
-from tests.unit.config.helpers import defaults_data
+from tests.unit.config.helpers import TEST_CLIENT_ID, defaults_data, local_defaults_data
 
 REPOS = Path("/repos")
 GITLAB = "http://gitlab-emu:8090"
@@ -44,6 +44,7 @@ USERS = {
 SERVICE_NAME = "ai-review-service"
 SERVICE = f"http://{SERVICE_NAME}:8080"
 HOOK_SECRET = "functional-hook-secret"
+SIGNING_KEY = "functional-signing-key-" + "k" * 16  # Tier 3: at least 32 characters
 
 # The container baseline every product container of the suite runs under (design §8.1, plan step 16 part C):
 # its own user, read-only root, all capabilities dropped, no new privileges, the default seccomp profile, a
@@ -311,9 +312,12 @@ class Harness:
         found: dict[str, Any] = json.loads(raw)
         return found
 
-    def gitlab_fault(self, path: str, status: int, times: int = 1, method: str = "*") -> None:
+    def gitlab_fault(
+        self, path: str, status: int, times: int = 1, method: str = "*", delay_s: float = 0.0
+    ) -> None:
         self.gitlab.post(
-            "/_emu/faults", json={"method": method, "path": path, "status": status, "times": times}
+            "/_emu/faults",
+            json={"method": method, "path": path, "status": status, "times": times, "delay_s": delay_s},
         ).raise_for_status()
 
     def gitlab_calls(self) -> list[dict[str, Any]]:
@@ -429,6 +433,37 @@ class Harness:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(yaml.safe_dump(data, sort_keys=False).encode())
         return str(target), environment
+
+    def local_defaults(self, **changes: Any) -> tuple[str, dict[str, str]]:
+        """A Tier 3 defaults.yaml (tier-3 §14) in the shared volume, and the environment it needs: the signing
+        key, and plain HTTP, which only tests may use (tier-3 §6, step 7)."""
+        data = local_defaults_data()
+        for path, value in changes.items():
+            node = data
+            keys = path.split("__")
+            for key in keys[:-1]:
+                node = node[key]
+            node[keys[-1]] = value
+        target = REPOS / "config" / f"local-defaults-{uuid.uuid4().hex[:8]}.yaml"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(yaml.safe_dump(data, sort_keys=False).encode())
+        return str(target), {"AI_REVIEW_SIGNING_KEY": SIGNING_KEY, "AI_REVIEW_ALLOW_PLAIN_HTTP": "1"}
+
+    def oauth_token(
+        self,
+        username: str = "dev",
+        *,
+        client_id: str = TEST_CLIENT_ID,
+        scopes: tuple[str, ...] = ("read_user",),
+    ) -> str:
+        """A person signed in through their agent's app: gitlab-emu issues an OAuth token (tier-3 §6)."""
+        answer = self.gitlab.post(
+            "/_emu/oauth-tokens",
+            json={"username": username, "application_uid": client_id, "scopes": list(scopes)},
+        )
+        answer.raise_for_status()
+        token: str = answer.json()["token"]
+        return token
 
     def report(self, content: Any) -> str:
         target = REPOS / "reports" / f"report-{uuid.uuid4().hex[:8]}.json"

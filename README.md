@@ -1,6 +1,6 @@
 # AI Code Review for GitLab
 
-AI Code Review provides an automated first-pass code review for every GitLab merge request (MR). It posts feedback directly in the MR the way a human teammate would: an inline comment thread on each problem it finds, plus one summary note listing all open issues and the overall pipeline verdict. The reviewer runs as a GitLab CI/CD job (`ai-review`) inside merge request pipelines, scopes its analysis strictly to what the MR changes, and fails the pipeline if a blocking issue remains unresolved until someone pushes a fix or explains in the thread why no change is needed.
+AI Code Review provides an automated first-pass code review for every GitLab merge request (MR). It posts feedback directly in the MR the way a human teammate would: an inline comment thread on each problem it finds, plus one summary note listing all open issues and the overall pipeline verdict. The reviewer runs as a GitLab CI/CD job (`ai-review`) inside merge request pipelines, scopes its analysis strictly to what the MR changes, and fails the pipeline if a blocking issue remains unresolved until someone pushes a fix or explains in the thread why no change is needed. In Tier 3, developers make the review with their own coding agents instead, and the Review Service posts it in the same form.
 
 Each repository controls whether AI Code Review runs, how strictly it gates pipelines, and which custom team rules it enforces through a small YAML file (`ai-review-rules.yaml`) stored on the target branch. The reviewer works with Anthropic, OpenAI, Google Gemini, AWS Bedrock, Azure OpenAI, Google Vertex AI, and self-hosted OpenAI-compatible model servers (such as vLLM). Always connect through a company-managed provider account rather than a personal subscription (see [Licensing](#licensing)).
 
@@ -8,7 +8,7 @@ Each repository controls whether AI Code Review runs, how strictly it gates pipe
 
 - [Overview](#overview)
   - [What you see in a merge request](#what-you-see-in-a-merge-request)
-  - [Deployment tiers: Tier 1 vs. Tier 2](#deployment-tiers-tier-1-vs-tier-2)
+  - [Deployment tiers: Tier 1, Tier 2 and Tier 3](#deployment-tiers-tier-1-tier-2-and-tier-3)
   - [Key terminology](#key-terminology)
 - [How it works](#how-it-works)
   - [Review workflow](#review-workflow)
@@ -25,17 +25,22 @@ Each repository controls whether AI Code Review runs, how strictly it gates pipe
   - [Build the reviewer image](INSTALL.md#build-the-reviewer-image)
   - [Install Tier 1](INSTALL.md#install-tier-1)
   - [Install Tier 2](INSTALL.md#install-tier-2)
+  - [Install Tier 3](INSTALL.md#install-tier-3)
+  - [Move between Tier 2 and Tier 3](INSTALL.md#move-between-tier-2-and-tier-3)
   - [Migrate from Tier 1 to Tier 2](INSTALL.md#migrate-from-tier-1-to-tier-2)
   - [Upgrade, reconfigure, and uninstall](INSTALL.md#upgrade-reconfigure-and-uninstall)
 - [Configuration](INSTALL.md#configuration)
   - [Tier 1: CI/CD variables](INSTALL.md#tier-1-cicd-variables)
   - [Tier 2: Review Service configuration](INSTALL.md#tier-2-review-service-configuration)
+  - [Tier 3: Review Service configuration](INSTALL.md#tier-3-review-service-configuration)
   - [Project settings: `ai-review-rules.yaml`](INSTALL.md#project-settings-ai-review-rulesyaml)
 - [Using AI Code Review in merge requests](#using-ai-code-review-in-merge-requests)
+- [Reviewing with your own coding agent (Tier 3)](#reviewing-with-your-own-coding-agent-tier-3)
 - [Troubleshooting](#troubleshooting)
 - [Security](#security)
 - [Command reference](REFERENCE.md#command-reference)
 - [API reference (Tier 2)](REFERENCE.md#api-reference-tier-2)
+- [MCP reference (Tier 3)](REFERENCE.md#mcp-reference-tier-3)
 - [Building and deploying from the source with make](INSTALL.md#building-and-deploying-from-the-source-with-make)
 - [Licensing](#licensing)
 - Changes in each version: [CHANGELOG.md](CHANGELOG.md)
@@ -89,9 +94,9 @@ The summary note tracks only open issues. Once a finding is fixed or accepted, i
 
 For a step-by-step walkthrough from opening an MR to merging, see [Using AI Code Review in merge requests](#using-ai-code-review-in-merge-requests).
 
-### Deployment tiers: Tier 1 vs. Tier 2
+### Deployment tiers: Tier 1, Tier 2 and Tier 3
 
-You can deploy AI Code Review in two ways. Both execute the exact same review engine, post identical threads and summary notes, and enforce the same pipeline gate; they differ in **where reviews run** and **where secrets live**.
+You can deploy AI Code Review in three ways. Tiers 1 and 2 execute the exact same review engine, post identical threads and summary notes, and enforce the same pipeline gate; they differ in **where reviews run** and **where secrets live**. Tier 3 posts the same threads and summary note, but the review is made by each developer's own coding agent, and there is no pipeline gate.
 
 **Tier 1 (CI-only)** runs directly inside GitLab CI jobs on dedicated GitLab runners, requiring no additional infrastructure. The `ai-review` job executes the review itself using the bot access token and model credentials injected from masked, environment-scoped CI/CD variables.
 
@@ -125,22 +130,38 @@ flowchart LR
   setup -->|"provisions project webhooks<br/>(--webhook-group)"| gl
 ```
 
-|Capability	|Tier 1 (CI-only)	|Tier 2 (Review Service)|
-|--- |--- |--- |
-|Infrastructure required	|GitLab runners only	|GitLab runners plus one container with one block volume behind HTTPS|
-|Secret storage	|Masked CI/CD variables on the GitLab group	|Inside the Review Service only; CI jobs prove identity with short-lived GitLab ID tokens|
-|Installation-level settings (model, limits)	|CI/CD variables	|`/opt/ai-review/defaults.yaml`, applied via the setup script's --upgrade action|
-|Project-level settings (strictness, team rules)	|`ai-review-rules.yaml` in the project	|`ai-review-rules.yaml` in the project|
-|Pipeline reviews, gating, threads, and summary note	|✅	|✅|
-|All 7 model providers	|✅|	✅|
-|Per-review token and time limits	|✅|	✅|
-|Daily token budget across all reviews	|— (use the provider's spend limit)	|✅|
-|Comment commands (`/ai-review` …) and answers to questions	|—	|✅|
-|Resume a failed review where it stopped	|— (restarts from the beginning)	|✅|
-|Merge requests from forks	|Not reviewed	|Reviewed on request by default (or automatically), never blocking|
-|Best suited for	|Trying it out, small teams	|Organization-wide use|
+**Tier 3 (your own coding agent)** keeps the Review Service but moves the review to the developer. A developer starts `ai-review` in a supported coding agent (Claude Code, OpenAI Codex, GitHub Copilot, Cursor, Gemini CLI and others) for an MR. The agent signs in to the service with GitLab, gets the MR's brief (its open findings, the threads to judge, the review instructions), reviews the code in its own checkout with the model its app uses, and submits the result. The service checks the result and posts it as the bot user's threads and summary note, naming who asked for the review. The service reads no code and calls no model; there is no CI job and no comment webhook. To stop merges on open findings, a project switches on GitLab's merge check **All threads must be resolved**.
 
-Migrating from Tier 1 to Tier 2 requires no changes to individual projects' `.gitlab-ci.yml` or `ai-review-rules.yaml` files (see Migrate from Tier 1 to Tier 2).
+```mermaid
+flowchart LR
+  dev["Developer"] -->|"starts ai-review<br/>for an MR"| agent["Coding agent<br/>(on the developer's machine)"]
+  agent -->|"signs in (browser, OAuth)"| gl["GitLab"]
+  agent -->|"git fetch: the MR's commits"| gl
+  agent <-->|"code & instructions /<br/>findings"| model["The agent's own model"]
+  agent -->|"HTTPS MCP: brief, then the result<br/>(GitLab token, scope read_user)"| proxy["HTTPS Reverse Proxy / Ingress"]
+  proxy --> svc["Review Service<br/>(1 container)"]
+  svc <--> db[("/data: one version per MR")]
+  svc -->|"reads the MR & discussions,<br/>checks the developer's role,<br/>posts threads & summary note"| gl
+```
+
+|Capability	|Tier 1 (CI-only)	|Tier 2 (Review Service)	|Tier 3 (your own coding agent)|
+|--- |--- |--- |--- |
+|Infrastructure required	|GitLab runners only	|GitLab runners plus one container with one block volume behind HTTPS	|One container with one block volume behind HTTPS; no runner|
+|Who reviews, with which model	|The CI job, the installation's model	|The service, the installation's model	|The developer's coding agent, with its own model|
+|Secret storage	|Masked CI/CD variables on the GitLab group	|Inside the Review Service only; CI jobs prove identity with short-lived GitLab ID tokens	|Inside the Review Service only (the bot's token and a signing key); developers sign in with GitLab|
+|Installation-level settings	|CI/CD variables	|`/opt/ai-review/defaults.yaml`, applied via the setup script's --upgrade action	|`/opt/ai-review/defaults.yaml`, as Tier 2|
+|Project-level settings (strictness, team rules)	|`ai-review-rules.yaml` in the project	|`ai-review-rules.yaml` in the project	|`ai-review-rules.yaml` in the project, read by the agent|
+|Threads and summary note	|✅	|✅	|✅, naming who asked for the review|
+|Pipeline reviews and gating	|✅	|✅	|— (GitLab's "All threads must be resolved" stops merges)|
+|All 7 model providers	|✅|	✅	|— (the agent's own)|
+|Per-review token and time limits	|✅|	✅	|— (the agent's own)|
+|Daily token budget across all reviews	|— (use the provider's spend limit)	|✅	|—|
+|Comment commands (`/ai-review` …) and answers to questions	|—	|✅	|—|
+|Resume a failed review where it stopped	|— (restarts from the beginning)	|✅	|—|
+|Merge requests from forks	|Not reviewed	|Reviewed on request by default (or automatically), never blocking	|Not reviewed|
+|Best suited for	|Trying it out, small teams	|Organization-wide use	|Teams whose developers already work with coding agents|
+
+Migrating from Tier 1 to Tier 2 requires no changes to individual projects' `.gitlab-ci.yml` or `ai-review-rules.yaml` files (see Migrate from Tier 1 to Tier 2). An installation moves between Tier 2 and Tier 3 with one command of its setup script, and open MRs keep their findings.
 
 ### Key terminology
 
@@ -160,7 +181,10 @@ Migrating from Tier 1 to Tier 2 requires no changes to individual projects' `.gi
 | **The reviewer image** | The Docker image built from this project's source code ([Build the reviewer image](INSTALL.md#build-the-reviewer-image)). Nothing from the reviewer is committed to your GitLab projects; every CI job and the Tier 2 service run this image. |
 | **Your project** | A GitLab repository whose merge requests are reviewed and whose `.gitlab-ci.yml` includes the AI review job. |
 | **AI review job** | The CI job `ai-review` added to your project's `.gitlab-ci.yml`, printed by `ai-review ci-template`. |
-| **Review Service** | Tier 2 only: the centralized HTTP service that executes reviews for CI jobs ([Deployment tiers: Tier 1 vs. Tier 2](#deployment-tiers-tier-1-vs-tier-2)). |
+| **Review Service** | Tiers 2 and 3: the centralized HTTP service. In Tier 2 it executes reviews for CI jobs; in Tier 3 it checks and posts the reviews of the developers' coding agents. |
+| **Coding agent** | Tier 3: the AI assistant a developer works with, such as Claude Code or GitHub Copilot, which makes the review. |
+| **Agent pack** | Tier 3: the files one coding agent needs to review with the service: the `ai-review` instructions in that agent's format, its MCP configuration and a README. Committed to your project. |
+| **Brief** | Tier 3: what the service gives the agent for one MR: its open findings, the threads to judge, the installation's defaults and the review instructions. |
 
 Because **Tag** has two distinct meanings in GitLab and Docker, this document always uses the full term:
 
@@ -862,6 +886,64 @@ A fork's pipeline executes the fork's own `.gitlab-ci.yml`, which the fork autho
 
 Once the gate is clear, the `ai-review` job passes and AI Code Review places no further restriction on merging. Open threads for non-blocking findings stay visible for human reviewers to weigh. AI Code Review is a first reviewer, never a substitute for an engineer who understands the change's purpose.
 
+## Reviewing with your own coding agent (Tier 3)
+
+In a Tier 3 installation, you review an MR with the coding agent you already use. The agent does the review on your machine; the Review Service gives it what GitLab knows about the MR and posts the result as the bot user's threads and summary note.
+
+### 1. Before your first review
+
+- **Your project has the agent pack of your agent.** A maintainer writes it with the setup script and commits it. Cline and Goose keep MCP servers in your own settings: the pack's README says which lines to add.
+- **You have the Developer role** (or the one your installation requires) in the project.
+- **Your agent trusts the project's MCP server.** Most agents ask you to approve a project's MCP server before its first use; some read the project's settings only in a folder you marked as trusted. Approve the server named `ai-review`.
+
+### 2. Starting a review
+
+Open the agent in your clone of the project, and start the `ai-review` instructions by name, with the MR's number or its URL:
+
+| Agent | Type |
+|---|---|
+| Claude Code, GitHub Copilot, Cursor, Gemini CLI, Devin, Junie, OpenCode, Kilo Code, Cline, Goose | `/ai-review MR <MR number>` |
+| OpenAI Codex | `$ai-review MR <MR number>` |
+| Kiro | `/ai-review`, with the MR in the same message |
+
+A plain "review my changes" runs your agent's own review, not this one: the `ai-review` instructions run only when you name them.
+
+To get a local file instead of a published review, say so, for example `/ai-review MR <MR number> to a file`, or `to file <path of the file>`.
+
+### 3. Signing in
+
+At the first review, your agent's app opens the browser at GitLab. Sign in as yourself and authorize the application **AI Review (<the service's host name>)** the first time GitLab asks. The app keeps the token and renews it; the agent's model never sees it. The token has the scope `read_user`: it lets the service see who you are, and it can read no code and post nothing. When a sign-in fails, the pack's README explains the usual causes: a port that another program holds, a remote machine or container, or a company proxy.
+
+### 4. What the agent does
+
+1. It gets the brief from the service: the MR's commits, the findings still open, the replies in the bot's threads that need a judgment, your installation's defaults, and the review instructions.
+2. It fetches the MR's commits into a separate worktree, with Git hooks switched off, so your working copy and your branch stay as they are.
+3. It reads `ai-review-rules.yaml` of the target branch and applies it: whether the project is reviewed, team rules, ignored files, the severity threshold.
+4. It reviews what changed since the last review (the whole MR the first time), checks every finding against the code before it reports it, rechecks the open findings, and judges the replies people gave in the threads.
+5. It submits the result. Your agent's app shows you the submit and asks before it runs, unless you allowed it.
+
+### 5. Review results in the merge request
+
+The MR gets what a Tier 2 review posts: one thread for each finding at or above the project's severity threshold, status replies in existing threads, and the **AI review** summary note. The summary note says who asked for the last review and with which agent, for example "Last review requested by @<your user name> with Claude Code, review version <number>." (the version counts the reviews published to the MR). It has no pipeline verdict: Tier 3 does not gate pipelines.
+
+Respond to a finding as in any tier: fix the code, or reply in the thread why no change is needed. The next Tier 3 review, by you or a colleague, judges your reply.
+
+### 6. When nothing is published
+
+| The agent tells you | Why | What to do |
+|---|---|---|
+| The review was written to a file, with its full path | You asked for a file; the MR is merged or closed; or the project set `local_reviews: { publish: false }` in `ai-review-rules.yaml` | Nothing; the file holds the same findings. Temporary folders may be cleared: name your own folder to keep it |
+| Someone changed the MR's review since the brief (`version-conflict`) | A colleague published a review, or someone replied in or resolved a thread, while your agent reviewed | Review again: the agent gets a new brief |
+| The MR has new commits (`head-moved`) | A push since the brief | Review again |
+| GitLab is still preparing the MR (`mr-not-ready`) | The MR was just opened or its target branch moved | Ask again in a moment |
+| Update the ai-review skill | The agent pack is older than the service allows | Ask a maintainer to write the pack again |
+| You may not review this MR (`403`) | Your role is too low, the MR comes from a fork (not reviewed in Tier 3), or your user is a bot or blocked | Ask a maintainer |
+| The service is unavailable | The service or GitLab cannot be reached | Try later. There is no review without the service |
+
+### 7. Merging
+
+Tier 3 does not fail pipelines. If your project or group switched on GitLab's merge check **All threads must be resolved**, an MR with an open finding thread cannot merge until the thread is resolved, by a fix or by an accepted reply.
+
 ## Troubleshooting
 
 ### Where to look
@@ -958,7 +1040,7 @@ Messages never include secrets, code, or raw internal stack traces; use the refe
 | `… points to …, which is not in network.allowed_hosts` | Tier 2: add the model endpoint's host to `network.allowed_hosts` |
 | `secrets (…): <name> …` when the service starts | A secret is missing, cannot be read, or is set twice. Run `ai-review secrets check` in the container ([Command reference](REFERENCE.md#the-ai-review-command)) |
 | `docker compose up` fails with `failed to bind host port 127.0.0.1:8080/tcp: address already in use` | Tier 2 with Docker Compose: another program on the machine listens on port 8080, for example a GitLab installed on the same machine. Run the setup script's `--upgrade` with a free port, for example `--port 8090`, and point the reverse proxy at `127.0.0.1:8090` |
-| A new image pushed under an image tag that was used before does not run | Docker Compose and Kubernetes nodes start the copy of that tag they pulled before, and do not pull it again. Install by digest (`--image <reviewer image>@sha256:<digest>`, [Build the reviewer image](INSTALL.md#build-the-reviewer-image)), or give each build its own image tag |
+| A new image pushed under an image tag that was used before does not run | The service keeps running the build it was installed with: the setup script pins the image by digest. Run `--upgrade --image <reviewer image>:<image tag>` again to pick up the new build, or give each build its own image tag |
 | `docker compose …` answers `no configuration file provided` | It runs outside `/opt/ai-review`. `cd /opt/ai-review` first |
 | `/readyz` answers 503 | The service is starting or stopping; its log says which |
 | CI jobs get 401 from the service: `The ID token was not issued by …` | The service checks ID tokens against `GITLAB_URL`. If it reaches GitLab at another address than GitLab's own (`external_url`), for example an IP address in WSL, set `AI_REVIEW_OIDC_ISSUER` to GitLab's own address: `curl <GITLAB_URL>/.well-known/openid-configuration` prints it as `issuer` |

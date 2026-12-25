@@ -66,7 +66,7 @@ class GateConfig:
     mode: str  # gate.mode: blocking | advisory
     fail_on: Severity  # gate.fail_on
     severity_threshold: Severity  # review.severity_threshold
-    max_inline_comments: int  # review.max_inline_comments
+    max_inline_comments: int | None  # review.max_inline_comments; None: no limit (Tier 3)
     focus: tuple[str, ...]  # review.focus
 
     @property
@@ -111,6 +111,17 @@ class MrSettings:
     model: ModelChoice
     config_revision: int
     question: QuestionConfig
+
+
+@dataclass(frozen=True, kw_only=True)
+class LocalReviewDefaults:
+    """Tier 3 (tier-3 §4.3): the installation's defaults a brief carries. The service never reads a project's
+    files: the developer's agent reads ``ai-review-rules.yaml`` in its checkout and applies it over these."""
+
+    enabled_by_default: bool  # projects.enabled_by_default
+    ignore: tuple[str, ...]
+    focus: tuple[str, ...]
+    severity_threshold: Severity
 
 
 class SettingsInvalid(Exception):

@@ -48,6 +48,18 @@ class Hook:
 
 
 @dataclass
+class OAuthApp:
+    """A group's OAuth application (the Tier 3 setup scripts' oauth_app.py; recorded on GitLab 19.6.2)."""
+
+    id: int
+    application_id: str  # the client id: 64 hexadecimal characters
+    name: str
+    callback_url: str  # the redirect URIs, one per line
+    scopes: list[str]
+    confidential: bool
+
+
+@dataclass
 class Project:
     id: int
     path: str  # namespace/name
@@ -163,6 +175,7 @@ class MergeRequest:
     description: str | None = None  # GitLab sends null when there is none
     labels: list[str] = field(default_factory=list)
     state: str = "opened"
+    detailed_merge_status: str = "mergeable"  # "preparing" while GitLab writes the MR's diff
     discussions: list[Discussion] = field(default_factory=list)
     drafts: list[Draft] = field(default_factory=list)
 
@@ -195,6 +208,22 @@ class Pipeline:
             "sha": self.sha,
             "status": "success",
         }
+
+
+@dataclass
+class OAuthToken:
+    """An OAuth access token GitLab issued to a user for an application (tier-3 §6)."""
+
+    token: str
+    user_id: int
+    application_uid: str
+    scopes: tuple[str, ...]
+    expires_in_seconds: int = 7200
+    revoked: bool = False
+
+    @property
+    def valid(self) -> bool:
+        return not self.revoked and self.expires_in_seconds > 0
 
 
 class Ids:

@@ -1,10 +1,13 @@
-"""``ai-review config init``: the Tier 2 service's defaults.yaml, written from the built-in template.
+"""``ai-review config init``: the service's defaults.yaml, written from a built-in template.
 
 The template chooses no model (decided by the user 2026-12-08: no default adapter). This adds the one the
 operator names — the adapter, its models, the connection under the same variable names Tier 1 uses
 (``AI_REVIEW_MODEL_API_KEY`` …) — and the hosts that adapter calls to ``network.allowed_hosts``; everything
 else, comments included, stays as the template has it. The result is validated before it is returned, so a
 file this writes is one ``serve`` accepts (it still checks, at start, that the named variables are set).
+
+A Tier 3 installation (tier-3 §14) has no model: its template is filled in with the GitLab OAuth client id
+only.
 """
 
 from typing import Any
@@ -12,8 +15,20 @@ from typing import Any
 import yaml
 from pydantic import TypeAdapter
 
-from ai_review.adapters.config.loader import BUILTIN_DEFAULTS_SOURCE, builtin_defaults_text, parse_text
-from ai_review.adapters.config.schema import ADAPTERS, ModelSettings, static_endpoint_host, validate_defaults
+from ai_review.adapters.config.loader import (
+    BUILTIN_DEFAULTS_SOURCE,
+    BUILTIN_LOCAL_DEFAULTS_SOURCE,
+    builtin_defaults_text,
+    builtin_local_defaults_text,
+    parse_text,
+)
+from ai_review.adapters.config.schema import (
+    ADAPTERS,
+    ModelSettings,
+    static_endpoint_host,
+    validate_defaults,
+    validate_installation,
+)
 from ai_review.adapters.config.variables import API_KEY, AUTH_HOSTS, BASE_URL, PROJECT
 
 # the variable names Tier 1 uses too; an operator may rename them in the file afterwards
@@ -45,6 +60,7 @@ OPTION_NAMES = {
 }
 
 MODEL_MARKER = "# ── Outbound hosts besides GitLab"
+CLIENT_ID_LINE = "    gitlab_client_id:  "
 HOSTS_LINE = "  allowed_hosts: []\n"
 
 
@@ -122,4 +138,15 @@ def installation_file(
     text = template.replace(MODEL_MARKER, f"{block}\n{MODEL_MARKER}")
     text = text.replace(HOSTS_LINE, f"  allowed_hosts:\n{listed}")
     validate_defaults(parse_text(text.encode(), "defaults.yaml"))
+    return text
+
+
+def local_installation_file(gitlab_client_id: str) -> str:
+    """The Tier 3 template with the GitLab OAuth client id; validated (raises ConfigInvalid otherwise)."""
+    template = builtin_local_defaults_text()
+    if template.count(CLIENT_ID_LINE) != 1:
+        raise RuntimeError(f"the {BUILTIN_LOCAL_DEFAULTS_SOURCE} has changed: config init cannot fill it in")
+    value = yaml.safe_dump(gitlab_client_id, default_style='"').strip().removesuffix("...").strip()
+    text = template.replace(CLIENT_ID_LINE, f"    gitlab_client_id: {value}  ", 1)
+    validate_installation(parse_text(text.encode(), "defaults.yaml"))
     return text

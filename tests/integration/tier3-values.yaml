@@ -1,0 +1,32 @@
+# The ai-review chart as a Tier 3 service (tier-3 test plan §5): the same chart and image as Tier 2, with a Tier 3
+# defaults.yaml (provision.py's local-defaults.yaml, as `--set-file defaults=`) and its own secret: the bot's token,
+# the signing key, and plain HTTP, because the cluster's ingress is plain HTTP (tests only). No model, no webhook.
+# setup.sh adds gitlabUrl and the GitLab CIDR. The tests reach it through Traefik by its host name.
+image:
+  repository: ai-review
+  tag: it
+  pullPolicy: Never
+
+existingSecret: ai-review-local-secrets   # GITLAB_API_TOKEN, AI_REVIEW_SIGNING_KEY (provision.py)
+
+ingress:
+  enabled: true
+  className: traefik
+  host: ai-review-local.it
+
+persistence:
+  size: 1Gi
+workVolume:
+  sizeLimit: 1Gi                    # Tier 3 clones nothing
+
+resources:
+  requests: { cpu: 200m, memory: 256Mi, ephemeral-storage: 256Mi }
+  limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 2Gi }
+
+networkPolicy:
+  enabled: true
+  ingressFrom:                      # k3s's Traefik
+    namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+    podSelector: { matchLabels: { app.kubernetes.io/name: traefik } }
+  egress:
+    gitlab: { cidrs: [], ports: [80] }

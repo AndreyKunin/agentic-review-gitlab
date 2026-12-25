@@ -1,0 +1,8 @@
+# The AI Review Service (ai-review agent-pack). Codex reads it only in a trusted project.
+[mcp_servers.{{server}}]
+url = "{{service_url}}"
+scopes = ["{{scope}}"]
+
+[mcp_servers.{{server}}.oauth]
+client_id = "{{client_id}}"
+{{approval_entry}}

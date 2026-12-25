@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__{{server}}__ai_review_brief"
+    ]
+  }
+}

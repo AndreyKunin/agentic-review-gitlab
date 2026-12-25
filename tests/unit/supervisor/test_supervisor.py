@@ -4,6 +4,7 @@ crashes, drain on SIGTERM, requeue at start — with real child processes acting
 
 import asyncio
 import json
+import logging
 import os
 import sys
 from collections.abc import AsyncIterator
@@ -407,6 +408,20 @@ async def test_a_process_still_running_after_its_time_limit_is_stopped(env: Env)
         "process_crashed",
         "it did not stop at its time limit",
     )
+
+
+@pytest.mark.parametrize(("behaviour", "status"), [("succeed", "succeeded"), ("crash", "failed")])
+async def test_a_review_logs_its_start_and_its_end_after_its_status_is_written(
+    env: Env, caplog: pytest.LogCaptureFixture, behaviour: str, status: str
+) -> None:
+    # the integration tests wait for these lines instead of polling the database (plan T12, 2026-12-23)
+    review_id = await env.queue(behaviour)
+    with caplog.at_level(logging.INFO, logger="ai_review.supervisor"):
+        await run_all(env)
+    lines = [r.getMessage() for r in caplog.records if review_id in r.getMessage()]
+    started = f"review {review_id} of MR {env.world.ref.project_id}!{env.world.ref.mr_iid} started"
+    assert lines[0] == f"{started} (attempt 1)"
+    assert lines[-1] == f"review {review_id} ended: {status}"
 
 
 async def test_a_crash_without_a_result_is_process_crashed(env: Env) -> None:

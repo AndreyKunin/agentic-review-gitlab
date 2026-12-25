@@ -20,6 +20,7 @@ from ai_review.adapters.config.schema import (
     DefaultsFile,
     ExternalProcessing,
     GateSettings,
+    LocalDefaultsFile,
     ModelSettings,
     NetworkSettings,
     PathPattern,
@@ -38,6 +39,7 @@ from ai_review.ports.config import (
     ComponentSpec,
     GateConfig,
     InvestigationLimits,
+    LocalReviewDefaults,
     ModelChoice,
     MrSettings,
     QuestionConfig,
@@ -232,3 +234,14 @@ class GitLabMrSettings:
             config_revision=self.config_revision,
             question=question_config(effective),
         )
+
+
+def local_review_defaults(defaults: LocalDefaultsFile) -> LocalReviewDefaults:
+    """Tier 3 (tier-3 §4.3): the installation's defaults a brief carries — from defaults.yaml only; the
+    developer's agent applies the project file over them in its own checkout."""
+    return LocalReviewDefaults(
+        enabled_by_default=defaults.projects.enabled_by_default,
+        ignore=tuple(defaults.ignore),
+        focus=tuple(defaults.review.focus),
+        severity_threshold=Severity(defaults.review.severity_threshold),
+    )

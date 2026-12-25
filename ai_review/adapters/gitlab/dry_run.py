@@ -22,10 +22,12 @@ from ai_review.ports.gitlab import (
     NoteRef,
     PipelineJob,
     PipelineRef,
+    ProjectInfo,
     PublishedReview,
     Reply,
     ReviewItem,
     SummaryNote,
+    TokenInfo,
     TreeEntry,
 )
 
@@ -58,8 +60,8 @@ class DryRunGitLab:
     async def get_member_access_level(self, project_id: int, user_id: int) -> int:
         return await self.inner.get_member_access_level(project_id, user_id)
 
-    async def get_user(self, token: SecretValue) -> GitLabUser:
-        return await self.inner.get_user(token)
+    async def get_user(self, token: SecretValue, *, bearer: bool = False) -> GitLabUser:
+        return await self.inner.get_user(token, bearer=bearer)
 
     async def find_summary_note(self, mr: MrRef) -> SummaryNote | None:
         return await self.inner.find_summary_note(mr)
@@ -110,6 +112,12 @@ class DryRunGitLab:
 
     async def download_job_report(self, project_id: int, job_id: int, report_type: str) -> bytes | None:
         return await self.inner.download_job_report(project_id, job_id, report_type)
+
+    async def token_info(self, token: SecretValue) -> TokenInfo | None:
+        return await self.inner.token_info(token)
+
+    async def get_project(self, project_id: int) -> ProjectInfo:
+        return await self.inner.get_project(project_id)
 
     def report(self) -> str:
         """What the run would have posted, for the job log."""

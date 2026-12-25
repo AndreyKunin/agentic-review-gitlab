@@ -11,10 +11,12 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import yaml
 
-from tests.functional.harness import BOT_TOKEN, GITLAB, HOOK_SECRET, REPOS, SERVICE_NAME, Harness
+from tests.functional.harness import BOT_TOKEN, GITLAB, HOOK_SECRET, REPOS, SERVICE, SERVICE_NAME, Harness
+from tests.unit.config.helpers import local_defaults_data
 from tests.unit.engine.test_engine_with_emu import SCENARIO
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
@@ -291,3 +293,94 @@ def test_f_inst_06_the_compose_bundle_starts_hardened_and_reviews(env: Harness) 
     finally:
         subprocess.run([*compose, "down", "-v"], cwd=bundle, env=environ, capture_output=True, text=True,
                        timeout=300)  # fmt: skip
+
+
+# ── Tier 3 (tier-3 plan T13): the same chart and bundle, a Tier 3 defaults.yaml ──────────────
+
+
+def _tier3_defaults_text() -> str:
+    return yaml.safe_dump(local_defaults_data(), sort_keys=False)
+
+
+TIER3_REQUIRED = {**REQUIRED, "defaults": "", "existingSecret": "ai-review-env"}
+
+
+@pytest.mark.parametrize("image", HELM_IMAGES)
+def test_f_t3_inst_04_the_chart_renders_tier_3_without_a_model_or_webhook(env: Harness, image: str) -> None:
+    values = {**TIER3_REQUIRED, "defaults": _tier3_defaults_text()}
+    linted = _helm(env, image, "lint", "--strict", values=values)
+    assert linted.returncode == 0 and "0 chart(s) failed" in linted.stdout, linted.stdout + linted.stderr
+    objects = _render(env, values, image)
+    (container,) = objects["Deployment"]["spec"]["template"]["spec"]["containers"]
+    variables = {e["name"]: e.get("value") for e in container["env"]}
+    # the ingress ends TLS: the service believes its X-Forwarded-Proto, and the policy lets only it in
+    assert variables["FORWARDED_ALLOW_IPS"] == "*"
+    assert objects["NetworkPolicy"]["spec"]["ingress"][0]["ports"] == [{"protocol": "TCP", "port": 8080}]
+    egress = objects["NetworkPolicy"]["spec"]["egress"]
+    assert [rule.get("to") for rule in egress if rule.get("to")] == [[{"ipBlock": {"cidr": "10.0.0.0/24"}}]]
+    assert "local_reviews" in objects["ConfigMap"]["data"]["defaults.yaml"]
+    assert not any("MODEL" in name or "WEBHOOK" in name for name in variables)
+
+
+def test_f_t3_inst_01_the_compose_bundle_serves_tier_3_behind_its_tls_proxy(env: Harness) -> None:
+    """The bundle as shipped, without the tests' plain HTTP: only what the reverse proxy says came over TLS
+    is served (FORWARDED_ALLOW_IPS in compose.yaml)."""
+    bundle = REPOS / "compose" / uuid.uuid4().hex[:8]
+    shutil.copytree(DEPLOY / "compose", bundle)
+    defaults, local_env = env.local_defaults()
+    variables = {
+        "GITLAB_URL": GITLAB, "GITLAB_API_TOKEN": BOT_TOKEN, "AI_REVIEW_DEFAULTS_FILE": defaults,
+        "AI_REVIEW_SIGNING_KEY": local_env["AI_REVIEW_SIGNING_KEY"],
+    }  # fmt: skip
+    (bundle / "service.env").write_bytes("".join(f"{k}={v}\n" for k, v in variables.items()).encode())
+    override = {
+        "services": {"ai-review": {
+            "container_name": SERVICE_NAME, "ports": [], "networks": ["functional"],
+            "volumes": ["ai-review-data:/data", "ai-review-work:/work", "repos:/repos:ro"],
+            "environment": {"AI_REVIEW_DEFAULTS_FILE": defaults},
+        }},
+        "networks": {"functional": {"external": True, "name": env.network}},
+        "volumes": {"repos": {"external": True, "name": env.volume}},
+    }  # fmt: skip
+    text = yaml.safe_dump(override).replace("ports: []", "ports: !reset []")
+    text = text.replace("    volumes:\n", "    volumes: !override\n")
+    (bundle / "override.yaml").write_bytes(text.encode())
+    project = f"aireview{bundle.name}"
+    compose = ["docker-compose", "-p", project, "-f", "compose.yaml", "-f", "override.yaml"]
+    environ = {"AI_REVIEW_IMAGE": env.image, "PATH": "/usr/local/bin:/usr/bin:/bin"}
+    env.stop_service()
+    up = subprocess.run(
+        [*compose, "up", "-d"], cwd=bundle, env=environ, capture_output=True, text=True, timeout=300
+    )
+    try:
+        assert up.returncode == 0, up.stdout + up.stderr
+        env._wait_service()  # started without a model
+        ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
+        plain = httpx.post(f"{SERVICE}/mcp", json=ping, timeout=30)
+        assert plain.status_code == 403 and "https-required" in plain.text  # HTTPS only
+        proxied = {"X-Forwarded-Proto": "https", "Host": "ai-review.example.com"}  # as the TLS proxy sends
+        challenged = httpx.post(f"{SERVICE}/mcp", json=ping, headers=proxied, timeout=30)
+        assert challenged.status_code == 401, challenged.text
+        metadata_url = "https://ai-review.example.com/.well-known/oauth-protected-resource/mcp"
+        assert f'resource_metadata="{metadata_url}"' in challenged.headers["www-authenticate"]
+        path = metadata_url.removeprefix("https://ai-review.example.com")
+        metadata = httpx.get(f"{SERVICE}{path}", headers=proxied, timeout=30).json()
+        assert metadata["resource"] == "https://ai-review.example.com/mcp"
+        assert metadata["authorization_servers"] == [GITLAB]
+    finally:
+        subprocess.run([*compose, "down", "-v"], cwd=bundle, env=environ, capture_output=True, text=True,
+                       timeout=300)  # fmt: skip
+
+
+def test_f_t3_inst_03_a_tier_3_service_without_its_signing_key_does_not_start(env: Harness) -> None:
+    defaults, _ = env.local_defaults()
+    done = subprocess.run(
+        # the container baseline the service checks first (`sandbox: …`), as the bundles give it
+        ["docker", "run", "--rm", "--read-only", "--cap-drop", "ALL",
+         "--security-opt", "no-new-privileges:true", "--user", "10001:10001", "--tmpfs", "/tmp",
+         "--network", env.network, "-v", f"{env.volume}:/repos:ro",
+         "-e", f"AI_REVIEW_DEFAULTS_FILE={defaults}", "-e", f"GITLAB_URL={GITLAB}",
+         "-e", f"GITLAB_API_TOKEN={BOT_TOKEN}", env.image, "ai-review", "serve"],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert done.returncode != 0 and "AI_REVIEW_SIGNING_KEY" in done.stdout + done.stderr, done.stderr

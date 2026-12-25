@@ -500,3 +500,27 @@ class StateStore(Protocol):
     # the admin report: [start, end) in UTC; project_id None for all projects
     async def backup(self, day: str, keep: int) -> str | None: ...
     async def integrity_check(self) -> list[str]: ...
+
+
+# ── Tier 3: one version and one lease per MR (tier-3 §9) ─────────────────────
+
+
+@dataclass(frozen=True, kw_only=True)
+class LeaseAttempt:
+    """One try to take an MR's lease."""
+
+    taken: bool
+    version: int  # the MR's version at this moment
+    previous_owner: str | None = None  # taken: whose timed-out lease was taken over; else the holder
+    expires_in: timedelta | None = None  # not taken: until the holder's lease times out
+
+
+class MrVersionStore(Protocol):
+    """The ``mr_versions`` table: exactly one row per MR, never deleted (tier-3 §9). Each method is one
+    statement on that row; ``change`` names one change, the lease's owner while it holds the lease."""
+
+    async def mr_version(self, mr: MrRef) -> int: ...  # 0 for an MR without a row
+    async def take_lease(self, mr: MrRef, change: str, lease_timeout: timedelta) -> LeaseAttempt: ...
+    async def refresh_lease(self, mr: MrRef, change: str) -> bool: ...  # False: no longer ours
+    async def commit_lease(self, mr: MrRef, change: str) -> int | None: ...  # the new version; None: fenced
+    async def free_lease(self, mr: MrRef, change: str) -> bool: ...  # False: no longer ours

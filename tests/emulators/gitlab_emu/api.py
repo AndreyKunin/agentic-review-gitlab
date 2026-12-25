@@ -14,7 +14,15 @@ from urllib.parse import parse_qs, unquote
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from tests.emulators.gitlab_emu.model import DEVELOPER, REPORTER, Draft, MergeRequest, Project, User, git
+from tests.emulators.gitlab_emu.model import (
+    DEVELOPER,
+    REPORTER,
+    Draft,
+    MergeRequest,
+    Project,
+    User,
+    git,
+)
 from tests.emulators.gitlab_emu.state import NOT_FOUND, EmuError, GitLabState
 
 type Handler = Callable[["Call"], Awaitable[Response]]
@@ -96,6 +104,8 @@ async def project(call: Call) -> Response:
             "id": p.id,
             "path_with_namespace": p.path,
             "default_branch": p.default_branch,
+            "http_url_to_repo": f"http://gitlab-emu/{p.path}.git",
+            "ssh_url_to_repo": f"git@gitlab-emu:{p.path}.git",
             "forked_from_project": {"id": p.forked_from} if p.forked_from else None,
         }
     )
@@ -106,6 +116,8 @@ def _project_json(p: Project) -> dict[str, Any]:
         "id": p.id,
         "path_with_namespace": p.path,
         "default_branch": p.default_branch,
+        "http_url_to_repo": f"http://gitlab-emu/{p.path}.git",
+        "ssh_url_to_repo": f"git@gitlab-emu:{p.path}.git",
         "archived": False,
         "forked_from_project": {"id": p.forked_from} if p.forked_from else None,
     }
@@ -382,6 +394,48 @@ async def hooks(call: Call) -> Response:
     return JSONResponse([_hook_json(h, p) for h in p.hooks])
 
 
+async def group_applications(call: Call) -> Response:
+    """A group's OAuth applications, as GitLab 19.6.2 answers (recorded 2026-12-25): only its Owners (and
+    administrators) may list, create and delete them; the secret is shown once, at creation; ``PUT`` answers
+    200 and changes nothing."""
+    group = unquote(call.params["group"])
+    known = group in call.state.group_owners or any(
+        p.path.startswith(group + "/") for p in call.state.projects.values()
+    )
+    if not known:
+        raise EmuError(404, "404 Group Not Found")
+    if not call.user.admin and call.user.id not in call.state.group_owners.get(group, set()):
+        raise EmuError(403, "403 Forbidden")
+    apps = call.state.group_apps.setdefault(group, [])
+    if call.request.method == "POST":
+        body = call.body if isinstance(call.body, dict) else {}
+        missing = [k for k in ("name", "redirect_uri", "scopes") if not body.get(k)]
+        if missing:
+            raise EmuError(400, ", ".join(f"{k} is missing" for k in missing))
+        created = call.state.add_group_app(group, body)
+        return JSONResponse({**_app_json(created), "secret": "gloas-" + "s" * 64}, status_code=201)
+    if "app" in call.params:
+        found = next((a for a in apps if a.id == int(call.params["app"])), None)
+        if found is None:
+            raise EmuError(404, "404 Application Not Found")
+        if call.request.method == "DELETE":
+            apps.remove(found)
+            return Response(status_code=204)
+        return JSONResponse(_app_json(found))  # GET, and PUT, which changes nothing (recorded)
+    return JSONResponse([_app_json(a) for a in apps])
+
+
+def _app_json(app: Any) -> dict[str, Any]:
+    return {
+        "id": app.id,
+        "application_id": app.application_id,
+        "application_name": app.name,
+        "callback_url": app.callback_url,
+        "confidential": app.confidential,
+        "scopes": app.scopes,
+    }
+
+
 def _hook_json(hook: Any, p: Project) -> dict[str, Any]:
     return {
         "id": hook.id,
@@ -395,6 +449,13 @@ def _hook_json(hook: Any, p: Project) -> dict[str, Any]:
     }
 
 
+# GitLab 19.6.2's answer to an OAuth token whose scopes do not cover the call (recorded: read_user, /projects)
+INSUFFICIENT_SCOPE = {
+    "error": "insufficient_scope",
+    "error_description": "The request requires higher privileges than provided by the access token.",
+    "scope": "ai_workflows api read_api",
+}
+
 _P = r"(?P<project>[^/]+)"
 _MR = _P + r"/merge_requests/(?P<iid>\d+)"
 ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
@@ -405,6 +466,11 @@ ROUTES: list[tuple[str, re.Pattern[str], Handler]] = [
         ("GET", "/users", users),
         ("GET", "/projects", projects),
         ("GET", r"/groups/(?P<group>[^/]+)/projects", group_projects),
+        ("GET", r"/groups/(?P<group>[^/]+)/applications", group_applications),
+        ("POST", r"/groups/(?P<group>[^/]+)/applications", group_applications),
+        ("GET", r"/groups/(?P<group>[^/]+)/applications/(?P<app>\d+)", group_applications),
+        ("PUT", r"/groups/(?P<group>[^/]+)/applications/(?P<app>\d+)", group_applications),
+        ("DELETE", r"/groups/(?P<group>[^/]+)/applications/(?P<app>\d+)", group_applications),
         ("GET", "/projects/" + _P, project),
         ("GET", "/projects/" + _MR, merge_request),
         ("GET", "/projects/" + _MR + "/versions", versions),
@@ -449,11 +515,18 @@ async def dispatch(state: GitLabState, request: Request) -> Response:
             return JSONResponse(
                 {"message": f"{fault.status} emulated fault"}, status_code=fault.status, headers=headers
             )
-        token = (
-            request.headers.get("private-token")
-            or request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-        )
-        user = state.user_by_token(token)
+        private = request.headers.get("private-token")
+        bearer = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        oauth = state.oauth_tokens.get(bearer) if not private else None
+        if oauth is not None:  # an OAuth token works as Bearer only (recorded: 401 in PRIVATE-TOKEN)
+            if not oauth.valid:
+                raise EmuError(401, "401 Unauthorized")
+            user = state.users[oauth.user_id]
+            if not (raw_path == "/api/v4/user" and "read_user" in oauth.scopes):
+                status = 403
+                return JSONResponse(INSUFFICIENT_SCOPE, status_code=403)
+        else:
+            user = state.user_by_token(private or bearer)
         username = user.username
         for method, pattern, handler in ROUTES:
             match = pattern.match(raw_path)

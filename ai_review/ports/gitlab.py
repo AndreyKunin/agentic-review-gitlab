@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 from ai_review.domain.fingerprints import FindingId
-from ai_review.domain.review_state import ACCEPTED_MARKER, ReviewState, StateBlockResult
+from ai_review.domain.review_state import ACCEPTED_MARKER, Requester, ReviewState, StateBlockResult
 from ai_review.domain.secrets import SecretValue
 
 # Access levels as GitLab reports them (recorded: Developer 30, Owner 50).
@@ -48,6 +48,16 @@ class PipelineJob:
 
 
 @dataclass(frozen=True)
+class TokenInfo:
+    """What GitLab says about a person's OAuth token (``GET /oauth/token/info``; tier-3 §6)."""
+
+    user_id: int  # resource_owner_id
+    application_uid: str  # the client id of the OAuth application the token was issued to
+    scopes: tuple[str, ...]
+    expires_in_seconds: int | None
+
+
+@dataclass(frozen=True)
 class MrNote:
     """One comment of an MR as GitLab holds it now."""
 
@@ -57,6 +67,9 @@ class MrNote:
     author_username: str
     system: bool
     created_at: datetime | None = None  # None: GitLab did not say (never in a recorded answer)
+    updated_at: str = ""  # as GitLab writes it; an edit changes it (the discussion fingerprint, tier-3 §9)
+    resolved: bool = False
+    resolved_by_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -78,7 +91,7 @@ class MrSnapshot:
     source_branch: str
     target_branch: str
     head_sha: str
-    diff_refs: DiffRefs | None  # None right after the MR is created: GitLab fills it in asynchronously
+    diff_refs: DiffRefs | None  # None until GitLab has prepared the diff (asynchronously)
     state: str
     author_username: str
     web_url: str
@@ -92,6 +105,17 @@ class MrSnapshot:
 
 
 @dataclass(frozen=True)
+class ProjectInfo:
+    """A project as a clone needs it (``GET /projects/:id``; tier-3 §4.3)."""
+
+    id: int
+    path: str  # path_with_namespace
+    http_url: str  # http_url_to_repo
+    ssh_url: str  # ssh_url_to_repo
+    default_branch: str
+
+
+@dataclass(frozen=True)
 class TreeEntry:
     path: str
     kind: Literal["blob", "tree"]
@@ -101,6 +125,8 @@ class TreeEntry:
 class GitLabUser:
     id: int
     username: str
+    bot: bool = False  # a bot user (GitLab's ``bot``): never a person who asks for a review
+    state: str = "active"  # GitLab's ``state``: active, blocked, …
 
 
 @dataclass(frozen=True)
@@ -116,6 +142,7 @@ class ThreadNote:
     author: str  # username
     body: str
     by_bot: bool
+    requested_by: Requester | None = None  # Tier 3: from a valid attribution marker in the bot's note
 
 
 @dataclass(frozen=True)
@@ -131,6 +158,7 @@ class BotThread:
     resolved_by_bot: bool = False  # the reviewer resolved it itself (fixed or obsolete)
     body: str = ""  # the first note: the finding as posted, with its hidden details
     replies: tuple[ThreadNote, ...] = ()  # the notes after the first, oldest first
+    requested_by: Requester | None = None  # Tier 3: from a valid attribution marker in the first note
 
     @property
     def accepted(self) -> bool:
@@ -227,7 +255,7 @@ class GitLabPort(Protocol):
     async def read_repository_file(self, project_id: int, path: str, ref: str) -> bytes | None: ...
     async def get_repository_tree(self, project_id: int, ref: str, depth: int) -> list[TreeEntry]: ...
     async def get_member_access_level(self, project_id: int, user_id: int) -> int: ...
-    async def get_user(self, token: SecretValue) -> GitLabUser: ...
+    async def get_user(self, token: SecretValue, *, bearer: bool = False) -> GitLabUser: ...
     async def find_summary_note(self, mr: MrRef) -> SummaryNote | None: ...
     async def list_bot_threads(self, mr: MrRef) -> list[BotThread]: ...
     async def upsert_summary_note(
@@ -244,3 +272,5 @@ class GitLabPort(Protocol):
     async def bot(self) -> GitLabUser: ...
     async def list_pipeline_jobs(self, pipeline: PipelineRef) -> list[PipelineJob]: ...
     async def download_job_report(self, project_id: int, job_id: int, report_type: str) -> bytes | None: ...
+    async def token_info(self, token: SecretValue) -> TokenInfo | None: ...
+    async def get_project(self, project_id: int) -> ProjectInfo: ...

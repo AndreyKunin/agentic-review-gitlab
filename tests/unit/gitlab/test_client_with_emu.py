@@ -1,5 +1,7 @@
 """The GitLab client against gitlab-emu: one batch review; threads updated, not repeated (§3.6)."""
 
+import re
+
 import httpx
 import pytest
 
@@ -16,6 +18,7 @@ from ai_review.ports.gitlab import (
     NewThread,
     Reply,
 )
+from tests.emulators.gitlab_emu.state import Fault
 from tests.support.gitlab_world import World, client_for
 
 A, B, C = FindingId("F-aaaaaaaa"), FindingId("F-bbbbbbbb"), FindingId("F-cccccccc")
@@ -248,3 +251,40 @@ async def test_the_merge_requests_description(gitlab: GitLabClient, world: World
     assert (await gitlab.get_merge_request(world.ref)).description == ""  # none: GitLab sends null
     world.mr.description = "Adds CSV exports. Closes #12."
     assert (await gitlab.get_merge_request(world.ref)).description == "Adds CSV exports. Closes #12."
+
+
+# ── Tier 3: a watched client for one publish (tier-3 §9, step 4; plan T9) ────
+
+
+def wrote(client: GitLabClient) -> bool:
+    return client.wrote
+
+
+async def test_a_watched_client_calls_back_after_each_request_and_tells_whether_it_wrote(
+    gitlab: GitLabClient, world: World
+) -> None:
+    calls: list[str] = []
+
+    async def refresh() -> None:
+        calls.append("refresh")
+
+    watched = gitlab.watched(refresh)
+    await watched.get_merge_request(world.ref)
+    await watched.list_discussions(world.ref)
+    assert not wrote(watched) and len(calls) == 2
+    await watched.create_note(world.ref, "a note")
+    assert wrote(watched) and len(calls) == 3
+    assert not gitlab.wrote  # the original client is not watched
+
+
+async def test_a_watched_client_counts_a_failed_write_as_written(gitlab: GitLabClient, world: World) -> None:
+    world.emu.state.faults.append(Fault("POST", re.compile(r"/notes$"), 500, 1))
+    calls: list[str] = []
+
+    async def refresh() -> None:
+        calls.append("refresh")
+
+    watched = gitlab.watched(refresh)
+    with pytest.raises(GitLabError):
+        await watched.create_note(world.ref, "a note")
+    assert watched.wrote and calls == ["refresh"]  # GitLab may have written before it failed

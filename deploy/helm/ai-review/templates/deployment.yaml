@@ -64,6 +64,7 @@ spec:
             - { name: AI_REVIEW_WORK_DIR, value: /work }
             - { name: LOG_LEVEL, value: {{ .Values.logLevel | quote }} }
             - { name: AI_REVIEW_DEFAULTS_FILE, value: /config/defaults.yaml }
+            - { name: FORWARDED_ALLOW_IPS, value: {{ .Values.forwardedAllowIps | quote }} }
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -17,6 +17,13 @@ from tests.emulators.gitlab_emu.model import DEVELOPER, MergeRequest
 from tests.emulators.gitlab_emu.oidc import TokenIssuer
 from tests.emulators.gitlab_emu.state import EmuError, Fault, GitLabState
 from tests.emulators.gitlab_emu.webhooks import Delivery, deliver, note_payload
+
+# GitLab 19.6.2's answer to an unknown, expired or revoked token, or a personal access token (recorded)
+INVALID_TOKEN = {
+    "error": "invalid_token",
+    "error_description": "The access token is invalid",
+    "state": "unauthorized",
+}
 
 
 class _Model(BaseModel):
@@ -37,6 +44,11 @@ class NewProject(_Model):
     forked_from: str | None = None
 
 
+class NewGroupOwner(_Model):
+    group: str  # a group's full path
+    username: str
+
+
 class NewMergeRequest(_Model):
     project: str
     source_branch: str
@@ -53,6 +65,7 @@ class MergeRequestUpdate(_Model):
     draft: bool | None = None
     labels: list[str] | None = None
     refresh_head: bool = True  # after commits were pushed to the source branch
+    state: Literal["opened", "merged", "closed"] | None = None
 
 
 class NewPipeline(_Model):
@@ -61,6 +74,20 @@ class NewPipeline(_Model):
     jobs: dict[str, dict[str, Any]] = Field(default_factory=dict)  # job name → file_type → report (JSON)
     mr_project: str | None = None  # the MR it ran for
     mr_iid: int | None = None
+
+
+class NewOAuthToken(_Model):
+    """A token as GitLab issues one after a person signs in to an OAuth application (tier-3 §6)."""
+
+    username: str
+    application_uid: str
+    scopes: list[str] = Field(default_factory=lambda: ["read_user"])
+    expires_in_seconds: int = 7200
+
+
+class OAuthTokenChange(_Model):
+    token: str
+    action: str  # revoke | expire
 
 
 class PersonComment(_Model):
@@ -128,6 +155,51 @@ def create_emulator(
     async def jwks() -> dict[str, Any]:
         return issuer.jwks()
 
+    @gitlab.get("/.well-known/oauth-authorization-server")
+    async def oauth_metadata() -> dict[str, Any]:
+        """GitLab's OAuth metadata (RFC 8414), with the keys GitLab 19.6.2 sends that sign-in uses."""
+        return {
+            "issuer": base_url,
+            "authorization_endpoint": f"{base_url}/oauth/authorize",
+            "token_endpoint": f"{base_url}/oauth/token",
+            "revocation_endpoint": f"{base_url}/oauth/revoke",
+            "introspection_endpoint": f"{base_url}/oauth/introspect",
+            "registration_endpoint": f"{base_url}/oauth/register",
+            "jwks_uri": f"{base_url}/oauth/discovery/keys",
+            "scopes_supported": ["api", "read_api", "read_user", "openid", "profile", "email"],
+            "response_types_supported": ["code"],
+            "grant_types_supported": [
+                "authorization_code",
+                "client_credentials",
+                "device_code",
+                "refresh_token",
+            ],
+            "token_endpoint_auth_methods_supported": ["client_secret_basic", "client_secret_post"],
+            "code_challenge_methods_supported": ["plain", "S256"],
+        }
+
+    @gitlab.get("/oauth/token/info")
+    async def token_info(request: Request) -> JSONResponse:
+        """``GET /oauth/token/info`` as GitLab 19.6.2 answers it (recorded): only for a valid OAuth token."""
+        bearer = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+        found = state.oauth_tokens.get(bearer)
+        state.calls.append({"method": "GET", "path": "/oauth/token/info", "user": None, "status": 0})
+        if found is None or not found.valid:
+            state.calls[-1]["status"] = 401
+            return JSONResponse(INVALID_TOKEN, status_code=401)
+        state.calls[-1]["status"] = 200
+        return JSONResponse(
+            {
+                "resource_owner_id": found.user_id,
+                "scope": list(found.scopes),
+                "scopes": list(found.scopes),
+                "expires_in": found.expires_in_seconds,
+                "expires_in_seconds": found.expires_in_seconds,
+                "application": {"uid": found.application_uid},
+                "created_at": 1797800000,
+            }
+        )
+
     @gitlab.api_route(
         "/api/v4/{rest:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False
     )
@@ -194,6 +266,19 @@ def create_emulator(
             created.members[user(username).id] = level
         return {"id": created.id, "path": created.path}
 
+    @control.post("/_emu/group-owners")
+    async def add_group_owner(new: NewGroupOwner) -> dict[str, Any]:
+        state.group_owners.setdefault(new.group, set()).add(user(new.username).id)
+        return {"group": new.group, "owner": new.username}
+
+    @control.get("/_emu/group-apps/{group:path}")
+    async def group_apps(group: str) -> list[dict[str, Any]]:
+        return [
+            {"id": a.id, "application_id": a.application_id, "name": a.name, "callback_url": a.callback_url,
+             "scopes": a.scopes, "confidential": a.confidential}
+            for a in state.group_apps.get(group, [])
+        ]  # fmt: skip
+
     @control.post("/_emu/merge_requests")
     async def add_merge_request(new: NewMergeRequest) -> dict[str, Any]:
         created = state.add_merge_request(
@@ -216,6 +301,8 @@ def create_emulator(
             mr.draft = update.draft
         if update.labels is not None:
             mr.labels = sorted(update.labels)
+        if update.state is not None:
+            mr.state = update.state
         if update.refresh_head:
             state.refresh_head(mr)
         return {"head_sha": state.shas(mr)[2]}
@@ -243,6 +330,27 @@ def create_emulator(
             "project_id": created.project_id,
             "jobs": {j.name: j.id for j in created.jobs},
         }
+
+    @control.post("/_emu/oauth-tokens")
+    async def add_oauth_token(new: NewOAuthToken) -> dict[str, str]:
+        """A person signed in: GitLab issued an OAuth token to the application ``application_uid``."""
+        found = state.add_oauth_token(
+            user(new.username), new.application_uid, tuple(new.scopes), new.expires_in_seconds
+        )
+        return {"token": found.token}
+
+    @control.post("/_emu/oauth-tokens/change")
+    async def change_oauth_token(change: OAuthTokenChange) -> dict[str, bool]:
+        found = state.oauth_tokens.get(change.token)
+        if found is None:
+            raise HTTPException(404, "no such token")
+        if change.action == "revoke":
+            found.revoked = True
+        elif change.action == "expire":
+            found.expires_in_seconds = 0
+        else:
+            raise HTTPException(422, "action must be revoke or expire")
+        return {"valid": found.valid}
 
     @control.post("/_emu/comments")
     async def comment(new: PersonComment) -> dict[str, Any]:

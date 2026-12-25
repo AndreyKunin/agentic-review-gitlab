@@ -96,6 +96,25 @@ async def test_diff_refs_are_none_until_gitlab_fills_them() -> None:
     assert (await client.get_merge_request(MR)).diff_refs is None
 
 
+async def test_diff_refs_are_none_while_gitlab_still_prepares_the_diff() -> None:
+    # Seen on GitLab 19.6 (2026-12-23, plan T12): a new MR has diff_refs while detailed_merge_status is still
+    # "preparing" ("Merge request diff is being created"), and a position on them is refused ("line_code can't
+    # be blank"). The diff_refs are usable once GitLab has left "preparing".
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = dict(recorded("get_merge_request")["response"]["body"])
+        assert body["diff_refs"]
+        body["detailed_merge_status"] = "preparing"
+        return httpx.Response(200, json=body)
+
+    client = GitLabClient(
+        base_url="http://localhost",
+        token=SecretValue("t"),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        clock=FakeClock(),
+    )
+    assert (await client.get_merge_request(MR)).diff_refs is None
+
+
 async def test_file_on_a_branch_and_a_missing_file() -> None:
     client = _replay(file_raw_on_source="", file_raw_missing="").client()
     content = await client.read_repository_file(PROJECT, "services/pipeline/routes/exports.py", "review")

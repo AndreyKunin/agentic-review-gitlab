@@ -10,6 +10,10 @@ Behaviour recorded from GitLab 19.6 (tests/unit/gitlab/recordings, decision Q36)
   as a thread on the MR itself, and anything still left is a ``publish_incomplete`` error, never silence.
 - The reviewer's own comments are recognised by their author being the bot **and** their hidden marker: anyone
   can paste a marker into a comment, so a person's note is never taken for the bot's.
+- Tier 3 (tier-3 §4.10): with the installation's ``signer``, ``list_bot_threads`` reads the attribution marker
+  of each of the bot's notes into ``requested_by``. A marker is trusted only in the bot's note and only with a
+  valid signature; a bot note whose marker does not verify was edited, which is logged. Without a signer
+  (Tiers 1 and 2) nothing is read.
 - While nothing is open the summary note is deleted and the state kept in a draft note of the bot: GitLab
   shows a draft to its author only (other users list neither the draft nor a note), and a draft can be
   edited in place (``PUT draft_notes/:id``).
@@ -18,7 +22,8 @@ Behaviour recorded from GitLab 19.6 (tests/unit/gitlab/recordings, decision Q36)
 project (``also``: the project its pipeline ran in, for the analyser reports of a fork MR).
 """
 
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 from urllib.parse import quote
@@ -28,12 +33,17 @@ import httpx
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import (
     SUMMARY_MARKER,
+    NoteKind,
+    Requester,
     ReviewState,
     decode_state_block,
     encode_state_block,
     find_finding_markers,
+    has_attribution_marker,
+    read_attribution,
 )
 from ai_review.domain.secrets import SecretValue
+from ai_review.domain.signing import Signer
 from ai_review.ports.clock import Clock
 from ai_review.ports.gitlab import (
     BotThread,
@@ -50,12 +60,14 @@ from ai_review.ports.gitlab import (
     NoteRef,
     PipelineJob,
     PipelineRef,
+    ProjectInfo,
     PublishedReview,
     Reply,
     ReportTooLarge,
     ReviewItem,
     SummaryNote,
     ThreadNote,
+    TokenInfo,
     TreeEntry,
 )
 
@@ -63,6 +75,7 @@ PER_PAGE = 100
 MAX_REPORT_BYTES = 5 * 1024 * 1024  # one analyser report (design §5.3)
 MAX_ATTEMPTS = 3  # for reads and idempotent writes on 429 / 5xx / network errors
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+log = logging.getLogger(__name__)
 
 
 def _kind(status: int) -> GitLabErrorKind:
@@ -129,6 +142,9 @@ def _note(data: Mapping[str, Any]) -> MrNote:
         author_username=str(author.get("username") or ""),
         system=bool(data.get("system")),
         created_at=_time(data.get("created_at")),
+        updated_at=str(data.get("updated_at") or ""),
+        resolved=bool(data.get("resolved")),
+        resolved_by_id=int((data.get("resolved_by") or {}).get("id") or 0) or None,
     )
 
 
@@ -150,8 +166,13 @@ class GitLabClient:
         http: httpx.AsyncClient,
         clock: Clock,
         allowed_projects: frozenset[int] | None = None,
+        signer: Signer | None = None,
+        after_call: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._api = base_url.rstrip("/") + "/api/v4"
+        self._signer = signer  # Tier 3: reads the attribution markers (tier-3 §4.10)
+        self._after_call = after_call
+        self.wrote = False  # a request other than GET was sent: GitLab may have changed (watched())
         self._token = token
         self._http = http
         self._clock = clock
@@ -170,6 +191,20 @@ class GitLabClient:
             allowed_projects=frozenset((project_id, *also)),
         )
 
+    def watched(self, after_call: Callable[[], Awaitable[object]]) -> GitLabClient:
+        """A client for one Tier 3 publish (tier-3 §9, step 4): ``after_call`` runs after each request to
+        GitLab, to refresh the MR's lease, and ``wrote`` tells whether any request other than GET was sent."""
+        client = GitLabClient(
+            base_url=self._api.removesuffix("/api/v4"),
+            token=self._token,
+            http=self._http,
+            clock=self._clock,
+            signer=self._signer,
+            after_call=after_call,
+        )
+        client._bot = self._bot
+        return client
+
     def _check_project(self, project_id: int) -> None:
         if self._allowed is not None and project_id not in self._allowed:
             raise GitLabError(GitLabErrorKind.NOT_ALLOWED)
@@ -187,17 +222,38 @@ class GitLabClient:
         json: Any = None,
         token: SecretValue | None = None,
         retry: bool = True,
+        bearer: bool = False,
+        api: bool = True,
+    ) -> httpx.Response:
+        """``bearer``: the token goes as ``Authorization: Bearer`` (an OAuth token: GitLab refuses one in
+        ``PRIVATE-TOKEN``, recorded on 19.6.2). ``api=False``: ``path`` is outside ``/api/v4``, such as
+        ``/oauth/token/info``."""
+        if method != "GET":
+            self.wrote = True  # before sending: a request that fails may still have changed something
+        try:
+            return await self._request(method, path, params, json, token, retry, bearer, api)
+        finally:
+            if self._after_call is not None:
+                await self._after_call()
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        params: Mapping[str, Any] | None,
+        json: Any,
+        token: SecretValue | None,
+        retry: bool,
+        bearer: bool,
+        api: bool,
     ) -> httpx.Response:
         attempts = MAX_ATTEMPTS if retry else 1
+        secret = (token or self._token).reveal()
+        headers = {"Authorization": f"Bearer {secret}"} if bearer else {"PRIVATE-TOKEN": secret}
+        url = (self._api if api else self._api.removesuffix("/api/v4")) + path
         for attempt in range(1, attempts + 1):
             try:
-                response = await self._http.request(
-                    method,
-                    self._api + path,
-                    params=params,
-                    json=json,
-                    headers={"PRIVATE-TOKEN": (token or self._token).reveal()},
-                )
+                response = await self._http.request(method, url, params=params, json=json, headers=headers)
             except httpx.HTTPError:
                 if attempt == attempts:
                     raise GitLabError(GitLabErrorKind.UNAVAILABLE) from None
@@ -243,9 +299,12 @@ class GitLabClient:
         self._check_project(mr.project_id)
         data = (await self._send("GET", self._mr_path(mr))).json()
         refs = data.get("diff_refs") or {}
+        # GitLab shows diff_refs before it has written the diff ("preparing"), and refuses positions on them
+        # until then: they count as missing while it prepares
+        preparing = data.get("detailed_merge_status") == "preparing"
         diff_refs = (
             DiffRefs(base_sha=refs["base_sha"], start_sha=refs["start_sha"], head_sha=refs["head_sha"])
-            if refs.get("base_sha") and refs.get("head_sha") and refs.get("start_sha")
+            if refs.get("base_sha") and refs.get("head_sha") and refs.get("start_sha") and not preparing
             else None
         )
         return MrSnapshot(
@@ -310,10 +369,16 @@ class GitLabClient:
             raise
         return int(response.json()["access_level"])
 
-    async def get_user(self, token: SecretValue) -> GitLabUser:
-        """Who ``token`` belongs to (Tier 2: identify an admin caller by their own token)."""
-        data = (await self._send("GET", "/user", token=token)).json()
-        return GitLabUser(id=int(data["id"]), username=data["username"])
+    async def get_user(self, token: SecretValue, *, bearer: bool = False) -> GitLabUser:
+        """Who ``token`` belongs to (Tier 2: identify an admin caller by their own token). ``bearer``: an
+        OAuth token, which GitLab takes only as ``Authorization: Bearer`` (Tier 3, tier-3 §6)."""
+        data = (await self._send("GET", "/user", token=token, bearer=bearer)).json()
+        return GitLabUser(
+            id=int(data["id"]),
+            username=data["username"],
+            bot=bool(data.get("bot")),
+            state=str(data.get("state") or "active"),
+        )
 
     async def find_summary_note(self, mr: MrRef) -> SummaryNote | None:
         """The reviewer's summary note: written by the bot and carrying the summary marker; else the bot's
@@ -358,28 +423,54 @@ class GitLabClient:
                 continue
             resolved = bool(first.get("resolved"))
             resolved_by = (first.get("resolved_by") or {}).get("username") if resolved else None
+            finding_id = markers[0]
             threads.append(
                 BotThread(
                     discussion_id=discussion["id"],
                     first_note_id=int(first["id"]),
-                    finding_id=markers[0],
+                    finding_id=finding_id,
                     resolved=resolved,
                     resolved_by=resolved_by,
                     has_position=bool(first.get("position")),
                     resolved_by_bot=resolved and resolved_by == bot.username,
                     body=str(first.get("body") or ""),
                     replies=tuple(
-                        ThreadNote(
-                            author=str((note.get("author") or {}).get("username") or ""),
-                            body=str(note.get("body") or ""),
-                            by_bot=(note.get("author") or {}).get("username") == bot.username,
-                        )
+                        self._thread_note(mr, note, bot.username, finding_id)
                         for note in notes[1:]
                         if not note.get("system")
                     ),
+                    requested_by=self._requester(mr, first, NoteKind.THREAD, finding_id),
                 )
             )
         return threads
+
+    def _thread_note(
+        self, mr: MrRef, note: Mapping[str, Any], bot_username: str, finding_id: FindingId
+    ) -> ThreadNote:
+        author = str((note.get("author") or {}).get("username") or "")
+        by_bot = author == bot_username
+        return ThreadNote(
+            author=author,
+            body=str(note.get("body") or ""),
+            by_bot=by_bot,  # a person's note is never read for a marker: anyone can paste one
+            requested_by=self._requester(mr, note, NoteKind.REPLY, finding_id) if by_bot else None,
+        )
+
+    def _requester(
+        self, mr: MrRef, note: Mapping[str, Any], kind: NoteKind, finding_id: FindingId
+    ) -> Requester | None:
+        """The attribution of one of the bot's notes (tier-3 §4.10); None without a signer or a valid marker.
+        A marker that does not verify in the bot's own note means the note was edited: logged, ignored."""
+        body = str(note.get("body") or "")
+        if self._signer is None or not has_attribution_marker(body):
+            return None
+        requester = read_attribution(self._signer, body, kind, finding_id)
+        if requester is None:
+            log.warning(
+                "the attribution marker in the bot's note %s of MR %s!%s does not verify; it is ignored",
+                note.get("id"), mr.project_id, mr.mr_iid,
+            )  # fmt: skip
+        return requester
 
     # ── writing ──────────────────────────────────────────────────────────────
 
@@ -591,3 +682,35 @@ class GitLabClient:
             except httpx.HTTPError:
                 raise GitLabError(GitLabErrorKind.UNAVAILABLE) from None
         raise GitLabError(GitLabErrorKind.INVALID)  # redirected again and again
+
+    # ── Tier 3 (tier-3 §6, §4.9) ─────────────────────────────────────────────
+
+    async def token_info(self, token: SecretValue) -> TokenInfo | None:
+        """What GitLab says about a person's OAuth token; None when GitLab does not take it (unknown, expired,
+        revoked, or a personal access token: ``401``). Asked with that token itself, never the bot's."""
+        try:
+            response = await self._send("GET", "/oauth/token/info", token=token, bearer=True, api=False)
+        except GitLabError as error:
+            if error.status == 401:
+                return None
+            raise
+        data = response.json()
+        expires = data.get("expires_in_seconds")
+        return TokenInfo(
+            user_id=int(data["resource_owner_id"]),
+            application_uid=str((data.get("application") or {}).get("uid") or ""),
+            scopes=tuple(str(scope) for scope in data.get("scopes") or ()),
+            expires_in_seconds=int(expires) if expires is not None else None,
+        )
+
+    async def get_project(self, project_id: int) -> ProjectInfo:
+        """The project's path, clone addresses and default branch."""
+        self._check_project(project_id)
+        data = (await self._send("GET", f"/projects/{project_id}")).json()
+        return ProjectInfo(
+            id=int(data["id"]),
+            path=str(data["path_with_namespace"]),
+            http_url=str(data.get("http_url_to_repo") or ""),
+            ssh_url=str(data.get("ssh_url_to_repo") or ""),
+            default_branch=str(data.get("default_branch") or ""),
+        )

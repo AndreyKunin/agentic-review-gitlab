@@ -1,0 +1,309 @@
+{
+  "exchanges": {
+    "oauth_authorization_server": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/.well-known/oauth-authorization-server",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "authorization_endpoint": "http://localhost/oauth/authorize",
+          "claim_types_supported": [
+            "normal"
+          ],
+          "claims_supported": [
+            "iss",
+            "sub",
+            "aud",
+            "exp",
+            "iat",
+            "sub_legacy",
+            "name",
+            "nickname",
+            "preferred_username",
+            "given_name",
+            "family_name",
+            "email",
+            "email_verified",
+            "website",
+            "profile",
+            "picture",
+            "groups",
+            "groups_direct",
+            "https://gitlab.org/claims/groups/owner",
+            "https://gitlab.org/claims/groups/maintainer",
+            "https://gitlab.org/claims/groups/developer",
+            "project_path",
+            "ci_config_ref_uri",
+            "ref_path",
+            "sha",
+            "environment",
+            "jti"
+          ],
+          "code_challenge_methods_supported": [
+            "plain",
+            "S256"
+          ],
+          "grant_types_supported": [
+            "authorization_code",
+            "client_credentials",
+            "device_code",
+            "refresh_token"
+          ],
+          "id_token_signing_alg_values_supported": [
+            "RS256"
+          ],
+          "introspection_endpoint": "http://localhost/oauth/introspect",
+          "issuer": "http://localhost",
+          "jwks_uri": "http://localhost/oauth/discovery/keys",
+          "registration_endpoint": "http://localhost/oauth/register",
+          "response_modes_supported": [
+            "query",
+            "fragment",
+            "form_post"
+          ],
+          "response_types_supported": [
+            "code"
+          ],
+          "revocation_endpoint": "http://localhost/oauth/revoke",
+          "scopes_supported": [
+            "api",
+            "read_api",
+            "read_user",
+            "create_runner",
+            "manage_runner",
+            "k8s_proxy",
+            "self_rotate",
+            "mcp",
+            "mcp_orbit",
+            "read_repository",
+            "write_repository",
+            "read_virtual_registry",
+            "write_virtual_registry",
+            "read_observability",
+            "write_observability",
+            "ai_features",
+            "sudo",
+            "admin_mode",
+            "read_service_ping",
+            "openid",
+            "profile",
+            "email",
+            "ai_workflows",
+            "user:*"
+          ],
+          "subject_types_supported": [
+            "public"
+          ],
+          "token_endpoint": "http://localhost/oauth/token",
+          "token_endpoint_auth_methods_supported": [
+            "client_secret_basic",
+            "client_secret_post"
+          ],
+          "userinfo_endpoint": "http://localhost/oauth/userinfo"
+        },
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-request-id": "01MADBVSH0DWKB3CNR6BSX1TDB"
+        },
+        "status": 200
+      }
+    },
+    "oauth_projects": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/projects",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "error": "insufficient_scope",
+          "error_description": "The request requires higher privileges than provided by the access token.",
+          "scope": "ai_workflows api read_api"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01MADBVY8HF0SYKJRNE8S1TBC0"
+        },
+        "status": 403
+      }
+    },
+    "oauth_user": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/user",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "avatar_url": "[scrubbed]",
+          "bio": "[scrubbed]",
+          "bot": false,
+          "can_create_group": true,
+          "can_create_project": true,
+          "color_scheme_id": 1,
+          "commit_email": "[scrubbed]",
+          "confirmed_at": "2026-11-27T05:52:23.172Z",
+          "created_at": "2026-11-27T05:52:23.497Z",
+          "current_sign_in_at": "2026-12-21T22:32:01.045Z",
+          "discord": "[scrubbed]",
+          "email": "[scrubbed]",
+          "external": false,
+          "github": "[scrubbed]",
+          "id": 4,
+          "identities": [],
+          "job_title": "[scrubbed]",
+          "last_activity_on": "2026-12-21",
+          "last_sign_in_at": "2026-12-21T05:19:04.909Z",
+          "linkedin": "[scrubbed]",
+          "local_time": null,
+          "location": "[scrubbed]",
+          "locked": false,
+          "name": "[scrubbed]",
+          "organization": "[scrubbed]",
+          "preferred_language": "en",
+          "private_profile": false,
+          "projects_limit": 100000,
+          "pronouns": null,
+          "public_email": null,
+          "state": "active",
+          "theme_id": 3,
+          "twitter": "[scrubbed]",
+          "two_factor_enabled": false,
+          "username": "developer-user",
+          "web_url": "http://localhost/developer-user",
+          "website_url": "[scrubbed]",
+          "work_information": null
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01MADBVY7EBNG9CVYVE7Q9V0NH"
+        },
+        "status": 200
+      }
+    },
+    "oauth_user_as_private_token": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/api/v4/user",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "message": "401 Unauthorized"
+        },
+        "headers": {
+          "content-type": "application/json",
+          "x-request-id": "01MADBVY84W8EH2K47S4PNSHVF"
+        },
+        "status": 401
+      }
+    },
+    "token_info": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/oauth/token/info",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "application": {
+            "uid": "53c2bb650ce42f444f349e27f4b3ca83257c434975090e9f0d1de7045531aaaa"
+          },
+          "created_at": 1797892470,
+          "expires_in": 7200,
+          "expires_in_seconds": 7200,
+          "resource_owner_id": 4,
+          "scope": [
+            "read_user"
+          ],
+          "scopes": [
+            "read_user"
+          ]
+        },
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-request-id": "01MADBVY4JSNAJV4TDSR0CHTCG"
+        },
+        "status": 200
+      }
+    },
+    "token_info_garbage": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/oauth/token/info",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "error": "invalid_token",
+          "error_description": "The access token is invalid",
+          "state": "unauthorized"
+        },
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-request-id": "01MADBVY5C13ZFSSY9M1JSD7GX"
+        },
+        "status": 401
+      }
+    },
+    "token_info_personal_token": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/oauth/token/info",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "error": "invalid_token",
+          "error_description": "The access token is invalid",
+          "state": "unauthorized"
+        },
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-request-id": "01MADBVY4ZNG712JQDE342E0HB"
+        },
+        "status": 401
+      }
+    },
+    "token_info_without_token": {
+      "request": {
+        "json": null,
+        "method": "GET",
+        "path": "/oauth/token/info",
+        "query": {}
+      },
+      "response": {
+        "body": {
+          "error": "invalid_token",
+          "error_description": "The access token is invalid",
+          "state": "unauthorized"
+        },
+        "headers": {
+          "content-type": "application/json; charset=utf-8",
+          "x-request-id": "01MADBVY73T3EE6J1TRNDDMFVH"
+        },
+        "status": 401
+      }
+    }
+  },
+  "findings": {
+    "oauth_application_confidential": false,
+    "oauth_application_deleted": true,
+    "oauth_application_uid_matches": true,
+    "oauth_client_id_is_64_hex": true,
+    "oauth_token_expires_in": 7200,
+    "oauth_token_scope": "read_user",
+    "project_id": 2,
+    "version": "19.6.2"
+  },
+  "gitlab_version": "19.6.2"
+}

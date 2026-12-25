@@ -5,13 +5,15 @@ Tests act as people do — through GitLab's API, with the dev user's token (a br
 observe through GitLab (pipelines, jobs, threads, notes) and llm-emu's control API (what the "model" got).
 Runs in a container of the dev image on the cluster's network (``run.sh``), with the run's state from
 ``provision.py``.
+
+Every wait is for an event (``events.py``): GitLab's webhooks, the service's log and pods, llm-emu's request
+log. No wait, client or command has a time limit.
 """
 
 import json
 import os
 import subprocess
 import tempfile
-import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -24,6 +26,7 @@ import yaml
 
 from ai_review.cli import ci_template_text
 from tests.fixtures.samples import build_samples
+from tests.integration.events import HOOK_EVENTS, WEBHOOK_PORT, Events
 from tests.integration.provision import GitLab, Settings, _commit_files, _project, _push
 
 FINISHED = {"success", "failed", "canceled", "skipped"}
@@ -50,21 +53,100 @@ class It:
         self.webhook_secret: str = state["webhook_secret"]
         api = f"{self.settings.gitlab}/api/v4"
         self.dev = httpx.Client(
-            base_url=api, headers={"PRIVATE-TOKEN": self.users["dev"]["token"]}, timeout=60
+            base_url=api, headers={"PRIVATE-TOKEN": self.users["dev"]["token"]}, timeout=None
         )
         self.ops = httpx.Client(
-            base_url=api, headers={"PRIVATE-TOKEN": self.users["ops"]["token"]}, timeout=60
+            base_url=api, headers={"PRIVATE-TOKEN": self.users["ops"]["token"]}, timeout=None
         )
         server = os.environ["IT_SERVER"]
-        self.llm = httpx.Client(base_url=f"http://{server}:30081", timeout=30)
-        self.service = httpx.Client(base_url=self.settings.service, timeout=30)
+        self.llm = httpx.Client(base_url=f"http://{server}:30081", timeout=None)
+        self.service = httpx.Client(base_url=self.settings.service, timeout=None)
         self.bot = self.users["bot"]["username"]
+        self.events = Events()
+        self.webhook_url = self.events.serve()
+        self.events.follow_service("ai-review", SERVICE_PODS)
+        self._hooks: list[tuple[int, int]] = []
+        for project in self._run_projects():
+            self.watch(project)
 
     def close(self) -> None:
+        for project, hook in self._hooks:  # a later run on this environment has a container of its own
+            self.ops.delete(f"/projects/{project}/hooks/{hook}")
+        self.events.close()
         for client in (self.dev, self.ops, self.llm, self.service):
             client.close()
         if hasattr(self, "_work"):
             self._work.cleanup()
+
+    # ── events ───────────────────────────────────────────────────────────────
+
+    def _run_projects(self) -> list[int]:
+        found: list[int] = []
+        page = "1"
+        while page:
+            response = self.ops.get(
+                f"/groups/{quote(self.settings.group, safe='')}/projects",
+                params={"include_subgroups": True, "per_page": 100, "page": page},
+            )
+            found += [int(p["id"]) for p in self._ok(response)]
+            page = response.headers.get("x-next-page", "")
+        return found
+
+    def watch(self, project: int) -> None:
+        """GitLab sends the project's events to this run's event stream too; a hook a stopped run left
+        (to its own container's address) is removed."""
+        for left in self._ok(self.ops.get(f"/projects/{project}/hooks")):
+            if left["url"].endswith(f":{WEBHOOK_PORT}/"):
+                self._ok(self.ops.delete(f"/projects/{project}/hooks/{left['id']}"))
+        hook = self._ok(
+            self.ops.post(
+                f"/projects/{project}/hooks",
+                json={"url": self.webhook_url, "enable_ssl_verification": False, **HOOK_EVENTS},
+            )
+        )
+        self._hooks.append((project, int(hook["id"])))
+
+    def service_hook(self, project: int) -> dict[str, Any]:
+        """The project's webhook to the service (not the one of this run's events)."""
+        hooks = self._ok(self.ops.get(f"/projects/{project}/hooks"))
+        (hook,) = [h for h in hooks if h["url"].endswith("/v1/gitlab-events")]
+        found: dict[str, Any] = hook
+        return found
+
+    def service_deliveries(self, mr: Mr, note_id: int) -> list[dict[str, Any]]:
+        """GitLab's log of its deliveries of a comment to the service's webhook."""
+        hook = self.service_hook(mr.project_id)
+        logged = self._ok(
+            # the newest 20: GitLab refuses more per page here (400 "per_page does not have a valid value")
+            self.ops.get(f"/projects/{mr.project_id}/hooks/{hook['id']}/events", params={"per_page": 20})
+        )
+        return [
+            e
+            for e in logged
+            if ((e.get("request_data") or {}).get("object_attributes") or {}).get("id") == note_id
+        ]
+
+    def pushed(self, project: int, branch: str, sha: str | None = None) -> None:
+        """Until GitLab has sent the push event of ``branch`` (at ``sha``, if given): it has then done its
+        work after the push. An MR opened before that may get a second MR pipeline, from GitLab's refresh of
+        the MR after the push (seen 2026-12-24: "two MR pipelines for a new project's first MR")."""
+
+        def seen() -> bool:
+            return any(
+                source == "gitlab"
+                and isinstance(event, dict)
+                and event.get("object_kind") == "push"
+                and event.get("project_id") == project
+                and event.get("ref") == f"refs/heads/{branch}"
+                and (sha is None or event.get("checkout_sha") == sha)
+                for source, event in list(self.events.seen)
+            )
+
+        self.until(seen)
+
+    def until[T](self, check: Callable[[], T | None]) -> T:
+        """``check`` now and after each event, until it answers something truthy; that answer."""
+        return self.events.until(check)
 
     # ── GitLab, as the dev user ──────────────────────────────────────────────
 
@@ -91,8 +173,10 @@ class It:
         self._ok(
             self.dev.post(f"/projects/{project}/repository/branches", params={"branch": name, "ref": branch})
         )
+        self.pushed(project, name)
         if files:
-            self.commit(Mr(project, 0, name, tier), files, "before the MR")
+            sha = self.commit(Mr(project, 0, name, tier), files, "before the MR")
+            self.pushed(project, name, sha)
         body: dict[str, Any] = {"source_branch": name, "target_branch": "main", "title": f"{branch} ({name})"}
         if labels:
             body["labels"] = ",".join(labels)
@@ -110,13 +194,10 @@ class It:
                 json={"namespace_path": f"{self.settings.group}/tier2/forks", "path": path, "name": path},
             )
         )
-        self.until(
-            lambda: (
-                self._ok(self.dev.get(f"/projects/{fork['id']}"))["import_status"] in ("finished", "none")
-            ),
-            300,
-            f"the fork {path} was never ready",
-        )
+        self.watch(int(fork["id"]))
+        # GitLab sends no event when a fork's copy is done: each answer is asked again at once
+        while self._ok(self.dev.get(f"/projects/{fork['id']}"))["import_status"] not in ("finished", "none"):
+            pass
         original_project = self._ok(self.dev.get(f"/projects/{original}"))
         self._ok(  # the pipeline file lives in the platform project, as in the original
             self.dev.put(
@@ -129,6 +210,7 @@ class It:
                 f"/projects/{fork['id']}/repository/branches", params={"branch": name, "ref": branch}
             )
         )
+        self.pushed(int(fork["id"]), name)
         created = self._ok(
             self.dev.post(
                 f"/projects/{fork['id']}/merge_requests",
@@ -181,6 +263,7 @@ class It:
             gl.http.close()
         for key, value in (variables or {}).items():
             self._ok(self.ops.post(f"/projects/{made['id']}/variables", json={"key": key, "value": value}))
+        self.watch(int(made["id"]))
         return int(made["id"])
 
     def _bare(self, sample: str) -> Any:
@@ -222,16 +305,24 @@ class It:
         )
         return found
 
-    def wait_pipeline(self, mr: Mr, sha: str | None = None, timeout_s: float = 900) -> dict[str, Any]:
+    def wait_pipeline(self, mr: Mr, sha: str | None = None) -> dict[str, Any]:
         """Until the MR's newest pipeline (for ``sha``, if given) has finished; that pipeline."""
-        deadline = time.monotonic() + timeout_s
-        while True:
+
+        def finished() -> dict[str, Any] | None:
             found = [p for p in self.pipelines(mr) if sha is None or p["sha"] == sha]
-            if found and found[0]["status"] in FINISHED | {"manual"}:
-                return found[0]
-            if time.monotonic() > deadline:
-                raise AssertionError(f"no finished pipeline for !{mr.iid}: {found[:1]}")
-            time.sleep(3)
+            return found[0] if found and found[0]["status"] in FINISHED | {"manual"} else None
+
+        return self.until(finished)
+
+    def wait_job(self, job: dict[str, Any]) -> dict[str, Any]:
+        """Until ``job`` (a retried one, say) has finished; the job as it ended."""
+        path = f"/projects/{job['pipeline']['project_id']}/jobs/{job['id']}"
+
+        def finished() -> dict[str, Any] | None:
+            found: dict[str, Any] = self._ok(self.dev.get(path))
+            return found if found["status"] in ("success", "failed", "canceled") else None
+
+        return self.until(finished)
 
     def jobs(self, mr: Mr, pipeline: dict[str, Any]) -> dict[str, dict[str, Any]]:
         # a fork's MR pipeline runs in the fork: the pipeline says in which project
@@ -263,16 +354,6 @@ class It:
             if n["author"]["username"] == self.bot
             and any(f"<!-- ai-review:reply {i} -->" in n["body"] for i in asked)
         ]
-
-    @staticmethod
-    def until(check: Callable[[], Any], timeout_s: float, failure: str) -> Any:
-        """Poll ``check`` every 3 s until it returns something truthy; that value."""
-        deadline = time.monotonic() + timeout_s
-        while not (found := check()):
-            if time.monotonic() > deadline:
-                raise AssertionError(failure)
-            time.sleep(3)
-        return found
 
     def job_log(self, mr: Mr, job: dict[str, Any]) -> str:
         response = self.dev.get(f"/projects/{job['pipeline']['project_id']}/jobs/{job['id']}/trace")
@@ -314,7 +395,9 @@ class It:
             "db = sqlite3.connect('/data/ai-review.db')\n"
             "db.row_factory = sqlite3.Row\n"
             'rows = db.execute("SELECT r.*, COALESCE((SELECT SUM(u.input_tokens) FROM llm_usage u '
-            "WHERE u.job_kind = 'review' AND u.job_id = r.id), 0) AS used FROM reviews r "
+            "WHERE u.job_kind = 'review' AND u.job_id = r.id), 0) AS used, "
+            "COALESCE((SELECT SUM(u.output_tokens) FROM llm_usage u "
+            "WHERE u.job_kind = 'review' AND u.job_id = r.id), 0) AS written FROM reviews r "
             f'WHERE {where} ORDER BY r.created_at DESC").fetchall()\n'
             "print(json.dumps([dict(r) for r in rows]))\n"
         )
@@ -322,7 +405,8 @@ class It:
         rows = json.loads(out)
         return [
             {"id": r["id"], "merge_request_iid": r["mr_iid"], "status": r["status"], "kind": r["kind"],
-             "attempts": r["attempt_count"], "usage": {"input_tokens": r["used"]},
+             "attempts": r["attempt_count"],
+             "usage": {"input_tokens": r["used"], "output_tokens": r["written"]},
              "failure": json.loads(r["failure_json"]) if r["failure_json"] else None}
             for r in rows
         ]  # fmt: skip
@@ -332,6 +416,32 @@ class It:
 
     def running_reviews(self) -> list[dict[str, Any]]:
         return self._reviews_where("r.status = 'running'")
+
+    def review_done(self, mr: Mr) -> dict[str, Any]:
+        """Until the MR's newest review has ended (the service logs it after writing its status); it."""
+
+        def done() -> dict[str, Any] | None:
+            try:
+                reviews = self.reviews(mr)
+            except AssertionError:  # no service pod to ask (restarting): its next start is an event
+                return None
+            return reviews[0] if reviews and reviews[0]["status"] not in ("queued", "running") else None
+
+        return self.until(done)
+
+    def comment_deliveries(self, note_id: int) -> list[dict[str, Any]]:
+        """The deliveries of a comment the service recorded (``gitlab_events``), each with its outcome."""
+        query = (
+            "import json, sqlite3\n"
+            "db = sqlite3.connect('/data/ai-review.db')\n"
+            "db.row_factory = sqlite3.Row\n"
+            f"rows = db.execute('SELECT * FROM gitlab_events WHERE note_id = {int(note_id)}').fetchall()\n"
+            "print(json.dumps([dict(r) for r in rows]))\n"
+        )
+        found: list[dict[str, Any]] = json.loads(
+            self.kubectl("-n", "ai-review", "exec", "deploy/ai-review", "--", "python", "-c", query)
+        )
+        return found
 
     def state_block(self, mr: Mr) -> dict[str, Any]:
         """The state the summary note carries (``<!-- ai-review:state {...} -->``)."""
@@ -364,8 +474,12 @@ class It:
         self.llm.post("/_emu/faults", json=list(faults)).raise_for_status()
 
     def llm_reset(self) -> None:
-        """No faults, no scenario, no request log."""
+        """No faults, no scenario, no request log; a held request answers."""
         self.llm.post("/_emu/reset").raise_for_status()
+
+    def llm_release(self) -> None:
+        """The requests a ``hang`` fault holds answer now."""
+        self.llm.post("/_emu/release").raise_for_status()
 
     # ── the cluster ──────────────────────────────────────────────────────────
 
@@ -377,11 +491,38 @@ class It:
             input=stdin,
             capture_output=True,
             text=True,
-            timeout=300,
         )
         if check:
             assert done.returncode == 0, done.stderr
         return done.stdout if done.returncode == 0 else ""
+
+    def first_line(self, *args: str, wanted: Callable[[str], bool]) -> str:
+        """Follows a streaming ``kubectl`` (``get -w``, ``logs -f``) until a line is ``wanted``; that line."""
+        command = ["docker", "exec", "-i", os.environ["IT_SERVER"], "kubectl", *args]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as stream:
+            assert stream.stdout is not None
+            try:
+                for line in stream.stdout:
+                    if wanted(line.strip()):
+                        return line.strip()
+                raise AssertionError(f"kubectl {' '.join(args)} ended before the line it waited for")
+            finally:
+                stream.kill()
+
+    def pod_end(self, namespace: str, pod: str) -> str:
+        """Until the pod has ended; its phase, ``Succeeded`` or ``Failed``."""
+        phase = 'jsonpath={.status.phase}{"\\n"}'
+        return self.first_line(
+            "-n",
+            namespace,
+            "get",
+            "pod",
+            pod,
+            "-w",
+            "-o",
+            phase,
+            wanted=lambda p: p in ("Succeeded", "Failed"),
+        )
 
     def kubectl_run(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
         """``kubectl`` whose failure is the point (admission, policies): the whole result."""
@@ -390,7 +531,6 @@ class It:
             input=stdin,
             capture_output=True,
             text=True,
-            timeout=300,
         )
 
     def service_pods(self) -> list[dict[str, Any]]:
@@ -411,18 +551,19 @@ class It:
             ["docker", "exec", os.environ["IT_SERVER"], "kubectl", "-n", "ai-review", "exec",
              "deploy/ai-review", "--", "python", "-c", read],
             capture_output=True,
-            timeout=300,
         )  # fmt: skip
         assert done.returncode == 0, done.stderr[-500:]
         return done.stdout
 
-    def wait_for_step(self, step: str, timeout_s: float = 300) -> None:
-        """Until llm-emu has received a request of the review step ``step``: a review is in the middle."""
-        self.until(
-            lambda: any(f"Review step: {step}" in json.dumps(r) for r in self.llm_requests()),
-            timeout_s,
-            f"no review reached step {step}",
-        )
+    def wait_for_step(self, step: str) -> None:
+        """Until llm-emu has received a request of the review step ``step``: a review is in the middle.
+        llm-emu answers ``/_emu/requests?after=n`` once it has more than n requests."""
+        seen = 0
+        while True:
+            requests = self.llm.get("/_emu/requests", params={"after": seen}).json()["requests"]
+            if any(f"Review step: {step}" in json.dumps(r) for r in requests):
+                return
+            seen = len(requests)
 
     def service_egress(self) -> list[dict[str, Any]]:
         policy = json.loads(
@@ -436,29 +577,38 @@ class It:
         self.kubectl("-n", "ai-review", "patch", "networkpolicy", "ai-review", "--type=merge", "-p", patch)
 
     def service_reaches(self, host: str, port: int) -> bool:
-        """Whether the service's pod can open a new connection to ``host:port`` now."""
-        probe = f"import socket; socket.create_connection(({host!r}, {port}), 3); print('open')"
+        """Whether the service's pod can open a new connection to ``host:port`` now. A blocked one is refused
+        at once (k3s's policy controller, seen 2026-12-23): no time limit."""
+        probe = f"import socket; socket.create_connection(({host!r}, {port})); print('open')"
         found = self.kubectl(
             "-n", "ai-review", "exec", "deploy/ai-review", "--", "python", "-c", probe, check=False
         )
         return "open" in found
+
+    def cut_connections(self, host: str, port: int) -> None:
+        """Ends the connections to ``host:port`` that are open, for the cluster's policy to judge their next
+        packets: a NetworkPolicy lets connections open before it through, and the service's HTTP client keeps
+        some open (deletes the node's conntrack entries; exit 1, none to delete, is no failure)."""
+        subprocess.run(
+            ["docker", "exec", os.environ["IT_SERVER"], "conntrack", "-D", "-p", "tcp",
+             "--orig-dst", host, "--dport", str(port)],
+            capture_output=True,
+        )  # fmt: skip
 
     def service_reaches_gitlab(self) -> bool:
         """Whether the service's pod can open a new connection to GitLab now."""
-        probe = f"import socket; socket.create_connection(({self.settings.host!r}, 80), 3); print('open')"
-        found = self.kubectl(
-            "-n", "ai-review", "exec", "deploy/ai-review", "--", "python", "-c", probe, check=False
-        )
-        return "open" in found
+        return self.service_reaches(self.settings.host, 80)
 
-    def service_ready(self, timeout_s: float = 300) -> None:
+    def service_ready(self) -> None:
+        """Until the service answers ready through the ingress; its pods' changes are the events."""
+
         def ready() -> bool:
             try:
                 return self.service.get("/readyz").status_code == 200
             except httpx.HTTPError:
                 return False
 
-        self.until(ready, timeout_s, "the service never became ready")
+        self.until(ready)
 
     def llm_requests(self) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = self.llm.get("/_emu/requests").json()["requests"]

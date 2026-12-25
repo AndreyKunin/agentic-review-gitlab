@@ -28,11 +28,13 @@ import json
 import os
 import random
 import shutil
+import signal
 import sys
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from importlib import resources
 from pathlib import Path
 from typing import Any, BinaryIO, Protocol, TextIO
@@ -41,7 +43,7 @@ import httpx
 import uvicorn
 import yaml
 
-from ai_review import __version__, ci_client, ci_job, logs, sandbox
+from ai_review import __version__, agent_packs, ci_client, ci_job, logs, sandbox
 from ai_review.adapters.clock import SystemClock
 from ai_review.adapters.config import template
 from ai_review.adapters.config.env import (
@@ -52,7 +54,12 @@ from ai_review.adapters.config.env import (
     collect_environment,
     load_environment,
 )
-from ai_review.adapters.config.layering import GitLabMrSettings, MrOverrides, effective_config
+from ai_review.adapters.config.layering import (
+    GitLabMrSettings,
+    MrOverrides,
+    effective_config,
+    local_review_defaults,
+)
 from ai_review.adapters.config.loader import (
     ConfigError,
     ConfigInvalid,
@@ -63,9 +70,12 @@ from ai_review.adapters.config.loader import (
 from ai_review.adapters.config.schema import (
     ADAPTERS,
     DefaultsFile,
+    Installation,
+    LocalDefaultsFile,
     ProjectFile,
     model_environment_names,
     validate_defaults,
+    validate_installation,
     validate_project,
 )
 from ai_review.adapters.config.variables import settings_from_variables
@@ -84,6 +94,9 @@ from ai_review.adapters.state.summary_note import SummaryNoteStore
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.adapters.workspace.git_workspace import GitWorkspaceFactory
+from ai_review.application.local_apply import LocalApplyService
+from ai_review.application.local_review import LocalReviewService
+from ai_review.application.mr_lease import MrLease
 from ai_review.application.question_handler import (
     QuestionPorts,
     QuestionRunner,
@@ -102,8 +115,11 @@ from ai_review.application.supervisor import (
     proc_memory,
 )
 from ai_review.domain.secrets import SecretValue
-from ai_review.http.app import create_app
+from ai_review.domain.signing import Signer
+from ai_review.http.app import create_app, create_local_app
 from ai_review.http.auth import Authenticator, IdTokenVerifier
+from ai_review.http.mcp import McpDependencies, McpEndpoint
+from ai_review.http.mcp_auth import AccessCheck, GitLabSignIn, PerPersonLimit
 from ai_review.ports.gitlab import GitLabError, MrRef
 from ai_review.ports.secrets import SecretsUnavailable
 from ai_review.ports.state import TokenAmounts
@@ -145,13 +161,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     init = config_commands.add_parser(
         "init",
-        help="Write an installation's defaults.yaml for one model adapter.",
+        help="Write an installation's defaults.yaml: for one model adapter, or for Tier 3.",
         description="Write the installation's defaults.yaml: the built-in template (which chooses no model) "
         "with a model section for the adapter and models given, and the hosts that adapter calls in "
-        "network.allowed_hosts. The result is checked before it is written. Edit it afterwards as you like.",
+        "network.allowed_hosts. With --gitlab-client-id instead, the Tier 3 template, which has no model. "
+        "The result is checked before it is written. Edit it afterwards as you like.",
     )
-    init.add_argument("--adapter", required=True, choices=ADAPTERS, help="The model adapter.")
-    init.add_argument("--model", required=True, help="The review model, as the provider names it.")
+    init.add_argument("--adapter", choices=ADAPTERS, help="The model adapter (Tiers 1 and 2).")
+    init.add_argument("--model", help="The review model, as the provider names it (Tiers 1 and 2).")
+    init.add_argument(
+        "--gitlab-client-id",
+        help="Tier 3: the client id of the installation's GitLab OAuth application; no model is chosen.",
+    )
     init.add_argument("--verifier-model", help="The model that verifies findings; default: --model.")
     init.add_argument(
         "--region", help="bedrock: the AWS region; vertex: the Vertex AI location, e.g. europe-west4."
@@ -216,6 +237,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="Exit codes: 0 written, 2 the folder is not empty or cannot be written.",
     )
     deploy_files.add_argument("--output", type=Path, required=True, help="The folder to write them to.")
+    _add_agent_pack_parser(commands)
     ci_job.add_parser(commands)
     ci_client.add_parser(commands)
     commands.add_parser(
@@ -284,6 +306,130 @@ def _deploy_files(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     return EXIT_OK
 
 
+def _add_agent_pack_parser(commands: Any) -> None:
+    pack = commands.add_parser(
+        "agent-pack",
+        help="Write the files a coding agent needs for Tier 3 reviews (tier-3 §11).",
+        description="The agent packs of Tier 3: for each supported coding agent, the ai-review instructions "
+        "in its wrapper, its MCP configuration, an optional tool approval and a README. They carry the "
+        "installation's values: the service's address, the GitLab OAuth client id and the callback ports.",
+        epilog="Exit codes: 0 done, 1 the defaults.yaml is invalid, 2 a usage, file or environment problem.",
+    )
+    pack_commands = pack.add_subparsers(dest="pack_command", required=True, metavar="SUBCOMMAND")
+    pack_commands.add_parser(
+        "list",
+        help="List the agents, their status and what each pack writes.",
+        description="One agent per line.",
+    )
+    defaults_help = "The installation's Tier 3 defaults.yaml; default: AI_REVIEW_DEFAULTS_FILE."
+    write = pack_commands.add_parser(
+        "write",
+        help="Write an agent's pack into a project.",
+        description="Write the agent's files into the project folder, and print each one. A file that exists "
+        "is replaced only if this command wrote it and it is unchanged since "
+        f"({agent_packs.RECORD_PATH} keeps track); otherwise nothing is written.",
+    )
+    write.add_argument("--agent", required=True, help="The agent, as agent-pack list names it.")
+    write.add_argument("--output", type=Path, required=True, help="The project's folder.")
+    write.add_argument(
+        "--service-url", required=True, help="The service's https:// address, as developers reach it."
+    )
+    write.add_argument("--defaults", type=Path, help=defaults_help)
+    write.add_argument(
+        "--approval",
+        action="store_true",
+        help="Also let the agent call ai_review_brief without asking, where the agent allows it in a project "
+        "file (ai_review_submit is never approved in advance).",
+    )
+    write.add_argument(
+        "--private-network",
+        action="store_true",
+        help="Gemini CLI only: allow sign-in with a GitLab on a private address (oauth.allowPrivateNetwork).",
+    )
+    uris = pack_commands.add_parser(
+        "redirect-uris",
+        help="Print the callback addresses the GitLab OAuth application must list.",
+        description="One address per line, to paste into the application's Redirect URI field: for the "
+        "agents given, or for every agent with a pack.",
+    )
+    uris.add_argument("--agent", action="append", default=[], help="An agent; may be repeated.")
+    uris.add_argument("--defaults", type=Path, help=defaults_help)
+    uris.add_argument(
+        "--service-url",
+        help="The service's https:// address; needed for OpenAI Codex, whose callback path depends on it.",
+    )
+
+
+def _agent_pack(args: argparse.Namespace, environ: Mapping[str, str], out: TextIO, err: TextIO) -> int:
+    """``ai-review agent-pack``: tier-3 §11."""
+    manifest = agent_packs.load_manifest()
+    if args.pack_command == "list":
+        for line in agent_packs.list_lines(manifest):
+            print(line, file=out)
+        return EXIT_OK
+    try:
+        local = _local_defaults(args.defaults, environ)
+    except ConfigInvalid as error:
+        _print_errors(error.errors, err)
+        return EXIT_INVALID
+    except agent_packs.PackError as error:
+        print(f"ai-review agent-pack: {error}", file=err)
+        return EXIT_ENVIRONMENT
+    ports = tuple(local.local_reviews.mcp.callback_ports)
+    try:
+        if args.pack_command == "redirect-uris":
+            service = (
+                agent_packs.check_service_url(args.service_url, allow_plain_http=_plain_http_quietly(environ))
+                if args.service_url
+                else None
+            )
+            for uri in agent_packs.redirect_uris(manifest, args.agent, ports, service):
+                print(uri, file=out)
+            return EXIT_OK
+        agent = manifest.agent(args.agent)
+        installation = agent_packs.Installation(
+            service_url=agent_packs.check_service_url(
+                args.service_url, allow_plain_http=_plain_http_quietly(environ)
+            ),
+            client_id=local.local_reviews.mcp.gitlab_client_id,
+            callback_ports=ports,
+        )
+        options = [
+            o for o, on in (("approval", args.approval), ("private-network", args.private_network)) if on
+        ]
+        files = agent_packs.render(manifest, agent, installation, options)
+        printed = {f.path for f in agent.files if f.printed}
+        written = agent_packs.write(
+            args.output, {p: c for p, c in files.items() if p not in printed}, agent.id
+        )
+    except agent_packs.PackError as error:
+        print(f"ai-review agent-pack: {error}", file=err)
+        return EXIT_ENVIRONMENT
+    except OSError as error:
+        print(f"ai-review agent-pack: {error.filename or args.output}: {error.strerror or error}", file=err)
+        return EXIT_ENVIRONMENT
+    for done in written:
+        print(f"{done.action}: {done.path}", file=out)
+    for path in sorted(printed):  # the developer's own settings: never written by this command
+        print(f"\nadd to {path} (your own settings, not the project):\n{files[path].decode()}", file=out)
+    return EXIT_OK
+
+
+def _local_defaults(path: Path | None, environ: Mapping[str, str]) -> LocalDefaultsFile:
+    """The installation's Tier 3 defaults.yaml, checked; a Tier 2 file is refused."""
+    name = str(path) if path is not None else environ.get("AI_REVIEW_DEFAULTS_FILE", "")
+    if not name:
+        raise agent_packs.PackError(
+            "give --defaults, or set AI_REVIEW_DEFAULTS_FILE: the installation's defaults.yaml"
+        )
+    if not Path(name).is_file():
+        raise agent_packs.PackError(f"{name}: no such file")
+    found = validate_installation(read_yaml_file(Path(name), source=name))
+    if not isinstance(found, LocalDefaultsFile):
+        raise agent_packs.PackError(f"{name} is not a Tier 3 installation: it has no local_reviews section")
+    return found
+
+
 def ci_template_text(image: str | None = None) -> str:
     """The AI review job for a project's .gitlab-ci.yml (``ai_review/ci_jobs.yml``), the image filled in."""
     text = resources.files("ai_review").joinpath("ci_jobs.yml").read_bytes().decode()
@@ -302,7 +448,7 @@ def _validate(args: argparse.Namespace, project_file_name: str, out: TextIO) -> 
     if kind == "project":
         validate_project(doc)
     else:
-        validate_defaults(doc)
+        validate_installation(doc)
     print(f"{path}: valid {'project file' if kind == 'project' else 'defaults file'}", file=out)
     return EXIT_OK
 
@@ -313,6 +459,8 @@ def _init(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     if path is not None and path.exists():
         print(f"{path} already exists: not overwritten", file=err)
         return EXIT_ENVIRONMENT
+    if args.gitlab_client_id is not None:
+        return _init_local(args.gitlab_client_id, path, out)
     try:
         text = template.installation_file(
             args.adapter,
@@ -338,6 +486,18 @@ def _init(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     print(f"{path}: written for the {args.adapter} adapter, model {args.model}", file=out)
     if names:
         print(f"set before running ai-review: {', '.join(names)}", file=out)
+    return EXIT_OK
+
+
+def _init_local(client_id: str, path: Path | None, out: TextIO) -> int:
+    """``ai-review config init --gitlab-client-id``: the Tier 3 template with the client id."""
+    text = template.local_installation_file(client_id)
+    if path is None:
+        out.write(text)
+        return EXIT_OK
+    path.write_bytes(text.encode())
+    print(f"{path}: written for Tier 3", file=out)
+    print("set before running ai-review: GITLAB_URL, GITLAB_API_TOKEN, AI_REVIEW_SIGNING_KEY", file=out)
     return EXIT_OK
 
 
@@ -444,11 +604,18 @@ def main(
     err = err or sys.stderr
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "config" and args.config_command == "init":
+        if args.gitlab_client_id is not None and (args.adapter or args.model):
+            parser.error("config init: give --gitlab-client-id (Tier 3) or --adapter and --model, not both")
+        if args.gitlab_client_id is None and not (args.adapter and args.model):
+            parser.error("config init: --adapter and --model are required (or --gitlab-client-id for Tier 3)")
     if args.command == "ci-template":
         out.write(ci_template_text(args.image))
         return EXIT_OK
     if args.command == "deploy-files":
         return _deploy_files(args, out, err)
+    if args.command == "agent-pack":
+        return _agent_pack(args, collect_environment(environ), out, err)
     if args.command == "ci":  # the job's one command: the tier follows AI_REVIEW_SERVICE_URL
         tier_2 = bool(collect_environment(environ).get("AI_REVIEW_SERVICE_URL"))
         command = ["submit", "--wait"] if tier_2 else ["run"]
@@ -768,7 +935,7 @@ def _data_dir(environ: Mapping[str, str]) -> Path:
 class _Prepared:
     """What the start needs from defaults.yaml: its settings, its secrets, the environment."""
 
-    defaults: DefaultsFile
+    defaults: Installation
     secrets: dict[str, SecretValue]
     env: Environment
 
@@ -777,20 +944,22 @@ async def _prepare(environ: Mapping[str, str], content: bytes) -> _Prepared | li
     """Start-up with ``content``: validated, its secrets from its provider, the environment checked — or
     every problem (never a value)."""
     try:
-        defaults = validate_defaults(parse_text(content, "defaults.yaml"))
+        defaults = validate_installation(parse_text(content, "defaults.yaml"))
     except ConfigInvalid as error:
         return [str(e) for e in error.errors]
     try:
         secrets = await load_service_secrets(defaults, environ)
     except SecretsUnavailable as error:
         return [f"secrets ({error.provider}): {p}" for p in error.problems]
+    local = isinstance(defaults, LocalDefaultsFile)  # Tier 3: no model (tier-3 §8.1)
     try:
-        env = load_environment(with_secrets(environ, secrets), Role.SERVE)
+        env = load_environment(with_secrets(environ, secrets), Role.LOCAL_SERVE if local else Role.SERVE)
     except EnvironmentInvalid as error:
         return [str(e) for e in error.errors]
-    problems = check_model_environment(defaults, env.secrets)
-    if problems:
-        return [str(e) for e in problems]
+    if isinstance(defaults, DefaultsFile):
+        problems = check_model_environment(defaults, env.secrets)
+        if problems:
+            return [str(e) for e in problems]
     return _Prepared(defaults, secrets, env)
 
 
@@ -800,7 +969,7 @@ def secrets_check_main(environ: Mapping[str, str], out: TextIO, err: TextIO) -> 
 
     async def go() -> int:
         try:
-            defaults = validate_defaults(parse_text(_defaults_content(environ), "defaults.yaml"))
+            defaults = validate_installation(parse_text(_defaults_content(environ), "defaults.yaml"))
         except (ConfigInvalid, DefaultsMissing) as error:
             print(error, file=err)
             return EXIT_ENVIRONMENT
@@ -846,7 +1015,107 @@ async def _serve(environ: Mapping[str, str]) -> int:
     data = _data_dir(environ)
     async with SqliteStateStore(data / "ai-review.db", backup_dir=data / "backups") as store:
         revision = await store.record_config(hashlib.sha256(content).hexdigest())
+        if isinstance(prepared.defaults, LocalDefaultsFile):
+            return await _run_local_service(environ, store, revision, prepared)
         return await _run_service(environ, store, revision, prepared)
+
+
+PLAIN_HTTP = "AI_REVIEW_ALLOW_PLAIN_HTTP"
+
+
+def _plain_http_quietly(environ: Mapping[str, str]) -> bool:
+    """``AI_REVIEW_ALLOW_PLAIN_HTTP=1`` for ``agent-pack``: the setup script gives the warning once."""
+    return environ.get(PLAIN_HTTP) == "1"
+
+
+def plain_http_allowed(environ: Mapping[str, str]) -> bool:
+    """``AI_REVIEW_ALLOW_PLAIN_HTTP=1``: plain HTTP from anywhere, for tests; production is HTTPS only."""
+    allowed = environ.get(PLAIN_HTTP) == "1"
+    if allowed:
+        print(
+            f"{PLAIN_HTTP}=1: plain HTTP is accepted from any address — tests only, never production",
+            file=sys.stderr,
+        )
+    return allowed
+
+
+async def _run_local_service(
+    environ: Mapping[str, str],
+    store: SqliteStateStore,
+    revision: int,
+    prepared: _Prepared,
+) -> int:
+    """The Tier 3 service (tier-3 §8.1): no model, no review or question processes, no webhooks. It answers
+    its probes, where to sign in, and the MCP endpoint (plan T5)."""
+    logs.protect(value.reveal() for value in prepared.secrets.values())
+    env, local = prepared.env, prepared.defaults
+    assert isinstance(local, LocalDefaultsFile)
+    gitlab_url, token = env.text("GITLAB_URL"), env.secret("GITLAB_API_TOKEN")
+    key = env.secret("AI_REVIEW_SIGNING_KEY")
+    assert gitlab_url is not None and token is not None and key is not None  # required for Role.LOCAL_SERVE
+    settings, clock, signer = local.local_reviews, SystemClock(), Signer(key)
+    defaults = local_review_defaults(local)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30)) as http:
+        gitlab = GitLabClient(base_url=gitlab_url, token=token, http=http, clock=clock, signer=signer)
+        endpoint = McpEndpoint(
+            McpDependencies(
+                sign_in=GitLabSignIn(gitlab, client_id=settings.mcp.gitlab_client_id, clock=clock),
+                access=AccessCheck(gitlab, minimum=settings.min_access_level),
+                limit=PerPersonLimit(settings.per_person_per_hour, clock=clock),
+                reviews=LocalReviewService(
+                    gitlab=gitlab,
+                    mr_state=SummaryNoteStore(gitlab),
+                    defaults=defaults,
+                    signer=signer,
+                    versions=store,  # the mr_versions table (tier-3 §9)
+                ),
+                publisher=LocalApplyService(
+                    gitlab=gitlab,
+                    state_store=SummaryNoteStore,
+                    lease=MrLease(store, timedelta(seconds=settings.lease_timeout_seconds)),
+                    signer=signer,
+                    focus=defaults.focus,
+                ),
+                gitlab=gitlab,
+                min_skill_version=settings.mcp.min_skill_version,
+            )
+        )
+        server = _Server(
+            uvicorn.Config(
+                create_local_app(
+                    authorization_server=settings.mcp.gitlab_public_url or gitlab_url,
+                    allow_plain_http=plain_http_allowed({PLAIN_HTTP: env.text(PLAIN_HTTP) or ""}),
+                    mcp=endpoint,
+                ),
+                host="0.0.0.0",
+                port=int(env.text("PORT") or 8080),
+                log_level=(env.text("LOG_LEVEL") or "INFO").lower(),
+                log_config=None,  # its lines go through our handler: JSON and redacted (design §3.7)
+                lifespan="off",
+            )
+        )
+        async with endpoint.running():
+            return await _serve_until_sigterm(server)
+
+
+async def _serve_until_sigterm(server: _Server) -> int:
+    loop = asyncio.get_running_loop()
+
+    def stop() -> None:  # SIGTERM: the platform stops the container; nothing to drain in Tier 3
+        server.should_exit = True
+
+    restore: Callable[[], object]
+    try:
+        loop.add_signal_handler(signal.SIGTERM, stop)
+        restore = partial(loop.remove_signal_handler, signal.SIGTERM)
+    except NotImplementedError:  # no loop signal handlers (Windows)
+        previous = signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(stop))
+        restore = partial(signal.signal, signal.SIGTERM, previous)
+    try:
+        await server.serve()
+    finally:
+        restore()
+    return EXIT_OK
 
 
 async def _run_service(
@@ -856,6 +1125,7 @@ async def _run_service(
     prepared: _Prepared,
 ) -> int:
     defaults, service_secrets, env = prepared.defaults, prepared.secrets, prepared.env
+    assert isinstance(defaults, DefaultsFile)  # Tier 3 runs _run_local_service
     logs.protect(value.reveal() for value in service_secrets.values())  # from its provider (design §8.8)
     clock = SystemClock()
     url, token = env.text("GITLAB_URL"), env.secret("GITLAB_API_TOKEN")

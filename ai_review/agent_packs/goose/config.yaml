@@ -1,0 +1,9 @@
+extensions:
+  {{server}}:
+    name: {{server}}
+    type: streamable_http
+    uri: {{service_url}}
+    client_id: {{client_id}}
+    scopes: [{{scope}}]
+    enabled: true
+    timeout: 300

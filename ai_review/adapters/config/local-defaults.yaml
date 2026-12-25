@@ -1,0 +1,45 @@
+# Settings of the AI review service (Tier 3: reviews made by each developer's own coding agent).
+#
+# This template ships in the image. A Tier 3 installation has no model: the developers' agents review, and the
+# service checks their results and posts them. Create your service's file with
+#   ai-review config init --gitlab-client-id <client id> --output defaults.yaml
+# which fills in the client id of the installation's GitLab OAuth application, then change any value below.
+# Check a file with:  ai-review config validate defaults.yaml
+version: 1
+
+# ── Tier 3: the developers' agents talk to the service through MCP, signed in with GitLab
+local_reviews:
+  min_access_level: 30              # 30 Developer, 40 Maintainer, 50 Owner: who may get a brief and publish
+  lease_timeout_seconds: 30         # a publish that holds an MR longer than this has stopped, and is taken over
+  per_person_per_hour: 10           # requests of one person in one hour
+  mcp:
+    gitlab_client_id:               # the client id of the installation's GitLab OAuth application (scope read_user)
+    # gitlab_public_url: https://gitlab.example.com   # GitLab as the developers reach it; default: GITLAB_URL
+    min_skill_version: 1            # an older ai-review skill is told to update
+    callback_ports: [33419, 33420, 33421]   # the sign-in's callback port, then spares (Claude Code, Gemini CLI, Kiro)
+
+# ── Outbound hosts besides GitLab: the hosts of the secret provider, when it is vault or aws
+network:
+  allowed_hosts: []
+
+# ── Which projects are reviewed
+projects:
+  enabled_by_default: false         # false: a project is reviewed after it sets `enabled: true` in ai-review-rules.yaml
+                                    # true:  every project is reviewed unless it sets `enabled: false`
+
+# ── Defaults for every project; a project changes them in its ai-review-rules.yaml
+review:
+  severity_threshold: high          # lower findings are listed in the summary only, without a comment thread
+  focus: [security, correctness, api-compatibility]   # what the reviewer looks at first
+
+ignore:                             # files never reviewed
+  - "**/*.lock"
+  - "**/generated/**"
+
+# ── Where the service reads its secrets: GITLAB_API_TOKEN and AI_REVIEW_SIGNING_KEY
+secrets:
+  provider: environment             # environment | kubernetes | vault | aws
+  # kubernetes: { directory: /var/run/secrets/ai-review }                 # a mounted Secret: one file per name
+  # vault:      { address: "https://vault.example.com:8200", auth_method: kubernetes, auth_mount: kubernetes,
+  #               role: ai-review, token_file: /var/run/secrets/vault/token, mount: secret, path: ai-review }
+  # aws:        { region: eu-central-1, secret_id: ai-review/production } # a JSON object: one key per name

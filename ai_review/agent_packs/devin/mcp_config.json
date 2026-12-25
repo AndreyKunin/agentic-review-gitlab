@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "{{server}}": {
+      "url": "{{service_url}}",
+      "transport": "http",
+      "oauthClientId": "{{client_id}}",
+      "oauthScopes": ["{{scope}}"]
+    }
+  }
+}

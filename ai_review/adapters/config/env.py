@@ -26,6 +26,7 @@ from ai_review.domain.secrets import SecretValue
 class Tier(StrEnum):
     ONE = "1"
     TWO = "2"
+    THREE = "3"
     BOTH = "both"
     LOCAL = "local"
 
@@ -36,6 +37,7 @@ class Role(StrEnum):
     RUN = "run"  # Tier 1 CI job: ai-review run; its settings are CI/CD variables
     SUBMIT = "submit"  # Tier 2 CI client: ai-review submit
     SERVE = "serve"  # Tier 2 service: ai-review serve
+    LOCAL_SERVE = "local_serve"  # Tier 3 service: ai-review serve with a local_reviews defaults.yaml
     CHILD = "child"  # Tier 2 review and question processes, started by the service
     READ = "read"  # ai-review config show --project --mr: reads GitLab
     OFFLINE = "offline"  # ai-review config …: no network
@@ -50,6 +52,7 @@ class Kind(StrEnum):
     LOG_LEVEL = "log_level"
     PATH = "path"
     FILE_NAME = "file_name"
+    KEY = "key"
 
 
 @dataclass(frozen=True)
@@ -63,7 +66,7 @@ class EnvVar:
     default: str | None = None
 
 
-_GITLAB_ROLES = frozenset({Role.RUN, Role.SERVE, Role.CHILD, Role.READ})
+_GITLAB_ROLES = frozenset({Role.RUN, Role.SERVE, Role.LOCAL_SERVE, Role.CHILD, Role.READ})
 
 ENV_VARS: tuple[EnvVar, ...] = (
     EnvVar("GITLAB_URL", "GitLab base URL.", Tier.BOTH, Kind.URL, required_for=_GITLAB_ROLES),
@@ -119,6 +122,15 @@ ENV_VARS: tuple[EnvVar, ...] = (
         required_for=frozenset({Role.SERVE}),
     ),
     EnvVar(
+        "AI_REVIEW_SIGNING_KEY",
+        "Tier 3: the key that signs what the service hands out and later trusts again (the discussion "
+        "fingerprint, the attribution markers); at least 32 characters.",
+        Tier.THREE,
+        Kind.KEY,
+        secret=True,
+        required_for=frozenset({Role.LOCAL_SERVE}),
+    ),
+    EnvVar(
         "AI_REVIEW_OIDC_ISSUER",
         "Issuer of CI ID tokens: GitLab's external URL, when the service reaches GitLab at another address. "
         "Default: GITLAB_URL.",
@@ -141,10 +153,10 @@ ENV_VARS: tuple[EnvVar, ...] = (
     ),
     EnvVar(
         "AI_REVIEW_DEFAULTS_FILE",
-        "Tier 2: the service's defaults.yaml, read at start; a change needs a restart.",
+        "Tiers 2 and 3: the service's defaults.yaml, read at start; a change needs a restart.",
         Tier.TWO,
         Kind.PATH,
-        required_for=frozenset({Role.SERVE, Role.CHILD}),
+        required_for=frozenset({Role.SERVE, Role.LOCAL_SERVE, Role.CHILD}),
     ),
     EnvVar(
         "AI_REVIEW_PROJECT_FILE",
@@ -165,6 +177,13 @@ ENV_VARS: tuple[EnvVar, ...] = (
         "AI_REVIEW_ALLOW_UNSANDBOXED",
         "1: ai-review serve starts outside the hardened container, with warnings — developer machines only, "
         "never in an image or a deployment.",
+        Tier.LOCAL,
+        Kind.TEXT,
+    ),
+    EnvVar(
+        "AI_REVIEW_ALLOW_PLAIN_HTTP",
+        "1: the Tier 3 service accepts plain HTTP from any address, with a warning — tests only. Production "
+        "is HTTPS only: without it, plain HTTP is accepted only from the same machine (a reverse proxy).",
         Tier.LOCAL,
         Kind.TEXT,
     ),
@@ -234,6 +253,9 @@ def _check(var: EnvVar, value: str) -> str | None:
         case Kind.FILE_NAME:
             if not is_clean_repository_path(value):
                 return "must be a relative path inside the repository"
+        case Kind.KEY:
+            if len(value) < 32:
+                return "must be at least 32 characters"
         case Kind.TEXT | Kind.PATH:
             if not value.strip():
                 return "must not be blank"

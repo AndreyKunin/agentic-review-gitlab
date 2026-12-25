@@ -65,8 +65,16 @@ def create_emulator() -> Emulator:
         return {"faults": len(state.faults)}
 
     @control.get("/_emu/requests")
-    async def requests() -> dict[str, object]:
-        return {"requests": state.log, "max_in_flight": state.max_in_flight}
+    async def requests(after: int | None = None) -> dict[str, object]:
+        """The request log; with ``after``, once it has more than that many requests."""
+        log = state.log if after is None else await state.requests_after(after)
+        return {"requests": log, "max_in_flight": state.max_in_flight}
+
+    @control.post("/_emu/release")
+    async def release() -> dict[str, bool]:
+        """The requests a ``hang`` fault holds answer now."""
+        state.release()
+        return {"released": True}
 
     @control.post("/_emu/reset")
     async def reset() -> dict[str, bool]:

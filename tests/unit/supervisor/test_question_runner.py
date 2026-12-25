@@ -194,9 +194,7 @@ async def run_all(env: Env) -> None:
     await env.runner.wait_idle()
 
 
-async def test_an_answer_is_posted_once_in_a_note_of_its_own(
-    env: Env, tmp_path: Path
-) -> None:
+async def test_an_answer_is_posted_once_in_a_note_of_its_own(env: Env, tmp_path: Path) -> None:
     question = await env.queue()
     await run_all(env)
     done = await env.status(question)

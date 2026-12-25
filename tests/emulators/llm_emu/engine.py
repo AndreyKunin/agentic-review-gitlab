@@ -1,5 +1,6 @@
 """Protocol-neutral core of llm-emu: scenarios, faults, request log, token rule."""
 
+import asyncio
 import math
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -109,8 +110,22 @@ class EmulatorState:
     counter: int = 0
     in_flight: int = 0
     max_in_flight: int = 0
+    held: asyncio.Event = field(default_factory=asyncio.Event)  # set: the hanging requests answer
+    arrived: asyncio.Event = field(default_factory=asyncio.Event)  # set and replaced at each request
+
+    def release(self) -> None:
+        """The requests a ``hang`` holds now answer; a later ``hang`` holds again."""
+        self.held.set()
+        self.held = asyncio.Event()
+
+    async def requests_after(self, count: int) -> list[dict[str, Any]]:
+        """The request log once it has more than ``count`` requests."""
+        while len(self.log) <= count:
+            await self.arrived.wait()
+        return self.log
 
     def reset(self) -> None:
+        self.release()
         self.scenario = Scenario()
         self.cursors.clear()
         self.faults.clear()
@@ -135,6 +150,8 @@ class EmulatorState:
         if request.variant:
             entry["variant"] = request.variant
         self.log.append(entry)
+        self.arrived.set()
+        self.arrived = asyncio.Event()
 
     def enter(self) -> None:
         self.in_flight += 1

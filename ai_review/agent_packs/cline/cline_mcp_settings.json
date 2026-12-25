@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "{{server}}": {
+      "type": "streamableHttp",
+      "url": "{{service_url}}",
+      "oauthClient": {"clientId": "{{client_id}}"}
+    }
+  }
+}

@@ -15,7 +15,7 @@ if cluster_exists && docker ps --format '{{.Names}}' | grep -qx "$SERVER"; then
     out="$REPO/tests/integration/out/$(date +%Y%m%d-%H%M%S)"
     say "artifacts into $out"
     mkdir -p "$out"
-    for ns in ai-review ai-review-test gitlab-runner; do
+    for ns in ai-review ai-review-local ai-review-test gitlab-runner; do
         kubectl -n "$ns" describe pods >"$out/describe-$ns.txt" 2>&1
         for pod in $(kubectl -n "$ns" get pods -o name 2>/dev/null); do
             kubectl -n "$ns" logs --all-containers "$pod" >"$out/logs-$ns-${pod#pod/}.txt" 2>&1
@@ -23,7 +23,11 @@ if cluster_exists && docker ps --format '{{.Names}}' | grep -qx "$SERVER"; then
     done
 fi
 
-if [ -f "$STATE/state.json" ] && docker image inspect "$DEV_IMAGE" >/dev/null 2>&1; then
+if [ -f "$STATE/state.json" ]; then
+    # an earlier teardown whose GitLab part failed has removed the images: the clean-up needs the dev image
+    # (seen 2026-12-23: GitLab answered 500 right after a restart, and the next teardown skipped GitLab)
+    docker image inspect "$DEV_IMAGE" >/dev/null 2>&1 \
+        || docker build -q --target dev -t "$DEV_IMAGE" "$REPO" >/dev/null || status=1
     say "GitLab: removing group $GROUP, its users and runner"
     docker run --rm -i \
         -v "$STATE:/state" -v "$CREDENTIALS/gitlab-root-token:/secrets/gitlab-root-token:ro" \

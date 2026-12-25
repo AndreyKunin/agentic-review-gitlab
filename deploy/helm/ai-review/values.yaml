@@ -10,8 +10,13 @@ imagePullSecrets: []
 
 gitlabUrl: ""                 # https://gitlab.example.com
 logLevel: INFO
+# Whose X-Forwarded-Proto and -For the service believes (uvicorn's FORWARDED_ALLOW_IPS): the ingress controller
+# ends TLS. "*" is safe while the network policy lets only the ingress controller's pods in (networkPolicy
+# below); without the policy, give the controller's pod addresses. Tier 3 accepts only HTTPS, as it says.
+forwardedAllowIps: "*"
 
-# The service's secrets (GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, AI_REVIEW_MODEL_API_KEY). Where they come from
+# The service's secrets (Tier 2: GITLAB_API_TOKEN, GITLAB_WEBHOOK_SECRET, AI_REVIEW_MODEL_API_KEY; Tier 3:
+# GITLAB_API_TOKEN, AI_REVIEW_SIGNING_KEY). Where they come from
 # follows secrets.provider of the settings file (defaults):
 #   environment (the template's): existingSecret, a Secret whose keys become environment variables
 #   kubernetes: secretFiles, a Secret mounted as files at secrets.kubernetes.directory
@@ -26,7 +31,8 @@ secretFiles:
 vault:
   tokenAudience: vault        # the audience the Vault role's bound_audiences allows
 
-# Required: the service's settings file, defaults.yaml, which chooses the model (there is no default model).
+# Required: the service's settings file, defaults.yaml, which chooses the tier: Tier 2 with its model (there is
+# no default model), or Tier 3 with local_reviews and no model.
 # The setup scripts pass it with `--set-file defaults=/opt/ai-review/defaults.yaml`; the service reads it at
 # start, and a changed file rolls the pod.
 defaults: ""
@@ -53,7 +59,7 @@ workVolume:                   # /work: one workspace per running review, on the 
 tmpVolume:                    # /tmp, in memory
   sizeLimit: 64Mi
 
-resources:                    # 5 reviews and 2 questions at once
+resources:                    # Tier 2: 5 reviews and 2 questions at once (Tier 3 needs far less: setup-k8s.sh)
   requests: { cpu: 1500m, memory: 5Gi, ephemeral-storage: 6Gi }
   limits: { cpu: "4", memory: 6656Mi, ephemeral-storage: 8Gi }
 

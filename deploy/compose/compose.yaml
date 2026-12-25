@@ -1,7 +1,7 @@
-# The AI review service (Tier 2) on one machine with Docker Compose. deploy/setup/setup-compose.sh installs,
-# upgrades and removes it in /opt/ai-review, next to this file: defaults.yaml (the settings), service.env (the
-# GitLab address and the secrets) and .env (AI_REVIEW_IMAGE, AI_REVIEW_HOST_PORT, AI_REVIEW_LISTEN), which
-# docker compose reads by itself.
+# The AI review service (Tier 2 or Tier 3) on one machine with Docker Compose. deploy/setup/setup-compose.sh
+# installs, upgrades and removes it in /opt/ai-review, next to this file: defaults.yaml (the settings, which
+# choose the tier), service.env (the GitLab address and the secrets) and .env (AI_REVIEW_IMAGE,
+# AI_REVIEW_HOST_PORT, AI_REVIEW_LISTEN and the tier's memory and CPUs), which docker compose reads by itself.
 #
 # The service listens on 127.0.0.1:8080 by default; put a TLS reverse proxy in front (Caddyfile.example).
 # Allow outbound traffic only to DNS, GitLab and the model endpoint.
@@ -21,6 +21,9 @@ services:
       AI_REVIEW_DATA_DIR: /data
       AI_REVIEW_WORK_DIR: /work
       AI_REVIEW_DEFAULTS_FILE: /config/defaults.yaml
+      # the TLS reverse proxy's X-Forwarded-Proto and -For are believed (uvicorn): the port is published on
+      # 127.0.0.1 only, so the proxy is all that reaches it. Tier 3 accepts only HTTPS, as the proxy says
+      FORWARDED_ALLOW_IPS: "*"
     volumes:
       - ai-review-data:/data
       - ai-review-work:/work
@@ -37,10 +40,11 @@ services:
       start_period: 60s
     stop_grace_period: 5m         # a review finishes its current step, then resumes at the next start
     restart: unless-stopped
-    mem_reservation: 5g           # 5 reviews and 2 questions at once
-    mem_limit: 6656m
-    cpus: 4
+    # Tier 2: 5 reviews and 2 questions at once; Tier 3 reviews nothing itself (setup-compose.sh writes .env)
+    mem_reservation: ${AI_REVIEW_MEM_RESERVATION:-5g}
+    mem_limit: ${AI_REVIEW_MEM_LIMIT:-6656m}
+    cpus: ${AI_REVIEW_CPUS:-4}
 
 volumes:
   ai-review-data: {}              # SQLite and its backups: 2 GiB — snapshot it
-  ai-review-work: {}              # one workspace per running review: 6 GiB
+  ai-review-work: {}              # one workspace per running review: 6 GiB (Tier 2; Tier 3 clones nothing)

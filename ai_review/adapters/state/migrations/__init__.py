@@ -302,9 +302,24 @@ DROP TABLE review_steps;
 ALTER TABLE review_steps_v3 RENAME TO review_steps;
 """
 
+# Version 4 (plan T7): Tier 3's version and lease of each MR (tier-3 §9). Exactly one row per MR, never deleted:
+# the lease is the row's two lease columns, so the row itself is the MR's mutual exclusion.
+V4_MR_VERSIONS = """
+CREATE TABLE mr_versions (
+    project_id      INTEGER NOT NULL,
+    mr_iid          INTEGER NOT NULL,
+    version         INTEGER NOT NULL DEFAULT 0,           -- goes up with every write to the MR in GitLab
+    lease_owner     TEXT,                                 -- the change that holds the lease; NULL: free
+    lease_taken_at  TEXT,                                 -- set and refreshed by the holder; NULL: free
+    PRIMARY KEY (project_id, mr_iid),
+    CHECK ((lease_owner IS NULL) = (lease_taken_at IS NULL))
+) WITHOUT ROWID;
+"""
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, V1_SCHEMA),
     Migration(2, V2_STEP_NAMES),
     Migration(3, V3_PREVIOUS_ENGINE_REMOVED),
+    Migration(4, V4_MR_VERSIONS),
 )
 LATEST_VERSION = MIGRATIONS[-1].version

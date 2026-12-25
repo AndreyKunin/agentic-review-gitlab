@@ -1,0 +1,13 @@
+{
+  "comment": "Files ai-review agent-pack wrote, with their SHA-256 and the agent they were written for: it replaces only these, unchanged.",
+  "files": {
+    ".claude/skills/ai-review/README.md": "465e81a26d23c672fe9298dcfcd38483fe88d03a260d157271e18fc22510bf11",
+    ".claude/skills/ai-review/SKILL.md": "6bc7b300a9cb8d07ab731dc51e9744cbdb4de73dba0ae046eb5521cde27fa05a",
+    ".mcp.json": "cde378bf668de253034d40de4a0dd39f286cbb763a2235848c76db968eacf7cd"
+  },
+  "agents": {
+    ".claude/skills/ai-review/README.md": "claude-code",
+    ".claude/skills/ai-review/SKILL.md": "claude-code",
+    ".mcp.json": "claude-code"
+  }
+}

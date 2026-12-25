@@ -1,0 +1,369 @@
+# The agents of tier-3 §11.2 and their packs. A pack is data: templates under <agent>/ and the values below.
+# skill_version: the version of instructions.md, sent as skill_version to ai_review_brief; raise it with the
+# text, and raise local_reviews.mcp.min_skill_version in defaults.yaml when older texts must update.
+skill_version: 1
+
+agents:
+  - id: claude-code
+    title: Claude Code
+    status: supported
+    files:
+      - {template: claude-code/SKILL.md, path: .claude/skills/ai-review/SKILL.md}
+      - {template: claude-code/README.md, path: .claude/skills/ai-review/README.md}
+      - {template: claude-code/mcp.json, path: .mcp.json}
+      - {template: claude-code/settings.json, path: .claude/settings.json, optional: approval}
+    values:
+      start: /ai-review
+      readme: .claude/skills/ai-review/README.md
+      sign_in: run `/mcp` in Claude Code, choose `ai-review` and sign in with GitLab in the browser that opens (or run `claude mcp login ai-review` in a terminal)
+      scratch: >-
+        your own scratch folder (`%TEMP%\claude\` on Windows, `/tmp/claude-<uid>/` on Linux,
+        `/private/tmp/claude-<uid>/` on macOS; `CLAUDE_CODE_TMPDIR` moves it), or the system's temporary folder
+        when you have none
+      port_check: >-
+        Claude Code receives GitLab's answer on port {{callback_port}} (the spare ports are {{spare_ports}}). Use
+        your own tools to see whether a program listens on it: `netstat -ano`, `ss -ltnp`, `lsof -i
+        :{{callback_port}}` or PowerShell's `Get-NetTCPConnection -LocalPort {{callback_port}}`. If it is taken,
+        tell the developer which program holds it, and offer to move to the first free spare port. With their
+        consent, add a local entry, which replaces the project's entry for this developer only and is never
+        committed: `claude mcp add-json --scope local ai-review '<the ai-review entry of .mcp.json, with
+        callbackPort set to the spare port>'`. Then sign in. If every port is taken, say which programs hold
+        them, and stop.
+    redirect_uris:
+      - http://localhost:{port}/callback
+      - http://127.0.0.1:{port}/callback  # Claude Code 2.1.229 sent this address
+
+  # ── the other agents (researched 2026-12-22 in their documentation and, where open source, their code; tier-3 §11.2)
+
+  - id: openai-codex
+    title: OpenAI Codex
+    status: supported
+    files:
+      - {template: codex/SKILL.md, path: .agents/skills/ai-review/SKILL.md}
+      - {template: codex/openai.yaml, path: .agents/skills/ai-review/agents/openai.yaml}
+      - {template: common/README.md, path: .agents/skills/ai-review/README.md}
+      - {template: codex/config.toml, path: .codex/config.toml}
+    values:
+      title: OpenAI Codex
+      start: $ai-review
+      start_note: Codex starts a skill with `$`, not with `/`. In the desktop app, open **Skills** in the sidebar.
+      readme: .agents/skills/ai-review/README.md
+      sign_in: select **Authenticate** for `ai-review` when Codex asks, or run `codex mcp login ai-review` in a terminal
+      scratch: &system-temp the system's temporary folder (`%TEMP%` on Windows; the folder in `TMPDIR`, or `/tmp`, elsewhere)
+      port_check: &any-port Your app chooses a free port for GitLab's answer itself, so there is nothing to check.
+      port_help: &any-port-help >-
+        The app chooses a free port on `127.0.0.1` by itself, and GitLab accepts any port there. Nothing to do.
+      setup: >-
+        The pack wrote `.codex/config.toml`. Codex reads a project's configuration only when the project is trusted:
+        trust it when Codex asks.
+      approval_entry: ""
+    options:
+      approval:
+        approval_entry: |
+
+          [mcp_servers.{{server}}.tools.ai_review_brief]
+          approval_mode = "approve"   # the brief only: it reads; the submit is always asked
+    redirect_uris:
+      - http://127.0.0.1/callback/{codex_id}  # when GitLab does not advertise issuer support
+      - http://127.0.0.1/callback
+
+  - id: copilot
+    title: GitHub Copilot (VS Code and Copilot CLI)
+    status: supported
+    files:
+      - {template: copilot/SKILL.md, path: .github/skills/ai-review/SKILL.md}
+      - {template: common/README.md, path: .github/skills/ai-review/README.md}
+      - {template: copilot/mcp.json, path: .mcp.json}
+    values:
+      title: GitHub Copilot
+      start: /ai-review
+      start_note: The same skill and server serve Copilot in VS Code and Copilot CLI.
+      readme: .github/skills/ai-review/README.md
+      sign_in: >-
+        in VS Code, use **Authenticate** in the `ai-review` server's actions; in Copilot CLI, run `/mcp auth
+        ai-review`
+      scratch: *system-temp
+      port_check: *any-port
+      port_help: *any-port-help
+      setup: >-
+        The pack wrote `.mcp.json` at the project's root, which both read (Copilot CLI only in a trusted folder). In
+        Copilot Business and Enterprise, the organisation must allow MCP servers. `.mcp.json` is also Claude Code's
+        file: a project with both packs merges the two `ai-review` entries by hand.
+    redirect_uris:
+      - http://127.0.0.1/
+      - https://vscode.dev/redirect  # remote windows
+      - https://insiders.vscode.dev/redirect
+
+  - id: cursor
+    title: Cursor (Grok Build desktop app)
+    status: supported
+    files:
+      - {template: cursor/SKILL.md, path: .cursor/skills/ai-review/SKILL.md}
+      - {template: common/README.md, path: .cursor/skills/ai-review/README.md}
+      - {template: cursor/mcp.json, path: .cursor/mcp.json}
+      - {template: cursor/permissions.json, path: .cursor/permissions.json, optional: approval}
+    values:
+      title: Cursor
+      start: /ai-review
+      start_note: Cursor is now the Grok Build desktop app; the pack works there unchanged.
+      readme: .cursor/skills/ai-review/README.md
+      sign_in: connect the `ai-review` server in Cursor's MCP settings and sign in in the browser that opens
+      scratch: *system-temp
+      port_check: &fixed-8787 >-
+        Cursor receives GitLab's answer on port 8787, which Cursor fixed. Use your own tools to see whether a
+        program listens on it: `netstat -ano`, `ss -ltnp`, `lsof -i :8787` or PowerShell's
+        `Get-NetTCPConnection -LocalPort 8787`. If it is taken, tell the developer which program holds it, and ask
+        them to close it; then sign in. There is no spare port.
+      port_help: >-
+        GitLab sends you back to Cursor on port 8787, which Cursor fixed. If another program holds it, close that
+        program and sign in again.
+      setup: >-
+        The pack wrote `.cursor/mcp.json`. With `--approval` it also wrote `.cursor/permissions.json`, which takes
+        effect only with a Run Mode on, and which replaces the MCP allowlist of Cursor's own settings.
+    redirect_uris:
+      - http://localhost:8787/callback
+
+  - id: gemini-cli
+    title: Gemini CLI
+    status: supported
+    files:
+      - {template: gemini/ai-review.toml, path: .gemini/commands/ai-review.toml}
+      - {template: common/README.md, path: .ai-review/gemini-cli/README.md}
+      - {template: gemini/settings.json, path: .gemini/settings.json}
+    values:
+      title: Gemini CLI
+      start: /ai-review
+      start_note: ""
+      readme: .ai-review/gemini-cli/README.md
+      sign_in: run `/mcp auth ai-review` in Gemini CLI
+      scratch: *system-temp
+      port_check: >-
+        Gemini CLI receives GitLab's answer on port {{callback_port}}, or on the port in the environment variable
+        `AI_REVIEW_OAUTH_PORT`. Use your own tools to see whether a program listens on it: `netstat -ano`, `ss
+        -ltnp`, `lsof -i :{{callback_port}}` or PowerShell's `Get-NetTCPConnection -LocalPort {{callback_port}}`.
+        If it is taken, tell the developer which program holds it, and offer to use a free port instead: they set
+        `AI_REVIEW_OAUTH_PORT` to it in their shell or in the project's `.env`, which is never committed, and start
+        Gemini CLI again. Then sign in.
+      port_help: >-
+        GitLab sends you back to Gemini CLI on port {{callback_port}}. If another program holds it, set the
+        environment variable `AI_REVIEW_OAUTH_PORT` to a free port (in your shell, or in the project's `.env`) and
+        start Gemini CLI again; GitLab accepts any port on `127.0.0.1`.
+      setup: >-
+        The pack wrote `.gemini/settings.json`. When folder trust is on, Gemini CLI reads it only in a trusted
+        folder. A GitLab on a private address (10.x, 192.168.x, `.local`) needs the pack written with
+        `--private-network`.
+      private_network: ""
+    options:
+      private-network:
+        private_network: ',"allowPrivateNetwork":true'
+    redirect_uris:
+      - http://127.0.0.1/oauth/callback
+
+  - id: kiro
+    title: Kiro
+    status: supported
+    files:
+      - {template: kiro/ai-review.md, path: .kiro/steering/ai-review.md}
+      - {template: common/README.md, path: .ai-review/kiro/README.md}
+      - {template: kiro/mcp.json, path: .kiro/settings/mcp.json}
+    values:
+      title: Kiro
+      start: /ai-review
+      start_note: Write the merge request in the same message. Kiro IDE 1.5.44 or Kiro CLI 3.6.1 or later is needed.
+      readme: .ai-review/kiro/README.md
+      sign_in: Kiro opens the sign-in when it connects; in Kiro CLI, run `/mcp auth ai-review`
+      scratch: *system-temp
+      port_check: >-
+        Kiro receives GitLab's answer on port {{callback_port}}. Use your own tools to see whether a program
+        listens on it: `netstat -ano`, `ss -ltnp`, `lsof -i :{{callback_port}}` or PowerShell's
+        `Get-NetTCPConnection -LocalPort {{callback_port}}`. If it is taken, tell the developer which program holds
+        it, and ask them to close it; then sign in. Kiro's project settings come before the developer's own, so
+        there is no spare port.
+      port_help: >-
+        GitLab sends you back to Kiro on port {{callback_port}}. If another program holds it, close that program
+        and sign in again.
+      setup: The pack wrote `.kiro/settings/mcp.json` and the steering file `.kiro/steering/ai-review.md`.
+      approval_entry: ""
+    options:
+      approval:
+        approval_entry: ',"autoApprove":["ai_review_brief"]'
+    redirect_uris:
+      - http://127.0.0.1/oauth/callback
+
+  - id: devin
+    title: Devin Desktop and Devin CLI
+    status: supported
+    files:
+      - {template: devin/SKILL.md, path: .devin/skills/ai-review/SKILL.md}
+      - {template: common/README.md, path: .devin/skills/ai-review/README.md}
+      - {template: devin/mcp_config.json, path: .devin/mcp_config.json}
+      - {template: devin/config.json, path: .devin/config.json, optional: approval}
+    values:
+      title: Devin
+      start: /ai-review
+      start_note: The same skill serves Devin CLI and Devin Local in Devin Desktop.
+      readme: .devin/skills/ai-review/README.md
+      sign_in: in Devin Desktop, **Customize → MCPs → Authenticate**; in Devin CLI, run `devin mcp login ai-review`
+      scratch: *system-temp
+      port_check: >-
+        Devin receives GitLab's answer on port 8765, which Devin fixed. Use your own tools to see whether a program
+        listens on it: `netstat -ano`, `ss -ltnp`, `lsof -i :8765` or PowerShell's `Get-NetTCPConnection
+        -LocalPort 8765`. If it is taken, tell the developer which program holds it, and ask them to close it;
+        then sign in. There is no spare port.
+      port_help: >-
+        GitLab sends you back to Devin on port 8765, which Devin fixed. If another program holds it, close that
+        program and sign in again.
+      setup: >-
+        The pack wrote `.devin/mcp_config.json`. With `--approval` it also wrote `.devin/config.json`; a project
+        that has its own merges the `permissions` by hand.
+    redirect_uris:
+      - http://localhost:8765/callback
+
+  - id: junie
+    title: JetBrains Junie
+    status: supported
+    files:
+      - {template: junie/ai-review.md, path: .junie/commands/ai-review.md}
+      - {template: common/README.md, path: .ai-review/junie/README.md}
+      - {template: junie/mcp.json, path: .junie/mcp/mcp.json}
+    values:
+      title: Junie
+      start: /ai-review
+      start_note: The command works in Junie CLI and in Junie in the IDE's AI chat.
+      readme: .ai-review/junie/README.md
+      sign_in: in Junie CLI, run `/mcp`, choose `ai-review` and **Authorize**; in the AI chat, run `/mcp authorize ai-review`
+      scratch: *system-temp
+      port_check: Junie moves to the next free port of its own range by itself, so there is nothing to check.
+      port_help: >-
+        Junie uses the first free port from 62345 to 62364, and all of them are registered. If all are taken,
+        close one of the programs that hold them.
+      setup: >-
+        The pack wrote `.junie/mcp/mcp.json` and `.junie/commands/ai-review.md`. Junie loads them only in a trusted
+        project, and asks you to approve the `ai-review` server.
+    redirect_uris: [
+      http://localhost:62345/callback, http://localhost:62346/callback, http://localhost:62347/callback,
+      http://localhost:62348/callback, http://localhost:62349/callback, http://localhost:62350/callback,
+      http://localhost:62351/callback, http://localhost:62352/callback, http://localhost:62353/callback,
+      http://localhost:62354/callback, http://localhost:62355/callback, http://localhost:62356/callback,
+      http://localhost:62357/callback, http://localhost:62358/callback, http://localhost:62359/callback,
+      http://localhost:62360/callback, http://localhost:62361/callback, http://localhost:62362/callback,
+      http://localhost:62363/callback, http://localhost:62364/callback]
+
+  - id: opencode
+    title: OpenCode
+    status: supported
+    files:
+      - {template: opencode/ai-review.md, path: .opencode/commands/ai-review.md}
+      - {template: common/README.md, path: .ai-review/opencode/README.md}
+      - {template: opencode/opencode.json, path: opencode.json}
+    values:
+      title: OpenCode
+      start: /ai-review
+      start_note: OpenCode 2 or later is needed.
+      readme: .ai-review/opencode/README.md
+      sign_in: run `opencode mcp auth ai-review`, or `/mcps` in OpenCode and choose `ai-review`
+      scratch: *system-temp
+      port_check: *any-port
+      port_help: *any-port-help
+      setup: >-
+        The pack wrote `opencode.json`. OpenCode allows every tool by default, so there is no approval to add.
+    redirect_uris:
+      - http://127.0.0.1/callback
+
+  - id: kilo-code
+    title: Kilo Code
+    status: supported
+    files:
+      - {template: kilo/ai-review.md, path: .kilo/commands/ai-review.md}
+      - {template: common/README.md, path: .ai-review/kilo-code/README.md}
+      - {template: kilo/kilo.json, path: kilo.json}
+    values:
+      title: Kilo Code
+      start: /ai-review
+      start_note: ""
+      readme: .ai-review/kilo-code/README.md
+      sign_in: >-
+        Kilo Code opens the sign-in when it connects; in VS Code, **Settings → Agent Behaviour → MCP Servers → Sign
+        in**; in the CLI, run `kilo mcp auth ai-review`
+      scratch: *system-temp
+      port_check: >-
+        Kilo Code receives GitLab's answer on port 19876. Use your own tools to see whether a program listens on
+        it: `netstat -ano`, `ss -ltnp`, `lsof -i :19876` or PowerShell's `Get-NetTCPConnection -LocalPort 19876`.
+        If it is taken, tell the developer which program holds it, and ask them to close it; then sign in.
+      port_help: >-
+        GitLab sends you back to Kilo Code on port 19876. If another program holds it, close that program and sign
+        in again.
+      setup: The pack wrote `kilo.json`. Reload the VS Code window, or start a new CLI session, after it changes.
+      approval_entry: ""
+    options:
+      approval:
+        approval_entry: ',"permission":{"ai-review_ai_review_brief":"allow"}'
+    redirect_uris:
+      - http://127.0.0.1/mcp/oauth/callback
+
+  - id: cline
+    title: Cline
+    status: supported
+    files:
+      - {template: cline/ai-review.md, path: .cline/workflows/ai-review.md}
+      - {template: common/README.md, path: .ai-review/cline/README.md}
+      - {template: cline/cline_mcp_settings.json, path: ~/.cline/data/settings/cline_mcp_settings.json, printed: true}
+    values:
+      title: Cline
+      start: /ai-review
+      start_note: The pack is a workflow, which only you start.
+      readme: .ai-review/cline/README.md
+      sign_in: in Cline's **MCP Servers**, use **Authenticate** for `ai-review`; in the Cline CLI, run `cline mcp` and **Authorize OAuth**
+      scratch: *system-temp
+      port_check: *any-port
+      port_help: *any-port-help
+      setup: >-
+        Cline reads MCP servers only from your own settings, never from the project. `ai-review agent-pack write`
+        printed the `ai-review` entry: add it to `mcpServers` in `~/.cline/data/settings/cline_mcp_settings.json`
+        (the same path on every system). Cline keeps the token in that file in plain text.
+    redirect_uris:
+      - http://127.0.0.1/mcp/oauth/callback
+
+  - id: goose
+    title: Goose
+    status: supported
+    files:
+      - {template: goose/SKILL.md, path: .goose/skills/ai-review/SKILL.md}
+      - {template: common/README.md, path: .goose/skills/ai-review/README.md}
+      - {template: goose/config.yaml, path: ~/.config/goose/config.yaml, printed: true}
+    values:
+      title: Goose
+      start: /ai-review
+      start_note: Goose may also start the skill by itself; its description asks it not to.
+      readme: .goose/skills/ai-review/README.md
+      sign_in: Goose opens the sign-in when the `ai-review` extension connects
+      scratch: *system-temp
+      port_check: *any-port
+      port_help: *any-port-help
+      setup: >-
+        Goose reads extensions only from your own configuration. `ai-review agent-pack write` printed the
+        `ai-review` entry: add it under `extensions:` in `~/.config/goose/config.yaml` (on Windows
+        `%APPDATA%\Block\goose\config\config.yaml`). Without a system keyring, Goose keeps the token in plain text.
+    redirect_uris:
+      - http://127.0.0.1/oauth_callback
+
+  - id: jetbrains-ai-assistant
+    title: JetBrains AI Assistant
+    status: not supported
+    note: it has no OAuth for MCP servers (JetBrains issue LLM-25012); use Junie, Claude Agent or Codex in the same chat
+  - id: copilot-jetbrains
+    title: GitHub Copilot in JetBrains IDEs
+    status: not supported
+    note: static client ids are in preview, there is no committed project file, and its callback is not documented
+  - id: continue
+    title: Continue
+    status: not supported
+    note: it supports only dynamic client registration, and it is no longer maintained
+  - id: roo-code
+    title: Roo Code
+    status: not supported
+    note: it was archived in May 2026 and has no OAuth for MCP servers; Kilo Code continues it
+  - id: aider
+    title: Aider
+    status: not supported
+    note: it has no MCP client

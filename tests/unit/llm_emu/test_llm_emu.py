@@ -236,6 +236,36 @@ async def test_hang_fault_never_answers(api: httpx.AsyncClient, control: httpx.A
             await _ask(api)
 
 
+async def test_a_hang_answers_once_released_and_a_later_one_hangs_again(
+    api: httpx.AsyncClient, control: httpx.AsyncClient
+) -> None:
+    # integration tests hold a review step until they have done what they test (plan T12, 2026-12-23)
+    await _scenario(control, {"replies": [{"text": "held"}]})
+    await _faults(control, {"kind": "hang", "times": 2})
+    held = asyncio.create_task(_ask(api))
+    await (await control.get("/_emu/requests", params={"after": 0})).aread()  # it has arrived
+    assert not held.done()
+    (await control.post("/_emu/release")).raise_for_status()
+    assert (await held).json()["choices"][0]["message"]["content"] == "held"
+    again = asyncio.create_task(_ask(api))
+    await control.get("/_emu/requests", params={"after": 1})
+    assert not again.done()
+    (await control.post("/_emu/reset")).raise_for_status()  # a reset releases it too
+    assert (await again).status_code == 409  # released into an emptied scenario
+
+
+async def test_the_request_log_waits_for_a_request_after_the_given_count(
+    api: httpx.AsyncClient, control: httpx.AsyncClient
+) -> None:
+    await _scenario(control, {"replies": [{"text": "ok"}]})
+    assert (await control.get("/_emu/requests")).json()["requests"] == []  # without after: at once
+    waiting = asyncio.create_task(control.get("/_emu/requests", params={"after": 0}))
+    await asyncio.sleep(0)
+    assert not waiting.done()
+    await _ask(api)
+    assert len((await waiting).json()["requests"]) == 1
+
+
 async def test_fault_times_and_targeting(api: httpx.AsyncClient, control: httpx.AsyncClient) -> None:
     await _scenario(control, {"replies": [{"text": "ok"}]})
     await _faults(

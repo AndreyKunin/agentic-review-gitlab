@@ -16,6 +16,8 @@ build/
 /.idea/
 /docs/
 /CLAUDE.md
+/.claude/
+/.mcp.json
 
 # Secrets — never in the repository nor in an image (test plan §7, Test credentials). Keep test credentials
 # outside the repository (%USERPROFILE%/.ai-review/); these patterns are the safety net.
