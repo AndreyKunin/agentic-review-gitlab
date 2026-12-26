@@ -385,7 +385,9 @@ remove_oauth_app() {
     [ -z "$OAUTH_APP$RETIRE_APPS" ] || owner_token
     retire_oauth_app
     [ -n "$OAUTH_APP" ] || return 0
-    oauth_helper delete "$OAUTH_APP_GROUP" "$OAUTH_APP" || die "the GitLab OAuth application was not removed (above)"
+    oauth_helper delete "$OAUTH_APP_GROUP" "$OAUTH_APP" ||
+        die "the GitLab OAuth application $OAUTH_APP of the group $OAUTH_APP_GROUP was not removed (above):" \
+            "$SETTINGS keeps it; run --$ACTION again once it can be removed"
     say "removed the GitLab OAuth application of the group $OAUTH_APP_GROUP"
     OAUTH_GROUP= AGENTS= OAUTH_APP= OAUTH_APP_GROUP= CALLBACKS=
     save_settings
@@ -624,17 +626,20 @@ main() {
             DONE="the $AGENT pack is in $PROJECT: commit it"
         fi ;;
     uninstall)
-        # every token first, then the OAuth applications, before the webhooks and the service change; one
-        # GitLab refuses to delete stops it with setup.env, which remembers it (the review of 2026-12-26: the
-        # webhooks went before a missing token stopped it, and a refused application was forgotten)
+        # every token first; the replaced OAuth applications before anything else changes; the webhooks and
+        # the service; the application in use only once the service is gone. Whatever GitLab refuses stops it
+        # with setup.env, which remembers what is left (the review of 2026-12-26: the webhooks went before a
+        # missing token stopped it, a refused application was forgotten, then the one in use went first)
         [ -f "$SETTINGS" ] || die "$SETTINGS is missing: nothing to uninstall"
         [ -z "$OAUTH_APP$RETIRE_APPS" ] || owner_token
         [ -z "$WEBHOOK_GROUP" ] || maintainer_token
-        remove_oauth_app
+        retire_oauth_app
+        save_settings
         [ -z "$RETIRE_APPS" ] || die "GitLab OAuth applications are still to remove ($RETIRE_APPS): $SETTINGS keeps" \
             "them; run --uninstall again once they can be removed"
         webhooks remove
         platform_uninstall
+        remove_oauth_app
         rm -f "$SETTINGS"
         DONE="uninstalled; $DEFAULTS is kept" ;;
     esac

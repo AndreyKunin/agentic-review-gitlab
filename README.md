@@ -1063,6 +1063,8 @@ Only the MR diff, surrounding repository code requested via read-only tools, the
 
 GitLab Secret Detection scans every MR before AI review runs. Every detected value is replaced across all model inputs (diffs, tool results, earlier findings) with `[REDACTED: <rule>]` and raised as a critical finding; raw secret values stay in memory only and are never written to logs, files, MR messages, or the database.
 
+**Risk: a secret of several lines, such as a private key, may be sent to the model.** The replacement matches each detected value exactly as Secret Detection reports it. Secret Detection often reports a private key by its first line only (`-----BEGIN … PRIVATE KEY-----`), and the code around the key puts quotes, line numbers, or diff signs between its lines. So the key's other lines can reach your model provider. The value is still never written to an MR message, so GitLab's notification emails never carry it. Keep private keys out of the repository, and rotate any key that Secret Detection finds.
+
 If Secret Detection is absent from the pipeline, the review still runs without redaction and warns in the summary note—always include the template (Tier 1, Step 5). If Secret Detection ran but its report is unreadable, the review aborts so code is never transmitted unscanned accidentally.
 
 ### Read-only model access and prompt injection

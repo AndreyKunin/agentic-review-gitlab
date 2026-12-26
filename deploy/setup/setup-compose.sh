@@ -90,7 +90,7 @@ platform_upgrade() {  # a restart in every case: a Tier 2 review that runs resum
 }
 
 platform_uninstall() {
-    compose down
+    [ ! -f "$CONFIG_DIR/compose.yaml" ] || compose down  # gone: an earlier --uninstall stopped after it
     rm -f "$CONFIG_DIR/compose.yaml" "$CONFIG_DIR/Caddyfile.example" "$CONFIG_DIR/.env" "$CONFIG_DIR/service.env"
     say "the data volumes are kept; to delete them: docker volume rm ai-review_ai-review-data ai-review_ai-review-work"
 }

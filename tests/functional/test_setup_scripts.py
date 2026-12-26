@@ -806,19 +806,43 @@ def test_f_t3_inst_an_uninstall_keeps_setup_env_while_an_application_is_left_to_
     owned: Harness, stubs: Path
 ) -> None:
     """The review of 2026-12-26: when GitLab refused to delete a replaced application, the uninstall only
-    warned, then deleted setup.env, which alone remembered it. It stops before the service changes, and
-    setup.env keeps the application, so --uninstall again removes it."""
+    warned, then deleted setup.env, which alone remembered it; then, fixed, it stopped but had deleted the
+    application the running service uses first. It stops before anything else changes: the application in
+    use, the service and setup.env stay."""
     run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    (app,) = apps()
     other = owned.mr().project.rsplit("/", 1)[0]  # a group whose Owner ops is not: GitLab refuses
     with (CONFIG / "setup.env").open("a") as settings:
         settings.write(f"RETIRE_APPS='999:{other}'\n")
+    before = len(calls(stubs, "docker"))
     stopped = run(stubs, "setup-compose.sh", "--uninstall", **OWNER)
     assert stopped.returncode == 2, stopped.stderr
     assert "run --uninstall again" in stopped.stderr
     assert f"999:{other}" in lines(CONFIG / "setup.env")["RETIRE_APPS"]
-    assert apps() == []  # the application in use is removed, and recorded
-    assert lines(CONFIG / "setup.env")["OAUTH_APP"] == "''"
-    assert not any("down" in c["args"] for c in calls(stubs, "docker"))  # the service still runs
+    assert apps() == [app] and client_id() == app["application_id"]  # the one the service uses
+    assert not any("down" in c["args"] for c in calls(stubs, "docker")[before:])  # the service still runs
+
+
+def test_f_t3_inst_an_uninstall_removes_the_application_in_use_only_once_the_service_is_gone(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of 2026-12-26: the application in use is removed last, after the service; one GitLab
+    refuses then stops the uninstall with setup.env kept, and --uninstall again finishes it."""
+    run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    (app,) = apps()
+    other = owned.mr().project.rsplit("/", 1)[0]
+    settings = (CONFIG / "setup.env").read_text()
+    (CONFIG / "setup.env").write_text(
+        settings.replace(f"OAUTH_APP_GROUP='{OWNED}'", f"OAUTH_APP_GROUP='{other}'")
+    )
+    stopped = run(stubs, "setup-compose.sh", "--uninstall", **OWNER)
+    assert stopped.returncode == 2 and "run --uninstall again" in stopped.stderr, stopped.stderr
+    downs = [c for c in calls(stubs, "docker") if "down" in c["args"]]
+    assert len(downs) == 1 and apps() == [app] and (CONFIG / "setup.env").exists()  # the service first
+    (CONFIG / "setup.env").write_text(settings)  # the operator fixed the group
+    again = run(stubs, "setup-compose.sh", "--uninstall", **OWNER)
+    assert again.returncode == 0, again.stderr
+    assert apps() == [] and not (CONFIG / "setup.env").exists()
 
 
 class _Service(http.server.BaseHTTPRequestHandler):
