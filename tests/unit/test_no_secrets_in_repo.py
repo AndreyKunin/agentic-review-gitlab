@@ -29,6 +29,7 @@ REAL_LOOKING = {
     "private key": "-----BEGIN " + "EC PRIVATE KEY-----",
     "GitLab token": "glpat-" + "x9Y8z7W6v5U4t3S2r1Q0",
     "GitHub token": "ghp_" + "A1b2C3d4E5" * 3 + "F6g7H8",
+    "GitHub fine-grained token": "github_pat_" + "11ABCDEFG0" * 2 + "ab" + "_" + "Zq3" * 19 + "Zq",
     "Slack token": "xoxb-" + "1234567890-abcdefghijk",
     "Azure OpenAI key": "AZURE_OPENAI_API_KEY=" + "0123456789abcdef" * 2,
 }

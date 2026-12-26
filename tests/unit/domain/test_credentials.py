@@ -20,7 +20,10 @@ SHAPES = {
 @pytest.mark.parametrize(
     "category",
     ["secret", "Secrets", "hardcoded-secret", "Hardcoded password", "leaked_credentials", "api-key",
-     "private key", "committed token", "plaintext-password"],
+     "private key", "committed token", "plaintext-password",
+     # the review of the Tier 3 MR, 2026-12-25: one unknown word let these through
+     "connection-string", "database-password", "db-credentials", "secret-exposure", "secret-leakage",
+     "security/secret", "dsn", "signing-key", "AWS access key"],
 )  # fmt: skip
 def test_a_category_that_names_a_secret(category: str) -> None:
     assert names_a_secret(category)
@@ -29,7 +32,8 @@ def test_a_category_that_names_a_secret(category: str) -> None:
 @pytest.mark.parametrize(
     "category",
     ["security", "correctness", "password-hashing", "token-validation", "api-compatibility",
-     "key-rotation-logic", "SEC-3", ""],
+     "key-rotation-logic", "SEC-3", "", "foreign-keys", "primary-key", "connection-pooling",
+     "password-policy"],
 )  # fmt: skip
 def test_a_category_about_something_else_does_not(category: str) -> None:
     """A finding about how passwords are hashed or tokens checked keeps its text."""
@@ -43,3 +47,29 @@ def test_each_credential_shape_is_found_by_its_kind(kind: str, value: str) -> No
 
 def test_ordinary_code_holds_no_credential() -> None:
     assert credential_kinds('password = request.form["password"]\ntoken = os.environ["GITLAB_TOKEN"]') == []
+
+
+def test_a_github_fine_grained_token_is_found() -> None:
+    """GitHub's fine-grained personal access tokens: github_pat_, 22 characters, _, 59 characters (the
+    review of the Tier 3 MR, 2026-12-25: only ghp_, gho_, ghu_, ghs_ and ghr_ were found)."""
+    value = "github_pat_" + "11ABCDEFG0" * 2 + "ab" + "_" + "Zq3" * 19 + "Zq"
+    assert credential_kinds(f'GITHUB_TOKEN = "{value}"') == ["a GitHub token"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["postgres://app:" + "Zr4q9-real" + "@db.internal:5432/orders",
+     "redis://:" + "s3cr3tvalue" + "@cache:6379", "https://deploy:" + "x9Y8z7W6" + "@registry.example.com"],
+)  # fmt: skip
+def test_a_url_with_a_password_is_found(url: str) -> None:
+    assert credential_kinds(f'DATABASE_URL = "{url}"') == ["a URL with a password"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["postgres://app:${DB_PASSWORD}@db:5432/orders", "postgres://app:<password>@db/orders",
+     "postgres://app:{{ password }}@db/orders", "postgres://app:****@db/orders", "https://user@example.com/x",
+     "postgres://app:$DB_PASSWORD@db/orders"],
+)  # fmt: skip
+def test_a_url_whose_password_is_a_placeholder_or_absent_is_not(url: str) -> None:
+    assert credential_kinds(url) == []

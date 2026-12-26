@@ -445,7 +445,10 @@ async def test_u_t3_apply_12b_a_secret_is_posted_and_stored_masked(env: Env) -> 
     assert "[REDACTED: secret " in thread.body
 
 
-@pytest.mark.parametrize("category", ["secrets", "Hardcoded-Secret", "leaked credentials", "api-key"])
+@pytest.mark.parametrize(
+    "category",
+    ["secrets", "Hardcoded-Secret", "leaked credentials", "api-key", "connection-string", "database-password"],
+)
 async def test_u_t3_apply_12e_a_secret_under_another_category_that_names_one_is_masked(
     env: Env, category: str
 ) -> None:
