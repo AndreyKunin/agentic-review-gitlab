@@ -70,10 +70,20 @@ class HeldLease:
     async def kept(self) -> AsyncIterator[None]:
         """While the change works: the lease is refreshed every third of the time-out, also during one long
         GitLab request. A refresh that finds the lease taken over ends the timer; the next refresh after a
-        GitLab call then stops the change."""
+        GitLab call then stops the change. A refresh that fails is logged and the timer goes on: its error
+        must not become the result of a change that finished (fixed 2026-12-25, the review of the Tier 3 MR);
+        a store that stays down stops the change at its next refresh or at its commit."""
 
         async def keep() -> None:
-            while await self.store.refresh_lease(self.mr, self.change):
+            while True:
+                try:
+                    if not await self.store.refresh_lease(self.mr, self.change):
+                        return
+                except Exception:
+                    log.warning(
+                        "the lease of MR %s!%s could not be refreshed by its timer; it tries again",
+                        self.mr.project_id, self.mr.mr_iid, exc_info=True,
+                    )  # fmt: skip
                 await self.beat(self.timeout.total_seconds() / BEATS_PER_TIMEOUT)
 
         timer = asyncio.create_task(keep())

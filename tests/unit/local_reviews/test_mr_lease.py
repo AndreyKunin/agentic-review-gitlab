@@ -4,6 +4,7 @@
 import asyncio
 import inspect
 import logging
+import sqlite3
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -188,6 +189,42 @@ async def test_u_t3_lease_14_a_held_lease_is_kept_alive_through_a_request_longer
         assert sum(beats) == 60  # twice the time-out
         assert not (await store.take_lease(MR, "chg_b", TIMEOUT)).taken
     assert beats == [10.0] * 6
+    assert await held.commit() == 1
+
+
+class _RefreshFailsOnce:
+    """The store, but the timer's second refresh fails, as one database write can."""
+
+    def __init__(self, store: SqliteStateStore) -> None:
+        self.store, self.refreshes = store, 0
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self.store, name)
+
+    async def refresh_lease(self, mr: object, change: str) -> bool:
+        self.refreshes += 1
+        if self.refreshes == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return await self.store.refresh_lease(mr, change)  # type: ignore[arg-type]
+
+
+async def test_u_t3_lease_15_a_failed_refresh_of_the_timer_does_not_fail_the_change(
+    store: SqliteStateStore, clock: Clock
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: one failed write of the timer ended it, and its error came out
+    at the end of a publish that had finished, as its result. The timer logs it and goes on."""
+    failing = _RefreshFailsOnce(store)
+    beats = asyncio.Event()
+
+    async def beat(seconds: float) -> None:
+        if failing.refreshes >= 3:
+            beats.set()
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+
+    held = await MrLease(failing, TIMEOUT, beat=beat, new_change=lambda: "chg_a").take(MR)  # type: ignore[arg-type]
+    async with held.kept():
+        await asyncio.wait_for(beats.wait(), 5)  # the timer went on after the failure
     assert await held.commit() == 1
 
 

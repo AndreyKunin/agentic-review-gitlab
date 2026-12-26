@@ -218,6 +218,19 @@ def conversation(
         if n.author_username == bot and not n.system
         for asked in _REPLY_MARKER.findall(n.body)
     }
+
+    def with_answers(notes: Sequence[MrNote]) -> list[MrNote]:
+        """``notes``, each question followed by its answer when that was posted outside the thread (the
+        review of the Tier 3 MR, 2026-12-25: a follow-up in a person's thread lost the earlier answer)."""
+        ids = {n.note_id for n in notes}
+        result: list[MrNote] = []
+        for n in notes:
+            result.append(n)
+            answer = answers.get(n.note_id)
+            if answer is not None and answer.note_id not in ids and ask_text(n.body) is not None:
+                result.append(answer)
+        return result
+
     own: list[str] = []
     threads: list[str] = []
     earlier: list[str] = []
@@ -227,24 +240,13 @@ def conversation(
             continue
         if any(n.note_id == question.note_id for n in notes):
             before = [n for n in notes if n.note_id < question.note_id]
-            own.extend(line(n) for n in before)
+            own.extend(line(n) for n in with_answers(before))
             continue
         first = notes[0]
         if first.author_username == bot and find_finding_markers(first.body):
             threads.append("\n".join(line(n) for n in notes))
         elif any(ask_text(n.body) is not None for n in notes):
-            ids = {n.note_id for n in notes}
-            with_answers = [
-                *notes,
-                *(
-                    answers[n.note_id]
-                    for n in notes
-                    if ask_text(n.body) is not None
-                    and n.note_id in answers
-                    and answers[n.note_id].note_id not in ids
-                ),
-            ]
-            earlier.append("\n".join(line(n) for n in with_answers))
+            earlier.append("\n".join(line(n) for n in with_answers(notes)))
     budget = max_chars
 
     def take(parts: Sequence[str]) -> tuple[list[str], int]:

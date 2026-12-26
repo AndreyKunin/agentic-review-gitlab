@@ -394,8 +394,8 @@ def owned(env: Harness) -> Harness:
     return env
 
 
-def apps() -> list[dict[str, Any]]:
-    found: list[dict[str, Any]] = httpx.get(f"{GITLAB_CONTROL}/_emu/group-apps/{OWNED}", timeout=30).json()
+def apps(group: str = OWNED) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = httpx.get(f"{GITLAB_CONTROL}/_emu/group-apps/{group}", timeout=30).json()
     return found
 
 
@@ -509,6 +509,40 @@ def test_f_t3_inst_upgrade_makes_the_application_anew_only_when_its_callbacks_ch
     assert (
         "http://localhost:8787/callback" in third["callback_url"] and client_id() == third["application_id"]
     )
+
+
+def test_f_t3_inst_a_changed_oauth_group_moves_the_application(owned: Harness, stubs: Path) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: a new --oauth-group was saved, but the application stayed in
+    the old group, so an uninstall looked in the new one and left it behind."""
+    owned.gitlab.post("/_emu/group-owners", json={"group": "t3new", "username": "ops"}).raise_for_status()
+    run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    moved = run(stubs, "setup-compose.sh", "--upgrade", "--oauth-group", "t3new", **OWNER)
+    assert moved.returncode == 0, moved.stderr
+    (app,) = apps("t3new")
+    assert apps() == [] and client_id() == app["application_id"]
+    assert "in the group t3new" in moved.stderr
+    removed = run(stubs, "setup-compose.sh", "--uninstall", **OWNER)
+    assert removed.returncode == 0, removed.stderr
+    assert apps("t3new") == [] and apps() == []
+
+
+def test_f_t3_inst_a_failed_upgrade_keeps_the_application_in_use(owned: Harness, stubs: Path) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the application in use was deleted before the new one was
+    made, so a failure later in the upgrade left the running service with a deleted application. The new one
+    is made first, the old one deleted once the upgrade finished; a failed upgrade deletes the new one and
+    leaves the old one and its client id in defaults.yaml."""
+    run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    (first,) = apps()
+    edited = re.sub(r"callback_ports: \[[^]]*\]", "callback_ports: [40001, 40002]",
+                    (CONFIG / "defaults.yaml").read_text())  # fmt: skip
+    (CONFIG / "defaults.yaml").write_text(edited)
+    broken = run(stubs, "setup-compose.sh", "--upgrade", STUB_FAIL="compose", **OWNER)
+    assert broken.returncode != 0
+    assert apps() == [first] and client_id() == first["application_id"]
+    fixed = run(stubs, "setup-compose.sh", "--upgrade", **OWNER)
+    assert fixed.returncode == 0, fixed.stderr
+    (second,) = apps()
+    assert second["id"] != first["id"] and client_id() == second["application_id"]
 
 
 class _Service(http.server.BaseHTTPRequestHandler):

@@ -257,10 +257,16 @@ async def test_u_t3_mcp_04_a_reporter_is_refused_403(service: Service) -> None:
     assert refusal(result) == (403, "access-denied")
 
 
-async def test_u_t3_mcp_04_someone_outside_the_project_is_refused_403(service: Service) -> None:
+async def test_u_t3_mcp_04_someone_outside_the_project_is_refused_as_for_a_missing_project(
+    service: Service,
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: an outsider got 403 for a project the bot can see and 404 for
+    one that does not exist, so they could tell that a private project exists; GitLab hides that."""
     async with service.client(service.token("outsider")) as client:
-        result = await client.call_tool("ai_review_brief", brief_args(service.world))
-    assert refusal(result) == (403, "access-denied")
+        outside = await client.call_tool("ai_review_brief", brief_args(service.world))
+        missing = await client.call_tool("ai_review_brief", brief_args(service.world, project="grp/nothing"))
+    assert refusal(outside) == refusal(missing) == (404, "project-not-found")
+    assert outside.content == missing.content
 
 
 async def test_u_t3_mcp_04_a_missing_mr_is_404(service: Service) -> None:
@@ -441,4 +447,4 @@ async def test_u_t3_mcp_04_a_project_id_that_does_not_exist_is_refused_as_for_a_
     """GitLab answers "not a member" for it, so the service does not tell whether the project exists."""
     async with service.client(service.token()) as client:
         result = await client.call_tool("ai_review_brief", brief_args(service.world, project="99999"))
-    assert refusal(result) == (403, "access-denied")
+    assert refusal(result) == (404, "project-not-found")

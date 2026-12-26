@@ -16,6 +16,7 @@ import yaml
 from ai_review import cli, sandbox
 from ai_review.adapters.config.schema import LocalDefaultsFile
 from ai_review.http.app import create_local_app
+from ai_review.http.in_flight import InFlight
 from tests.unit.config.helpers import defaults_data, local_defaults_data
 
 ENVIRON = {
@@ -219,6 +220,68 @@ async def test_u_t3_srv_05_a_stop_does_not_wait_for_an_agents_open_stream(
         server.should_exit = True  # what SIGTERM does (_serve_until_sigterm)
         async with asyncio.timeout(5):  # the grace period and a margin, far below the platform's limit
             await serving
+
+
+def _slow_call(calls: InFlight, seconds: float) -> Any:
+    """An ASGI app whose one request is a tool call that takes ``seconds``, a publish for example."""
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        async with calls.call():
+            await asyncio.sleep(seconds)
+            await send({"type": "http.response.start", "status": 200, "headers": []})
+            await send({"type": "http.response.body", "body": b"published"})
+
+    return app
+
+
+async def _started(server: cli._Server) -> int:
+    async with asyncio.timeout(5):
+        while not server.started:  # noqa: ASYNC110 - uvicorn tells it only by this flag
+            await asyncio.sleep(0.01)
+    return int(server.servers[0].sockets[0].getsockname()[1])
+
+
+async def test_u_t3_srv_06_a_stop_lets_a_running_tool_call_finish(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: a stop cut every connection after ``SHUTDOWN_GRACE_S``, so a
+    publish still running was cancelled, leaving its threads without the summary note. A stop now waits for
+    the running tool calls first (at most ``STOP_DRAIN_S``), then closes the idle streams."""
+    monkeypatch.setattr(cli, "SHUTDOWN_GRACE_S", 1)
+    calls = InFlight()
+    server = cli._local_server(_slow_call(calls, 2.5), port=0, log_level="warning", host="127.0.0.1")
+    serving = asyncio.create_task(server.serve())
+    port = await _started(server)
+    async with httpx.AsyncClient() as client:
+        request = asyncio.create_task(client.post(f"http://127.0.0.1:{port}/mcp"))
+        async with asyncio.timeout(5):
+            while not calls.running:  # noqa: ASYNC110 - the call has started
+                await asyncio.sleep(0.01)
+        stopping = asyncio.create_task(cli._stop_when_idle(server, calls))  # what SIGTERM starts
+        response = await request
+    assert (response.status_code, response.text) == (200, "published")
+    async with asyncio.timeout(5):
+        await stopping
+        await serving
+
+
+async def test_u_t3_srv_07_a_stop_waits_for_a_tool_call_at_most_stop_drain_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call that does not end does not hold the stop until the platform kills the container."""
+    monkeypatch.setattr(cli, "SHUTDOWN_GRACE_S", 1)
+    monkeypatch.setattr(cli, "STOP_DRAIN_S", 0.5)
+    calls = InFlight()
+    server = cli._local_server(_slow_call(calls, 3600), port=0, log_level="warning", host="127.0.0.1")
+    serving = asyncio.create_task(server.serve())
+    port = await _started(server)
+    async with httpx.AsyncClient() as client:
+        request = asyncio.create_task(client.post(f"http://127.0.0.1:{port}/mcp"))
+        async with asyncio.timeout(5):
+            while not calls.running:  # noqa: ASYNC110 - the call has started
+                await asyncio.sleep(0.01)
+        async with asyncio.timeout(5):
+            await cli._stop_when_idle(server, calls)
+            await serving
+        request.cancel()
 
 
 def test_u_t3_srv_04_a_tier3_service_outside_its_hardened_container_reads_nothing(

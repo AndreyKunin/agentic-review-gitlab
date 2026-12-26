@@ -165,6 +165,25 @@ def test_the_conversation_holds_the_summary_threads_earlier_questions_and_this_t
     assert "is the fix enough?" not in text  # the question itself comes separately
 
 
+def test_a_follow_up_in_a_persons_thread_sees_the_answer_to_the_question_before() -> None:
+    """The review of the Tier 3 MR, 2026-12-25: since 2026-12-20 a question in a person's thread is answered
+    in a note of its own, outside the thread, so a follow-up there ("why?") lost the earlier answer."""
+    first = note(31, "/ai-review ask is this reversible?", by="maintainer")
+    question = note(40, "/ai-review ask why?", by="maintainer")
+    discussions = [
+        discussion("own", note(30, "Is this safe?"), first, question),
+        discussion(
+            "a", note(32, f"Yes, by the down migration.\n\n<sub>↩ link</sub>\n\n{reply_marker(31)}", by=BOT)
+        ),
+    ]
+    text = conversation(SNAPSHOT, None, discussions, BOT, question, **LIMITS)
+    assert (
+        "## The thread this question is in\n**@dev:** Is this safe?\n"
+        "**@maintainer:** /ai-review ask is this reversible?\n**AI reviewer:** Yes, by the down migration."
+    ) in text
+    assert "## Earlier questions and answers" not in text  # the answer is shown once, in its thread
+
+
 def test_without_a_review_the_conversation_says_so() -> None:
     question = note(1, "/ai-review ask what?")
     text = conversation(SNAPSHOT, None, [discussion("d", question, individual=True)], BOT, question, **LIMITS)

@@ -25,6 +25,7 @@ DESIGN_MODULES = [
     "ai_review.http.auth",
     "ai_review.http.mcp_auth",  # Tier 3 (tier-3 §6; plan T3)
     "ai_review.http.mcp",  # Tier 3 (tier-3 §5; plan T5)
+    "ai_review.http.in_flight",  # Tier 3: the running publishes a stop waits for (tier-3 §8.1, Serving)
     "ai_review.agent_packs",  # Tier 3 (tier-3 §11; plan T6)
     "ai_review.ci_client",
     "ai_review.sandbox",
@@ -70,6 +71,7 @@ DESIGN_MODULES = [
     "ai_review.domain.failures",
     "ai_review.domain.secrets",
     "ai_review.domain.placeholders",
+    "ai_review.domain.credentials",  # Tier 3: secret categories and credential shapes (tier-3 §4.7)
     "ai_review.domain.diff",
     "ai_review.domain.code",
     "ai_review.domain.reports",

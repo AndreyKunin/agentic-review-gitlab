@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import random
 import shutil
@@ -118,6 +119,7 @@ from ai_review.domain.secrets import SecretValue
 from ai_review.domain.signing import Signer
 from ai_review.http.app import create_app, create_local_app
 from ai_review.http.auth import Authenticator, IdTokenVerifier
+from ai_review.http.in_flight import InFlight
 from ai_review.http.mcp import McpDependencies, McpEndpoint
 from ai_review.http.mcp_auth import AccessCheck, GitLabSignIn, PerPersonLimit
 from ai_review.ports.gitlab import GitLabError, MrRef
@@ -1090,18 +1092,24 @@ async def _run_local_service(
             log_level=(env.text("LOG_LEVEL") or "INFO").lower(),
         )
         async with endpoint.running():
-            return await _serve_until_sigterm(server)
+            return await _serve_until_sigterm(server, endpoint.calls)
 
 
-# Tier 3: how long a stop waits for open connections before closing them, fixed in code. An agent keeps its
-# MCP stream open for its whole session; a closed one reconnects. Long enough for a tool call in progress.
+log = logging.getLogger(__name__)
+
+# Tier 3, fixed in code: a stop first waits for the running publishes, at most STOP_DRAIN_S, within the
+# platform's 5 minutes (Compose's stop_grace_period, Helm's terminationGracePeriodSeconds); then it waits for
+# open connections SHUTDOWN_GRACE_S and closes them. An agent keeps its MCP stream open for its whole session;
+# a closed one reconnects.
+STOP_DRAIN_S = 240  # seconds
 SHUTDOWN_GRACE_S = 10  # seconds
 
 
 def _local_server(app: Any, *, port: int, log_level: str, host: str = "0.0.0.0") -> _Server:
-    """The Tier 3 service's HTTP server. A stop waits ``SHUTDOWN_GRACE_S`` for open connections, then closes
-    them: without the limit it waited for the agents' MCP streams until the platform killed the container
-    (Docker Compose: 5 minutes; found 2026-12-25)."""
+    """The Tier 3 service's HTTP server. Once the running publishes have finished (``_stop_when_idle``), a
+    stop waits ``SHUTDOWN_GRACE_S`` for open connections, then closes them: without the limit it waited for
+    the agents' MCP streams until the platform killed the container (Docker Compose: 5 minutes; found
+    2026-12-25)."""
     return _Server(
         uvicorn.Config(
             app,
@@ -1115,11 +1123,28 @@ def _local_server(app: Any, *, port: int, log_level: str, host: str = "0.0.0.0")
     )
 
 
-async def _serve_until_sigterm(server: _Server) -> int:
-    loop = asyncio.get_running_loop()
+async def _stop_when_idle(server: _Server, calls: InFlight) -> None:
+    """A stop of the Tier 3 service: the running publishes finish first, at most ``STOP_DRAIN_S`` (the review
+    of the Tier 3 MR, 2026-12-25: they were cut off after ``SHUTDOWN_GRACE_S``, leaving threads without the
+    summary note); then the server closes the idle connections."""
+    if calls.running:
+        log.info("stopping: waiting for %d running publish(es), at most %d s", calls.running, STOP_DRAIN_S)
+        try:
+            await asyncio.wait_for(calls.idle(), STOP_DRAIN_S)
+        except TimeoutError:
+            log.warning(
+                "stopping: %d publish(es) still running after %d s are cut off", calls.running, STOP_DRAIN_S
+            )
+    server.should_exit = True
 
-    def stop() -> None:  # SIGTERM: the platform stops the container; nothing to drain in Tier 3
-        server.should_exit = True
+
+async def _serve_until_sigterm(server: _Server, calls: InFlight) -> int:
+    loop = asyncio.get_running_loop()
+    stopping: list[asyncio.Task[None]] = []
+
+    def stop() -> None:  # SIGTERM: the platform stops the container
+        if not stopping:
+            stopping.append(loop.create_task(_stop_when_idle(server, calls)))
 
     restore: Callable[[], object]
     try:

@@ -25,7 +25,7 @@ from ai_review.ports.gitlab import (
     Reply,
 )
 from tests.emulators.gitlab_emu.state import Fault
-from tests.support.gitlab_world import World, client_for
+from tests.support.gitlab_world import BASE, World, client_for
 
 A, B, C = FindingId("F-aaaaaaaa"), FindingId("F-bbbbbbbb"), FindingId("F-cccccccc")
 
@@ -257,6 +257,72 @@ async def test_a_summary_note_left_by_an_interrupted_save_newest_wins_then_one_i
     world.emu.state.add_note(world.mr, old.body.replace("\nold", "\nnew"), bot, individual=True)
     found = await gitlab.find_summary_note(world.ref)
     assert found is not None and found.body.endswith("new")
+    await gitlab.upsert_summary_note(world.ref, "third", ReviewState.empty())
+    summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == 1 and summaries[0].endswith("third")
+
+
+async def test_a_stub_whose_resolve_failed_is_resolved_by_the_next_save(
+    http: httpx.AsyncClient, gitlab: GitLabClient, world: World
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the note was rewritten before its thread was resolved, so
+    when resolving failed no later save found the note again and its thread stayed open for good."""
+    _, discussion_id = await _replied_summary(http, gitlab, world)
+    world.emu.state.faults.append(Fault("PUT", re.compile(r"/discussions/"), 500, 3))
+    await gitlab.upsert_summary_note(world.ref, "second", ReviewState.empty())
+    await gitlab.upsert_summary_note(world.ref, "third", ReviewState.empty())
+    (discussion,) = [d for d in world.mr.discussions if d.id == discussion_id]
+    assert all(n.resolved for n in discussion.notes) and SUMMARY_MARKER not in discussion.notes[0].body
+    summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == 1 and summaries[0].endswith("third")
+
+
+async def test_posting_the_summary_note_is_retried_after_a_short_error(
+    gitlab: GitLabClient, world: World
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the note was edited in place with retries; posted anew, it
+    had one attempt, so one 500 failed a review whose threads were posted."""
+    await gitlab.upsert_summary_note(world.ref, "first", ReviewState.empty())
+    world.emu.state.faults.append(Fault("POST", re.compile(r"/notes$"), 500, 1))
+    await gitlab.upsert_summary_note(world.ref, "second", ReviewState.empty())
+    summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == 1 and summaries[0].endswith("second")
+
+
+class _LosesFirstNoteAnswer(httpx.AsyncBaseTransport):
+    """GitLab posts the note, but its answer is lost on the way: a 502 instead."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self.inner, self.lost = inner, False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self.inner.handle_async_request(request)
+        if not self.lost and request.method == "POST" and request.url.path.endswith("/notes"):
+            self.lost = True
+            await response.aread()
+            return httpx.Response(502, json={"message": "502 Bad Gateway"})
+        return response
+
+
+async def test_a_summary_note_posted_but_unanswered_is_not_posted_twice(world: World) -> None:
+    transport = _LosesFirstNoteAnswer(httpx.ASGITransport(app=world.emu.api))
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as http:
+        gitlab = client_for(http)
+        note = await gitlab.upsert_summary_note(world.ref, "first", ReviewState.empty())
+    summaries = [n for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert transport.lost and [n.id for n in summaries] == [note.note_id]
+
+
+async def test_a_failed_cleanup_of_the_old_note_does_not_fail_the_save(
+    gitlab: GitLabClient, world: World
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the new note was posted, but a failed delete of the old one
+    failed the whole review. The next save takes the old note away."""
+    await gitlab.upsert_summary_note(world.ref, "first", ReviewState.empty())
+    world.emu.state.faults.append(Fault("DELETE", re.compile(r"/notes/\d+$"), 500, 3))
+    second = await gitlab.upsert_summary_note(world.ref, "second", ReviewState.empty())
+    found = await gitlab.find_summary_note(world.ref)
+    assert found is not None and found.note_id == second.note_id
     await gitlab.upsert_summary_note(world.ref, "third", ReviewState.empty())
     summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
     assert len(summaries) == 1 and summaries[0].endswith("third")

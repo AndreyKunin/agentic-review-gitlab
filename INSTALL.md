@@ -618,7 +618,7 @@ With `--install --tier 3`, the setup script performs seven actions:
 6. Saves non-secret flags to `/opt/ai-review/setup.env` so later `--upgrade`, `--verify`, `--agent-pack`, and `--uninstall` runs reuse them automatically.
 7. Ends with `done: Tier 3 installed; the service runs`, or with `stopped: --install did not finish` after the error that stopped it.
 
-Later, `--upgrade` creates the application again when its sign-in addresses change—another list of `--agents`, or a changed `local_reviews.mcp.callback_ports`—because GitLab cannot change them in place. The new application has a new ID: the script writes it into `defaults.yaml` and tells you to write the agent packs again.
+Later, `--upgrade` creates the application again when its sign-in addresses change—another list of `--agents`, or a changed `local_reviews.mcp.callback_ports`—because GitLab cannot change them in place, and when you give another `--oauth-group`, which moves it to that group. The new application has a new ID: the script writes it into `defaults.yaml` and tells you to write the agent packs again. The old application is removed only after the upgrade has finished; if the upgrade stops, the script removes the new one instead, and the old one keeps working.
 
 **Secrets input:** Export secrets as environment variables rather than passing them on the command line; any unset required secret is prompted interactively without echoing input:
 
@@ -1349,11 +1349,12 @@ When the source code is hosted as a GitLab project, its `.gitlab-ci.yml` runs `m
 
 The `product-image` job requires a runner with runner tag `image-build` allowed to run privileged containers (needed by BuildKit); all other jobs run on unprivileged runners.
 
-Reviewing the source repository's own MRs: Its `.gitlab-ci.yml` includes the `ai-review` job referencing `SELF_REVIEW_IMAGE`, which is unset by default so the job stays dormant until configured. To enable self-review:
+Reviewing the source repository's own MRs: Its `.gitlab-ci.yml` carries the `ai-review` job, referencing `SELF_REVIEW_IMAGE`, **commented out**: the repository's own pipeline has no AI review job. To enable self-review:
 
 1. Put a reviewer image into your registry (`make image image-push`).
-2. In **Settings → CI/CD → Variables**, add `SELF_REVIEW_IMAGE`: that image with its image tag,
-   `<reviewer image>:<image tag>`.
-3. Configure the Tier 1 CI/CD variables (Tier 1, Step 4) and register an `ai-review` runner (Tier 1, Step 3); the root `ai-review-rules.yaml` controls self-review rules.
+2. In `.gitlab-ci.yml`, remove the `#` in front of each line of the `ai-review` job.
+3. In **Settings → CI/CD → Variables**, add `SELF_REVIEW_IMAGE`: that image with its image tag,
+   `<reviewer image>:<image tag>`. The job runs only while this variable is set.
+4. Configure the Tier 1 CI/CD variables (Tier 1, Step 4) and register an `ai-review` runner (Tier 1, Step 3); the root `ai-review-rules.yaml` controls self-review rules.
 
-Delete `SELF_REVIEW_IMAGE` to disable self-review.
+Delete `SELF_REVIEW_IMAGE`, or comment the job out again, to disable self-review.

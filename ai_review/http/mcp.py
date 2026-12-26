@@ -18,7 +18,7 @@ needs GitLab's token, so a web page in a developer's browser cannot use it on an
 
 import json
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Protocol
 
 from mcp.server.mcpserver import Context, MCPServer
@@ -35,7 +35,16 @@ from ai_review.application.local_review import (
     result_schema,
     review_instructions,
 )
-from ai_review.http.mcp_auth import MCP_PATH, AccessCheck, GitLabSignIn, PerPersonLimit, Person, bearer_token
+from ai_review.http.in_flight import InFlight
+from ai_review.http.mcp_auth import (
+    MCP_PATH,
+    AccessCheck,
+    GitLabSignIn,
+    PerPersonLimit,
+    Person,
+    bearer_token,
+    project_not_found,
+)
 from ai_review.http.problem import Problem
 from ai_review.ports.gitlab import GitLabError, GitLabErrorKind, MrRef
 
@@ -78,6 +87,7 @@ class McpDependencies:
     publisher: LocalApplyService
     gitlab: ProjectGitLab
     min_skill_version: int
+    calls: InFlight = field(default_factory=InFlight)  # a stop waits for them (cli._stop_when_idle)
 
 
 def tool_error(
@@ -177,14 +187,15 @@ def create_mcp_server(deps: McpDependencies) -> MCPServer:
                 raise Problem(426, "skill-too-old", UPDATE_SKILL)
             project_id = await _project_id(deps.gitlab, project)
             await deps.access.require(person, project_id)
-            applied = await deps.publisher.apply(
-                MrRef(project_id=project_id, mr_iid=mr),
-                person.id,
-                person.username,
-                Submission(
-                    version, fingerprint, fingerprint_hmac, head_sha, result, agent=agent, model=model
-                ),
-            )
+            async with deps.calls.call():  # a stop lets it finish
+                applied = await deps.publisher.apply(
+                    MrRef(project_id=project_id, mr_iid=mr),
+                    person.id,
+                    person.username,
+                    Submission(
+                        version, fingerprint, fingerprint_hmac, head_sha, result, agent=agent, model=model
+                    ),
+                )
         except Problem as problem:
             return tool_error(problem.status, problem.name, problem.detail)
         except LocalReviewRefused as refused:
@@ -230,6 +241,7 @@ class McpEndpoint:
 
     def __init__(self, deps: McpDependencies) -> None:
         self.sign_in = deps.sign_in
+        self.calls = deps.calls
         self.server = create_mcp_server(deps)
         sdk_app = self.server.streamable_http_app(
             streamable_http_path=MCP_PATH,
@@ -259,7 +271,5 @@ async def _project_id(gitlab: ProjectGitLab, project: str) -> int:
         return await gitlab.project_id(project)
     except GitLabError as error:
         if error.kind in {GitLabErrorKind.NOT_FOUND, GitLabErrorKind.FORBIDDEN}:
-            raise Problem(
-                404, "project-not-found", "There is no such project, or you cannot see it."
-            ) from None
+            raise project_not_found() from None
         raise Problem(503, "gitlab-unavailable", "GitLab could not be reached. Try again later.") from None

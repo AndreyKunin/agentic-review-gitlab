@@ -75,6 +75,9 @@ PER_PAGE = 100
 MAX_REPORT_BYTES = 5 * 1024 * 1024  # one analyser report (design §5.3)
 MAX_ATTEMPTS = 3  # for reads and idempotent writes on 429 / 5xx / network errors
 _RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_TRANSIENT = frozenset(
+    {GitLabErrorKind.UNAVAILABLE, GitLabErrorKind.RATE_LIMITED}
+)  # what _RETRY_STATUSES give
 log = logging.getLogger(__name__)
 
 
@@ -413,7 +416,8 @@ class GitLabClient:
         line pointing at the newest summary note (``newest``; None: nothing is open), without the marker and
         the state, and its thread is resolved. GitLab 19.6.2 keeps the replies of a deleted note as an
         unresolved thread, which holds the merge back where all threads must be resolved (probed
-        2026-12-25); the stub keeps what they answered."""
+        2026-12-25); the stub keeps what they answered. The thread is resolved before the note is rewritten:
+        a note rewritten first and then left unresolved has no marker, so no later save would find it."""
         if not notes:
             return
         discussions = await self._pages(self._mr_path(mr) + "/discussions")
@@ -433,11 +437,11 @@ class GitLabClient:
                         raise
                 continue
             assert discussion is not None
+            if discussion.get("resolved") is False:
+                await self.resolve_discussion(mr, str(discussion["id"]))
             if stub is None:
                 stub = await self._stub_text(mr, newest)
             await self._send("PUT", self._mr_path(mr) + f"/notes/{note_id}", json={"body": stub})
-            if discussion.get("resolved") is False:
-                await self.resolve_discussion(mr, str(discussion["id"]))
 
     async def _stub_text(self, mr: MrRef, newest: int | None) -> str:
         if newest is None:
@@ -544,13 +548,41 @@ class GitLabClient:
                 data = (await self._send("PUT", path, json={"note": body})).json()
             await self._retire_notes(mr, visible, None)  # after the state is safe in the draft
             return NoteRef(note_id=int(data["id"]))
-        data = (
-            await self._send("POST", self._mr_path(mr) + "/notes", json={"body": body}, retry=False)
-        ).json()
-        await self._retire_notes(mr, visible, int(data["id"]))  # after the state is safe in the new note
-        if draft is not None:
-            await self._delete_drafts(mr, [draft])
+        data = await self._post_summary(mr, body, {int(n["id"]) for n in visible})
+        try:  # the state is safe in the new note: what is left over, the next save takes away
+            await self._retire_notes(mr, visible, int(data["id"]))
+            if draft is not None:
+                await self._delete_drafts(mr, [draft])
+        except GitLabError as error:
+            log.warning(
+                "the earlier summary note of MR %s!%s was not taken away (%s); the next save takes it away",
+                mr.project_id, mr.mr_iid, error,
+            )  # fmt: skip
         return NoteRef(note_id=int(data["id"]))
+
+    async def _post_summary(self, mr: MrRef, body: str, before: set[int]) -> dict[str, Any]:
+        """Post the summary note, retried like an idempotent write: a POST is not one, so after a failure the
+        notes are read first, and a note GitLab posted although its answer was lost is taken, not posted
+        twice."""
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                response = await self._send(
+                    "POST", self._mr_path(mr) + "/notes", json={"body": body}, retry=False
+                )
+                result: dict[str, Any] = response.json()
+                return result
+            except GitLabError as error:
+                if error.kind not in _TRANSIENT or attempt == MAX_ATTEMPTS:
+                    raise
+            posted = [
+                note
+                for note in await self._summary_notes(mr)
+                if int(note["id"]) not in before and str(note.get("body") or "").strip() == body.strip()
+            ]
+            if posted:
+                return posted[-1]
+            await self._clock.sleep(attempt)
+        raise AssertionError("unreachable")  # pragma: no cover
 
     async def _bot_drafts(self, mr: MrRef) -> list[dict[str, Any]]:
         bot = await self.bot()

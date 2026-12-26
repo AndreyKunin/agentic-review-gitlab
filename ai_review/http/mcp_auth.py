@@ -117,8 +117,15 @@ class GitLabSignIn:
         return Person(id=user.id, username=user.username)
 
 
+def project_not_found() -> Problem:
+    """For a project that does not exist and for one the person is no member of alike, so the answer does not
+    tell whether a private project exists (GitLab hides it too; the review of the Tier 3 MR, 2026-12-25)."""
+    return Problem(404, "project-not-found", "There is no such project, or you cannot see it.")
+
+
 class AccessCheck:
-    """The person's access level in a project, asked with the bot's token (tier-3 §6, step 5)."""
+    """The person's access level in a project, asked with the bot's token (tier-3 §6, step 5). Not a member:
+    ``404``, as for a missing project; a member below the minimum, who can see the project: ``403``."""
 
     def __init__(self, gitlab: SignInGitLab, *, minimum: int) -> None:
         self._gitlab = gitlab
@@ -129,6 +136,8 @@ class AccessCheck:
             level = await self._gitlab.get_member_access_level(project_id, person.id)
         except GitLabError:
             raise Problem(503, "gitlab-unavailable", "GitLab could not be asked about your access.") from None
+        if level == 0:
+            raise project_not_found()
         if level < self._minimum:
             raise Problem(
                 403, "access-denied", f"You need access level {self._minimum} or higher in this project."

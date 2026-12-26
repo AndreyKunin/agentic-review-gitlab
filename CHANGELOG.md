@@ -37,7 +37,8 @@ Versions follow [semantic versioning](https://semver.org/). The reviewer image u
 - Every action of a setup script ends with `done: …` or `stopped: …`; `--agent-pack list` prints only its list.
 - Every review posts the summary note again at the end of the MR and deletes the previous one, so it stays on the
   MR's last page however many threads there are. In 1.0.0 it was edited in place. A previous note that people
-  replied under is kept as one line that links to the new note, and its thread is resolved.
+  replied under is kept as one line that links to the new note, and its thread is resolved. GitLab announces the new
+  note separately from the review's threads: one more notification per review that shows it.
 - A comment command posted outside the reviewer's own threads is answered in a new comment that links to it, not
   inside the person's discussion.
 - The Docker Compose bundle reads the service's memory and CPUs from `/opt/ai-review/.env`, and the service

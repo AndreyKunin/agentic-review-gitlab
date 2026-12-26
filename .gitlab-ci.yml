@@ -37,11 +37,11 @@ stages: [test, image]
 include:
   - template: Jobs/Secret-Detection.gitlab-ci.yml
 
-# AI review of this project's own merge requests: the job `ai-review ci-template` prints (ai_review/ci_jobs.yml),
-# with the image from SELF_REVIEW_IMAGE, a project CI/CD variable that is not set by default: the reviewer's
-# image with its image tag, e.g. registry.example.com/platform/ai-review:1.1.0. Without it there is no AI
-# review job. With it, the project also needs the Tier 1 CI/CD variables (INSTALL.md "The source
-# repository's own pipeline").
+# AI review of this project's own merge requests, commented out: remove the "#" of its lines to enable it. The
+# job `ai-review ci-template` prints (ai_review/ci_jobs.yml), with the image from SELF_REVIEW_IMAGE, a project
+# CI/CD variable that is not set by default: the reviewer's image with its image tag, e.g.
+# registry.example.com/platform/ai-review:1.1.0. Without it there is no AI review job. With it, the project
+# also needs the Tier 1 CI/CD variables (INSTALL.md "The source repository's own pipeline").
 #ai-review:
 #  image:
 #    name: $SELF_REVIEW_IMAGE

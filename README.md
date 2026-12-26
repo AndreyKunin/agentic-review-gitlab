@@ -250,7 +250,7 @@ flowchart TB
 
 6. **Judge replies (one small model call, conditional):** Runs only when a human has replied to or resolved a bot thread since the reviewer's last comment there. It determines whether the person's reason holds given the finding, current code, and team rules ([5. Responding to findings](#5-responding-to-findings)).
 
-7. **Publish (code only):** Opens a thread for each qualifying new finding, replies in updated threads (such as `✅ Fixed in …` or `👍 Accepted: …`), resolves or reopens threads, and posts the summary note again at the end of the MR, deleting the previous one (or deletes it). Everything is posted in one batch so MR participants get a single notification matching a human review, and the open findings set the verdict and CI exit code.
+7. **Publish (code only):** Opens a thread for each qualifying new finding, replies in updated threads (such as `✅ Fixed in …` or `👍 Accepted: …`), resolves or reopens threads, and posts the summary note again at the end of the MR, deleting the previous one (or deletes it). The threads and replies are posted in one batch, so MR participants get one notification for them, as for a human review. The new summary note is a comment of its own, which GitLab announces separately. The open findings set the verdict and CI exit code.
 
 Every step's output is saved alongside a fingerprint of its inputs. In Tier 2, a resumed review—or a step re-run with identical inputs—reuses saved outputs rather than paying for the same model calls twice
 
@@ -494,9 +494,9 @@ sequenceDiagram
           Job->>LLM: Judge replies (1 small call)
           LLM-->>Job: Accept or reject judgments
         end
-        Job->>GL: Single batch: new threads, replies, resolves/reopens, summary note (or draft state if clear)
+        Job->>GL: Single batch: new threads, replies, resolves/reopens; then the summary note anew (or draft state if clear)
         Job-->>GL: Exit 0 (pass/advisory), 1 (blocking finding open), or 2 (partial/reviewer error)
-        GL-->>Dev: Sends 1 review notification & pipeline status (pass, fail, or warning)
+        GL-->>Dev: Sends the review's notification, the summary note's & pipeline status (pass, fail, or warning)
       end
     end
   end
@@ -761,7 +761,7 @@ Log lines never contain source code, finding text, tool arguments, or secrets. S
 
 ### 4. Review results in the merge request
 
-When finished, the MR receives one batch of updates (producing a single notification):
+When finished, the MR receives one batch of threads and replies (one notification), and a new summary note (a notification of its own):
 
 - **Inline threads:** Every finding at or above `gate.fail_on` (default `high`) always gets a thread; non-blocking findings at or above `review.severity_threshold` get threads up to `review.max_inline_comments` (default 15) open threads; findings below the threshold appear in the summary note only ([What you see in a merge request](#what-you-see-in-a-merge-request)).
 - **Summary note:** Present while any issue remains open (or when warning about partial coverage or missing Secret Detection), listing open issues, unread/excluded files, and the verdict.
@@ -824,7 +824,7 @@ If a later commit reintroduces a problem previously marked fixed, the reviewer r
 
 GitLab Secret Detection flags values shaped like keys or passwords. AI Code Review turns each real match into a **critical finding** naming the file, line, and rule without ever sending the secret value to the model. Remove the secret from your code and **rotate it immediately**—because it entered Git history, treat it as leaked.
 
-In Tier 3, the developer's agent looks for secrets itself and reports each one as a **critical finding**. Its thread shows only where the secret is and the advice to remove and rotate it: the service posts and stores nothing the agent wrote about it. The service also refuses any other finding that quotes a well-known credential, such as a GitLab, GitHub, AWS, Anthropic, OpenAI, Google or Slack token, a private key, or a URL with a password in it, so the agent reports it as a secret. A secret without such a shape, such as a password on its own, is masked only when the agent reports it as a secret: under a category that names one, such as `secret`, `database-password` or `connection-string`.
+In Tier 3, the developer's agent looks for secrets itself and reports each one as a **critical finding**. Its thread shows only where the secret is and the advice to remove and rotate it: the service posts and stores nothing the agent wrote about it. The service also refuses any other finding that quotes a well-known credential that does not look like test data (by the same rules as in Tier 2, below), such as a GitLab, GitHub, AWS, Anthropic, OpenAI, Google or Slack token, a private key, or a URL with a password in it, so the agent reports it as a secret. A secret without such a shape, such as a password on its own, is masked only when the agent reports it as a secret: under a category that names one, such as `secret`, `database-password` or `connection-string`.
 
 Obvious placeholder values are suppressed automatically when they contain markers like `EXAMPLE`, `FAKE`, `DUMMY`, or `TEST`, a run of six sequential or repeated characters (`ABCDEF`, `123456`, `XXXXXX`), a pattern repeated three times (`SECRETSECRETSECRET`), or an inline marker on the line (`# a fake token, placeholder, not a real key`). Suppressed placeholders are counted in the job log (`placeholder secrets not raised: 2`) and omitted from the MR. If real test data does not match those heuristics, reply in its thread as in C..
 
@@ -940,6 +940,7 @@ Respond to a finding as in any tier: fix the code, or reply in the thread why no
 | GitLab is still preparing the MR (`mr-not-ready`) | The MR was just opened or its target branch moved | Ask again in a moment |
 | Update the ai-review skill | The agent pack is older than the service allows | Ask a maintainer to write the pack again |
 | You may not review this MR (`403`) | Your role is too low, the MR comes from a fork (not reviewed in Tier 3), or your user is a bot or blocked | Ask a maintainer |
+| There is no such project, or you cannot see it (`404`) | The project's path or id is wrong, or you are not a member of it | Check the project, or ask a maintainer to add you |
 | The service is unavailable | The service or GitLab cannot be reached | Try later. There is no review without the service |
 
 ### 7. Merging

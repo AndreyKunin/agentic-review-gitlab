@@ -266,7 +266,9 @@ async def test_u_t3_auth_11_the_access_level_is_checked_with_the_bots_token(
     else:
         with pytest.raises(Problem) as caught:
             await check.require(Person(7, "alice"), 42)
-        assert (caught.value.status, caught.value.name) == (403, "access-denied")
+        # not a member: as for a missing project, so a private one's existence is not told (2026-12-25)
+        expected = (404, "project-not-found") if level == 0 else (403, "access-denied")
+        assert (caught.value.status, caught.value.name) == expected
 
 
 async def test_the_access_check_with_gitlab_unavailable_is_503() -> None:
