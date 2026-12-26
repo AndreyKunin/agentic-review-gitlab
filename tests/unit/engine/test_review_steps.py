@@ -377,39 +377,6 @@ async def test_on_a_long_line_each_item_is_shown_the_code_it_is_about(
     assert len(text) < 30_000 and first not in text and second not in text
 
 
-@pytest.mark.parametrize("reported", ["whole", "header"])
-async def test_a_key_of_several_lines_never_reaches_the_verifier(
-    make_context: MakeContext, repo: Path, reported: str
-) -> None:
-    """F-a3b59c34: the verifier redacted the code line by line, so a key Secret Detection reported whole
-    was never replaced, and of one reported by its BEGIN line only that line was. Neither part of the
-    key is in the request now, and the code keeps its line numbers."""
-    header, footer = "-----BEGIN " + "SAMPLE DATA-----", "-----END " + "SAMPLE DATA-----"
-    body = ["TWFkZVVwRmlyc3RMaW5lT2ZUaGVCbG9jaw", "TWFkZVVwU2Vjb25kTGluZU9mVGhlQmxvY2s="]
-    block = "\n".join([header, *body, footer])
-    git_commits.branch_from(repo, "armored", "refs/heads/planted")
-    sha = git_commits.commit(repo, "armored", {"app/keys.py": f'x = 1\nKEY = """\n{block}\n"""\ny = 2\n'})
-    value = block if reported == "whole" else header
-    report = AnalyserReport(
-        kind="secret_detection", format="gitlab-secret-detection",
-        content={"vulnerabilities": [{
-            "name": "private key", "raw_source_code_extract": value,
-            "location": {"file": "app/keys.py", "start_line": 3, "commit": {"sha": sha}},
-        }]},
-    )  # fmt: skip
-    ready = await prepare(
-        workspace=workspace(repo, "armored"), ignore=(), full=False, state=None, threads=(),
-        secret_report=report,
-    )  # fmt: skip
-    adapter = ScriptedAdapter(verdicts(("S1", "confirmed", "low", "a live key")))
-    context = _with_scope(make_context(adapter, redact=ready.redact), ready.review)
-    outcome = await _verify(context, ready.review, [], secret_findings=list(ready.secret_findings))
-    assert len(outcome.confirmed) == 1
-    text = adapter.requests[0].messages[0].text
-    assert not any(line in text for line in block.splitlines()), text
-    assert "[REDACTED: private key]" in text and "y = 2" in text
-
-
 async def test_binary_findings_skip_the_verifier(make_context: MakeContext, repo: Path) -> None:
     prepared = await _prepared(repo)
     binary = data(

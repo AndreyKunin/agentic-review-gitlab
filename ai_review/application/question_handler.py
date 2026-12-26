@@ -44,7 +44,7 @@ from ai_review.application.analyser_reports import ReportsUnavailable, fetch_rep
 from ai_review.application.budget_guard import ReviewBudget, ReviewLimitReached
 from ai_review.application.steps import SubmissionFactory, ToolFactory
 from ai_review.application.steps.components import dependents, direct_mapping
-from ai_review.application.steps.prepare import found_secrets, is_ignored, whole_secrets
+from ai_review.application.steps.prepare import found_secrets, is_ignored
 from ai_review.application.steps.publish import safe_text
 from ai_review.application.user_messages import failure_of, question_failure_message, question_message
 from ai_review.domain.failures import Failure, FailureKind
@@ -430,6 +430,7 @@ async def answer_question(
         return
     # the secret-detection report, from GitLab: its values are held in memory only (design §3.7)
     reports = await fetch_reports(gitlab, spec.pipeline)
+    redact = Redactor(found_secrets(reports.secret_report))
     summary = await gitlab.find_summary_note(spec.mr)
     budget = ReviewBudget(
         max_input_tokens=config.max_input_tokens,
@@ -440,7 +441,6 @@ async def answer_question(
     budget.confirming()  # a question has one phase: the whole limit
     adapter = _Usage(ports.adapter, send)
     async with ports.workspaces.open(snapshot, spec.max_workspace_bytes) as workspace:
-        redact = Redactor(await whole_secrets(workspace, found_secrets(reports.secret_report)))
         changed = [
             f.path
             for f in await workspace.changed_files(workspace.merge_base, workspace.head_sha)

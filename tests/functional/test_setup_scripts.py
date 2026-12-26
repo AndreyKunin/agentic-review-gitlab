@@ -698,6 +698,89 @@ def test_f_t3_inst_going_back_that_stopped_can_be_run_again(owned: Harness, stub
     assert lines(CONFIG / "setup.env")["TIER"] == "'2'" and apps() == [] and len(ours()) == 1
 
 
+TO_TIER2 = ("--upgrade", "--tier", "2", "--adapter", "openai", "--model", "gpt-x")
+NOTE = "# the operator's own Tier 3 note\n"
+
+
+def _tier3_with_note(stubs: Path) -> None:
+    installed = run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    assert installed.returncode == 0, installed.stderr
+    (CONFIG / "defaults.yaml").write_text((CONFIG / "defaults.yaml").read_text() + NOTE)
+
+
+def test_f_t3_inst_a_move_to_tier_2_needs_the_owner_token_before_anything_changes(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of these fixes, 2026-12-26: without GITLAB_OWNER_TOKEN a move to Tier 2 restarted the
+    service as Tier 2 and only then stopped, unrecorded, so a second run overwrote the Tier 3 settings in
+    defaults.yaml.bak. The token is asked for before anything changes."""
+    _tier3_with_note(stubs)
+    (app,) = apps()
+    before = len(calls(stubs, "docker"))
+    stopped = run(stubs, "setup-compose.sh", *TO_TIER2, AI_REVIEW_MODEL_API_KEY="sk-key")
+    assert stopped.returncode == 2 and "GITLAB_OWNER_TOKEN is required" in stopped.stderr
+    assert NOTE in (CONFIG / "defaults.yaml").read_text() and not (CONFIG / "defaults.yaml.bak").exists()
+    assert lines(CONFIG / "setup.env")["TIER"] == "'3'" and apps() == [app]
+    assert not any("up" in c["args"] for c in calls(stubs, "docker")[before:])  # no restart
+
+
+@pytest.mark.parametrize("then", ["finish", "go-back"])
+def test_f_t3_inst_a_move_to_tier_2_that_stopped_after_the_restart_is_recorded(
+    owned: Harness, stubs: Path, then: str
+) -> None:
+    """The review of these fixes, 2026-12-26: a stopped move was recorded only when the run made an OAuth
+    application, which a move to Tier 2 never does. It is recorded before the restart: --upgrade finishes
+    it, --upgrade --tier 3 goes back with the operator's Tier 3 settings and the same application."""
+    _tier3_with_note(stubs)
+    (app,) = apps()
+    stopped = run(stubs, "setup-compose.sh", *TO_TIER2, AI_REVIEW_MODEL_API_KEY="sk-key",
+                  STUB_FAIL_ARG="exec", **OWNER)  # fmt: skip
+    assert stopped.returncode != 0 and "run --upgrade again to finish the move to Tier 2" in stopped.stderr
+    settings = lines(CONFIG / "setup.env")
+    assert settings["TIER"] == "'2'" and settings["MOVE_FROM"] == "'3'"
+    if then == "finish":
+        done = run(stubs, "setup-compose.sh", *TO_TIER2, AI_REVIEW_MODEL_API_KEY="sk-key", **OWNER)
+        assert done.returncode == 0, done.stderr
+        assert "finishing the move from Tier 3 to Tier 2" in done.stderr
+        assert "--adapter and --model are not used" in done.stderr  # the Tier 2 file is in place already
+        assert NOTE in (CONFIG / "defaults.yaml.bak").read_text() and apps() == []
+        assert lines(CONFIG / "setup.env")["TIER"] == "'2'"
+    else:
+        done = run(stubs, "setup-compose.sh", "--upgrade", "--tier", "3", **OWNER)
+        assert done.returncode == 0, done.stderr
+        assert "going back from the stopped move: Tier 2 to Tier 3" in done.stderr
+        assert NOTE in (CONFIG / "defaults.yaml").read_text() and apps() == [app]
+        assert client_id() == app["application_id"] and lines(CONFIG / "setup.env")["TIER"] == "'3'"
+
+
+def test_f_t3_inst_going_back_that_stopped_before_the_restart_still_lets_upgrade_finish_the_move(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of these fixes, 2026-12-26: going back swapped the settings files and stopped; --upgrade,
+    which the script then advised, resumed the move to Tier 3 on the Tier 2 file and stopped on it."""
+    ours = _stopped_move(owned, stubs)
+    tokens = {"GITLAB_MAINTAINER_TOKEN": OPS_TOKEN, "AI_REVIEW_MODEL_API_KEY": "sk-key", **OWNER}
+    back = run(stubs, "setup-compose.sh", "--upgrade", "--tier", "2", STUB_FAIL_ARG="validate", **tokens)
+    assert back.returncode != 0
+    done = run(stubs, "setup-compose.sh", "--upgrade", **tokens)
+    assert done.returncode == 0, done.stderr
+    assert "local_reviews:" in (CONFIG / "defaults.yaml").read_text()
+    assert "gpt-edited" in (CONFIG / "defaults.yaml.bak").read_text()
+    assert lines(CONFIG / "setup.env")["TIER"] == "'3'" and ours() == [] and len(apps()) == 1
+
+
+def test_f_t3_inst_an_uninstall_with_applications_to_remove_needs_the_owner_token(stubs: Path) -> None:
+    """The review of these fixes, 2026-12-26: an uninstall on a terminal, the owner token left empty, only
+    warned that an upgrade would remove the applications still to remove, then deleted setup.env, which
+    alone remembered them."""
+    run(stubs, "setup-compose.sh", *INSTALL, **SECRETS)
+    with (CONFIG / "setup.env").open("a") as settings:
+        settings.write("RETIRE_APPS='999:grp'\n")
+    stopped = in_terminal(stubs, "setup-compose.sh", "--uninstall", answers="\n")
+    assert stopped.returncode == 2 and "GITLAB_OWNER_TOKEN is required" in stopped.stderr
+    assert "999:grp" in (CONFIG / "setup.env").read_text()
+
+
 class _Service(http.server.BaseHTTPRequestHandler):
     """The service's two answers that --verify reads; the test sets them."""
 

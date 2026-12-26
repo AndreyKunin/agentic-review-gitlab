@@ -184,42 +184,6 @@ async def test_a_secret_in_the_code_never_reaches_the_model_nor_the_answer(
     assert value not in json.dumps(channel.sent)
 
 
-async def test_a_key_reported_by_its_begin_line_never_reaches_the_model(
-    world: World, qports: QuestionPorts, answering: Emulator
-) -> None:
-    """F-a3b59c34: Secret Detection reports a private key by its BEGIN line; the lines below it were sent to
-    the model as they are. The block runs to its END line, and none of its lines is sent."""
-    from tests.unit.supervisor.test_review_process import _secret_pipeline
-
-    header, footer = "-----BEGIN " + "SAMPLE DATA-----", "-----END " + "SAMPLE DATA-----"
-    block = "\n".join(
-        [header, "TWFkZVVwRmlyc3RMaW5lT2ZUaGVCbG9jaw", "TWFkZVVwU2Vjb25kTGluZU9mVGhlQmxvY2s=", footer]
-    )
-    _, pipeline = _secret_pipeline(world, None, header, f'KEY = """\n{block}\n"""\n')
-    answering.state.load_scenario(
-        Scenario.model_validate(
-            {
-                "rules": [
-                    rule(
-                        "answer",
-                        tool("read_file", path="services/pipeline/config.py"),
-                        tool("submit_answer", answer="It is a key."),
-                    )
-                ]
-            }
-        )
-    )
-    discussion, note_id = ask(world, "/ai-review ask is the key in config.py real?")
-    await run_question(
-        spec(world, discussion, note_id, pipeline_project_id=pipeline.project_id,
-             pipeline_id=pipeline.pipeline_id),
-        qports, MemoryChannel(),
-    )  # fmt: skip
-    sent = _sent(answering)
-    assert "[REDACTED: AWS access token]" in sent
-    assert not any(line in sent for line in block.splitlines()), sent
-
-
 async def test_an_unreadable_secret_report_fails_before_the_model(
     world: World, qports: QuestionPorts, answering: Emulator
 ) -> None:

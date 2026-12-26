@@ -38,6 +38,8 @@ finish() {
     status=$?
     if [ "$status" != 0 ] && [ -n "$NEW_APP" ]; then
         if [ -n "$APPLYING" ]; then keep_oauth_app; else rollback_oauth_app; fi
+    elif [ "$status" != 0 ] && [ -n "$APPLYING" ] && [ -n "$MOVE_FROM" ]; then
+        say "run --upgrade again to finish the move to Tier $TIER, or --upgrade --tier $MOVE_FROM to go back"
     fi
     [ -z "$CLEANUP" ] || eval "$CLEANUP"
     if [ -n "$ACTION" ]; then
@@ -173,7 +175,24 @@ write_defaults() {
     say "wrote $DEFAULTS: change it there, then run --upgrade"
 }
 
-file_tier() { if grep -q '^local_reviews:' "$1"; then echo 3; else echo 2; fi; }  # Tier 3 has local_reviews (tier-3 §14)
+file_tier() {  # 2 or 3 (Tier 3 has local_reviews, tier-3 §14); none: no such file
+    if [ ! -f "$1" ]; then echo none; elif grep -q '^local_reviews:' "$1"; then echo 3; else echo 2; fi
+}
+
+# a stopped move, finished or undone: the settings file of the tier it goes to is put in place (the one there,
+# else defaults.yaml.bak, which changes places with it), else written anew (the review of these fixes,
+# 2026-12-26: going back that stopped after the swap left --upgrade resuming on the other tier's file)
+tier_file_in_place() {
+    [ "$(file_tier "$DEFAULTS")" != "$TIER" ] || return 0
+    if [ "$(file_tier "$DEFAULTS.bak")" = "$TIER" ]; then
+        mv "$DEFAULTS" "$DEFAULTS.tmp"
+        mv "$DEFAULTS.bak" "$DEFAULTS"
+        mv "$DEFAULTS.tmp" "$DEFAULTS.bak"
+        say "the Tier $TIER settings are back in $DEFAULTS; the others are kept in $DEFAULTS.bak"
+    else
+        write_defaults replace
+    fi
+}
 
 check_defaults() {
     [ -f "$DEFAULTS" ] || die "$DEFAULTS is missing: run --install first"
@@ -254,9 +273,14 @@ choose_oauth_group() {
     [ -n "$OAUTH_GROUP" ] || die "--oauth-group is required in Tier 3: the GitLab group that owns the OAuth application"
 }
 
+app_groups() {  # the groups of the OAuth applications: the one to make, the one in use, those to remove
+    printf '%s\n' $OAUTH_GROUP $OAUTH_APP_GROUP $(for e in $RETIRE_APPS; do printf '%s\n' "${e#*:}"; done) |
+        sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
 owner_token() {
     [ -n "${GITLAB_OWNER_TOKEN-}" ] ||
-        GITLAB_OWNER_TOKEN=$(typed "Your own GitLab token, Owner of the group $OAUTH_GROUP (scope api)")
+        GITLAB_OWNER_TOKEN=$(typed "Your own GitLab token, Owner of the group $(app_groups) (scope api)")
     [ -n "$GITLAB_OWNER_TOKEN" ] || die "GITLAB_OWNER_TOKEN is required for the group's OAuth application"
 }
 
@@ -304,7 +328,7 @@ retire_oauth_app() {
     NEW_APP=
     [ -n "$RETIRE_APPS" ] || return 0
     [ -n "${GITLAB_OWNER_TOKEN-}" ] ||  # typed if there is a terminal; not typed is no failure (the next review, 2026-12-26)
-        GITLAB_OWNER_TOKEN=$(typed "Your own GitLab token, Owner of the group $OAUTH_GROUP (scope api; empty: later)")
+        GITLAB_OWNER_TOKEN=$(typed "Your own GitLab token, Owner of the group $(app_groups) (scope api; empty: later)")
     if [ -z "$GITLAB_OWNER_TOKEN" ]; then
         say "warning: the previous GitLab OAuth application(s) are not removed yet, as GITLAB_OWNER_TOKEN is not set:" \
             "an upgrade with it removes them"
@@ -354,13 +378,17 @@ set_client_id() {
     sed -i "s|^    gitlab_client_id:.*|    gitlab_client_id: \"$CLIENT_ID\"   # the Application ID of the group's GitLab OAuth application, written by the setup script|" "$1"
 }
 
-remove_oauth_app() {  # a move to Tier 2, or an uninstall of Tier 3; also one an earlier run left to remove
-    [ -z "$OAUTH_APP" ] || owner_token
+# a move to Tier 2, or an uninstall; also those an earlier run left to remove. GITLAB_OWNER_TOKEN is required:
+# nothing later would remove them (the review of these fixes, 2026-12-26: an uninstall only warned, then deleted
+# setup.env, which alone remembered them). Recorded at once, so a later stop never names a deleted one.
+remove_oauth_app() {
+    [ -z "$OAUTH_APP$RETIRE_APPS" ] || owner_token
     retire_oauth_app
     [ -n "$OAUTH_APP" ] || return 0
     oauth_helper delete "$OAUTH_APP_GROUP" "$OAUTH_APP" || die "the GitLab OAuth application was not removed (above)"
     say "removed the GitLab OAuth application of the group $OAUTH_APP_GROUP"
     OAUTH_GROUP= AGENTS= OAUTH_APP= OAUTH_APP_GROUP= CALLBACKS=
+    [ -z "$APPLYING" ] || save_settings
 }
 
 agent_pack() {
@@ -545,14 +573,18 @@ main() {
         [ -f "$SETTINGS" ] || die "$SETTINGS is missing: run --install first"
         https_only
         [ "$TIER" = 2 ] || { choose_oauth_group; choose_agents; }
-        if [ -n "$RESUMING" ]; then  # its defaults.yaml is written already, the old one kept in defaults.yaml.bak
-            say "finishing the move from Tier $CURRENT to Tier $TIER"
-        elif [ -n "$BACK" ] && [ "$(file_tier "$DEFAULTS")" = "$TIER" ]; then  # an earlier run put it back
-            say "going back from the stopped move: Tier $CURRENT to Tier $TIER, its settings already in $DEFAULTS"
-        elif [ -n "$BACK" ] && [ -f "$DEFAULTS.bak" ] && [ "$(file_tier "$DEFAULTS.bak")" = "$TIER" ]; then
-            say "going back from the stopped move: Tier $CURRENT to Tier $TIER"  # the two files change places
-            mv "$DEFAULTS" "$DEFAULTS.tmp" && mv "$DEFAULTS.bak" "$DEFAULTS" && mv "$DEFAULTS.tmp" "$DEFAULTS.bak"
-            say "the Tier $TIER settings are back in $DEFAULTS; the Tier $CURRENT ones are kept in $DEFAULTS.bak"
+        # a move to Tier 2 removes the OAuth applications: their owner's token before anything changes (the
+        # review of these fixes, 2026-12-26: it stopped after the restart)
+        if [ "$TIER" = 2 ] && [ "$CURRENT" = 3 ] && [ -n "$OAUTH_APP$RETIRE_APPS" ]; then owner_token; fi
+        if [ -n "$RESUMING$BACK" ]; then
+            if [ -n "$RESUMING" ]; then
+                say "finishing the move from Tier $CURRENT to Tier $TIER"
+            else
+                say "going back from the stopped move: Tier $CURRENT to Tier $TIER"
+            fi
+            tier_file_in_place
+            [ -z "$ADAPTER$MODEL" ] || [ "$TIER" = 3 ] ||
+                say "warning: --adapter and --model are not used: the Tier 2 settings are in $DEFAULTS; change them there"
         elif [ -n "$CHANGED" ]; then
             say "moving from Tier $CURRENT to Tier $TIER"
             write_defaults replace
@@ -561,7 +593,12 @@ main() {
         # agents or callback ports changed (a move writes its defaults.yaml with the application)
         [ "$TIER" = 2 ] || { [ -n "$CHANGED" ] && [ -z "$RESUMING$BACK" ]; } || oauth_app "$DEFAULTS"
         collect_secrets
+        # from here on the service may change: a move is recorded before it, so that a stop at any later
+        # point is finished by --upgrade or undone by --upgrade --tier <the tier it came from> (the review of
+        # these fixes, 2026-12-26: it was recorded only when the run made an OAuth application)
         APPLYING=1
+        [ -z "$CHANGED" ] || MOVE_FROM=$CURRENT
+        save_settings
         platform_upgrade
         if [ -n "$CHANGED" ] && [ "$CURRENT" = 2 ]; then  # Tier 2's comment webhooks: Tier 3 has none
             webhooks remove

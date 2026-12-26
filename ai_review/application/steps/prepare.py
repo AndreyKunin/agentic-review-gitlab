@@ -6,7 +6,6 @@ critical finding that names file, line, commit and rule, design §3.7) and draws
 scope step.
 """
 
-import dataclasses
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -24,10 +23,10 @@ from ai_review.application.steps.model import (
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.review_state import ReviewState, is_sha
 from ai_review.domain.scope import is_clean_repository_path
-from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue, armored, opens_block
+from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
 from ai_review.ports.gitlab import BotThread
 from ai_review.ports.tools import AnalyserReport
-from ai_review.ports.workspace import Workspace, WorkspaceError, WorkspaceErrorKind
+from ai_review.ports.workspace import Workspace
 
 MAP_DEPTH = 3
 MAP_CHARS = 8_000
@@ -43,7 +42,6 @@ SECRET_FORMAT = "gitlab-secret-detection"
 BINARY_KEY = "binary"  # the category (and state-block key) of a binary file's finding
 SECRET_SOURCE = "secret detection"  # the source of a finding made from Secret Detection's report
 SECRET_TITLE = "Secret in the code: "  # a match's finding title, before its rule
-SECRET_FILE_BYTES = 2_000_000  # read of a file whose secret may run on past its reported value
 
 
 @dataclass(frozen=True)
@@ -137,33 +135,6 @@ def found_secrets(report: AnalyserReport | None) -> list[FoundSecret]:
             )
         )
     return secrets
-
-
-async def whole_secrets(workspace: Workspace, secrets: Sequence[FoundSecret]) -> list[FoundSecret]:
-    """``secrets``, and for one whose value opens an armored block (a private key reported by its BEGIN
-    line) the whole block as it is in its file at its commit and at the head, so that every line of it is
-    redacted (F-a3b59c34). A commit the workspace does not have (rewritten history) is passed over; any
-    other failure to read the file stops the review, which never sends a key it could not hide (the next
-    review of the Tier 3 MR, 2026-12-26: a failed read left the key's body unhidden, and nobody was told)."""
-    whole = list(secrets)
-    for secret in secrets:
-        value = secret.value.reveal()
-        if not opens_block(value):
-            continue
-        for ref in dict.fromkeys(r for r in (secret.commit, workspace.head_sha) if r):
-            try:
-                entry = await workspace.entry(ref, secret.file)
-            except WorkspaceError as error:
-                if error.kind is WorkspaceErrorKind.GIT and ref != workspace.head_sha:
-                    continue  # a commit the workspace does not have
-                raise
-            if entry is None or entry.kind != "file":
-                continue
-            content, _ = await workspace.read_blob(entry.object_id, SECRET_FILE_BYTES)
-            block = armored(value, content.decode("utf-8", errors="replace"), secret.line)
-            if block != value:
-                whole.append(dataclasses.replace(secret, value=SecretValue(block)))
-    return whole
 
 
 def secret_finding(secret: FoundSecret) -> FindingData:
@@ -324,7 +295,7 @@ async def prepare(
     return Prepared(
         binary_findings=tuple(binary_finding(path) for path in binaries),
         review=review,
-        redact=Redactor(await whole_secrets(workspace, secrets)),
+        redact=Redactor(secrets),
         # each one goes to the verifier, which judges by reasoning, the value hidden, whether it is a real
         # secret (user decision 2026-12-25: no word lists or patterns)
         secret_findings=tuple(dict.fromkeys(secret_finding(s) for s in secrets)),

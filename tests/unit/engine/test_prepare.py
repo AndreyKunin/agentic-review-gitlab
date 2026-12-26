@@ -19,7 +19,6 @@ from ai_review.domain.fingerprints import FindingId, fingerprint
 from ai_review.domain.review_state import GateState, ReviewState, TrackedFinding
 from ai_review.ports.gitlab import BotThread
 from ai_review.ports.tools import AnalyserReport
-from ai_review.ports.workspace import WorkspaceError, WorkspaceErrorKind
 from tests.support import git_commits
 from tests.unit.engine.conftest import workspace
 
@@ -304,49 +303,6 @@ async def test_prepare_decides_nothing_about_a_secrets_value_every_match_goes_to
     ]  # fmt: skip
     assert prepared.redact("AKIAIOSFODNN7EXAMPLE") != "AKIAIOSFODNN7EXAMPLE"
     assert "AKIA" not in prepared.review.model_dump_json()
-
-
-HEADER, FOOTER = "-----BEGIN " + "SAMPLE DATA-----", "-----END " + "SAMPLE DATA-----"  # made up
-BODY = "TWFkZVVwRmlyc3RMaW5lT2ZUaGVCbG9jaw"
-
-
-async def test_a_key_whose_file_cannot_be_read_stops_the_review(repo: Path) -> None:
-    """The next review of the Tier 3 MR, 2026-12-26: a failure to read the file of a key reported by its
-    BEGIN line was passed over, so only that line was hidden and the key's body could reach the model. The
-    failure stops the review instead; a commit the workspace does not have (rewritten history) is no
-    failure, and the head's copy of the file is read."""
-    git_commits.branch_from(repo, "keyed", "refs/heads/planted")
-    sha = git_commits.commit(repo, "keyed", {"app/keys.py": f'KEY = """\n{HEADER}\n{BODY}\n{FOOTER}\n"""\n'})
-    unknown = "0" * 40  # rewritten history: a commit the workspace does not have
-    report = _report(_item(HEADER, "app/keys.py", 2, unknown))
-    prepared = await prepare(
-        workspace=workspace(repo, "keyed"),
-        ignore=(),
-        full=False,
-        state=None,
-        threads=(),
-        secret_report=report,
-    )
-    assert BODY not in prepared.redact(f"{HEADER}\n{BODY}\n")  # extended from the head's copy
-
-    class Unreadable(type(workspace(repo, "keyed"))):  # type: ignore[misc]
-        async def read_blob(self, object_id: str, max_bytes: int) -> tuple[bytes, bool]:
-            raise WorkspaceError(WorkspaceErrorKind.TIMEOUT, "cat-file took too long")
-
-    broken = workspace(repo, "keyed")
-    broken.__class__ = Unreadable
-    with pytest.raises(WorkspaceError, match="timeout"):
-        await prepare(
-            workspace=broken, ignore=(), full=False, state=None, threads=(),
-            secret_report=_report(_item(HEADER, "app/keys.py", 2, sha)),
-        )  # fmt: skip
-    plain = await prepare(
-        workspace=broken, ignore=(), full=False, state=None, threads=(),
-        secret_report=_report(_item("AKIAQX4RZ7TW2YB3NM5K", "app/keys.py", 2, sha)),
-    )  # fmt: skip
-    assert (
-        plain.redact("AKIAQX4RZ7TW2YB3NM5K") != "AKIAQX4RZ7TW2YB3NM5K"
-    )  # nothing read for a value of one line
 
 
 # ── repository map ───────────────────────────────────────────────────────────

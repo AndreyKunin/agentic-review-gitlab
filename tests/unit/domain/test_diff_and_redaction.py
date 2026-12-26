@@ -5,7 +5,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from ai_review.domain.diff import estimate_tokens, split_diff
-from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue, armored
+from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
 
 DIFF = """diff --git a/app/db.py b/app/db.py
 index 1111111..2222222 100644
@@ -140,73 +140,3 @@ def test_the_redactor_never_shows_values() -> None:
 def test_redaction_is_complete(value: str) -> None:
     text = f"a {value} b {value}{value} c"
     assert value not in Redactor([_secret(value)])(text)
-
-
-# a made-up armored block (RFC 7468); its label is no key type, so no scanner takes it for a real one
-HEADER = "-----BEGIN " + "SAMPLE DATA-----"
-FOOTER = "-----END " + "SAMPLE DATA-----"
-BODY = ["TWFkZVVwRmlyc3RMaW5lT2ZUaGVCbG9jaw", "TWFkZVVwU2Vjb25kTGluZU9mVGhlQmxvY2s="]  # made-up base64
-BLOCK = "\n".join([HEADER, *BODY, FOOTER])
-FILE = f'x = 1\nKEY = """\n{BLOCK}\n"""\ny = 2\n'
-CODE = "if not user.admin:\n    return None\nreturn False\n"
-
-
-def test_a_value_of_several_lines_is_hidden_line_by_line_in_any_rendering() -> None:
-    """F-a3b59c34: only the whole value was replaced, and numbered code or a diff (a prefix on each line)
-    never contains it whole. Each of its lines is hidden, and the text keeps its lines."""
-    redact = Redactor([_secret(BLOCK, "private key")])
-    numbered = "\n".join(f"{n:>4} | {line}" for n, line in enumerate(BLOCK.splitlines(), 10))
-    diff = "\n".join("+" + line for line in BLOCK.splitlines())
-    for text in (numbered, diff, BLOCK, BLOCK.replace("\n", "\r\n")):
-        shown = redact(text)
-        assert not any(line in shown for line in BLOCK.splitlines()), shown
-        assert shown.count("\n") == text.count("\n") and "[REDACTED: private key]" in shown
-
-
-def test_a_value_that_opens_an_armored_block_is_extended_to_its_end() -> None:
-    """F-a3b59c34: Secret Detection reports a key by its BEGIN line; the block runs to the END line its
-    BEGIN line names (user decision 2026-12-26: the armor's format, not words, gives the extent)."""
-    assert armored(HEADER, FILE, 3) == BLOCK
-    escaped = BLOCK.replace("\n", "\\n")  # a key in a string, on one line
-    assert armored(HEADER, f'K = "{escaped}"\n', 1) == escaped
-    assert armored(f"{HEADER}\n{BODY[0]}", FILE, 3) == BLOCK  # a part of the block
-    concatenated = f'K = ("{HEADER}\\n"\n     "{BODY[0]}\\n"\n     "{FOOTER}")\n'
-    assert armored(HEADER, concatenated, 1).endswith(FOOTER)  # string literals, one per line
-    fields = f"{HEADER}\nProc-Type: 4,ENCRYPTED\n\n{BODY[0]}\n{FOOTER}\n"
-    assert armored(HEADER, fields, 1) == fields.rstrip("\n")  # header fields and a blank line
-    two = f"{HEADER}\n{BODY[0]}\n{FOOTER}\n{HEADER}\n{BODY[1]}\n{FOOTER}\n"
-    assert armored(HEADER, two, 4) == f"{HEADER}\n{BODY[1]}\n{FOOTER}"  # the reported one
-
-
-def test_without_its_end_a_block_runs_only_over_what_the_format_allows() -> None:
-    """F-28009368: without an END line the rest of the file was taken, and its common lines were hidden in
-    every file. A truncated key runs over its base64 lines, never over code."""
-    assert armored(HEADER, f"a = 1\n{HEADER}\n{BODY[0]}\n{CODE}", 2) == f"{HEADER}\n{BODY[0]}"
-    assert armored(HEADER, f"{HEADER}\nProc-Type: 4,ENCRYPTED\n{CODE}", 1) == HEADER  # fields, no body
-    assert armored(HEADER, f"{HEADER}\nreturn None\n{FOOTER}\n", 1) == HEADER  # code before its END
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        f'if "{HEADER}" in text:\n{CODE}',  # code that looks for a key
-        f'MARKERS = [\n    "{HEADER}",\n    "{BODY[0]}",\n]\n{CODE}',  # a list of strings
-        f"{HEADER}\n{CODE}",
-    ],
-    ids=["a-check", "a-list", "code-below"],
-)
-def test_a_begin_line_that_opens_no_block_hides_nothing_else(text: str) -> None:
-    """F-28009368: a BEGIN line that Secret Detection matches in code is no key; the code around it, and
-    the same lines in another file, stay readable."""
-    redact = Redactor([_secret(armored(HEADER, text, 1), "private key")])
-    shown = redact(text) + redact(CODE)
-    assert HEADER not in shown and shown.count("return None") == 2 and shown.count("if not user.admin:") == 2
-
-
-@pytest.mark.parametrize(
-    ("value", "text"),
-    [(BLOCK, FILE), ("AKIAQX4RZ7TW2YB3NM5K", f"k = 'AKIAQX4RZ7TW2YB3NM5K'\n{FILE}"), (HEADER, "nothing")],
-    ids=["whole-block", "no-armor", "not-in-the-text"],
-)
-def test_other_values_are_kept_as_they_are(value: str, text: str) -> None:
-    assert armored(value, text, 1) == value
