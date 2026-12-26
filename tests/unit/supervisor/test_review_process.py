@@ -124,15 +124,19 @@ async def test_a_provider_outage_is_a_failure_naming_the_step(
     assert channel.of("result") == []
 
 
-def _secret_pipeline(world: World, secret_report: bytes | None) -> tuple[str, Any]:
-    """A secret committed to the MR, and the pipeline whose secret detection found it (or lost the report)."""
+def _secret_pipeline(
+    world: World, secret_report: bytes | None, value: str = "AKIAZZZZEXAMPLESECRET1", text: str | None = None
+) -> tuple[str, Any]:
+    """A secret committed to the MR, and the pipeline whose secret detection found it (or lost the report):
+    ``value`` as the report gives it, in ``text`` (else a line of its own)."""
     import json as json_
 
     from tests.support import git_commits
 
-    value = "AKIAZZZZEXAMPLESECRET1"
     commit = git_commits.commit(
-        world.monorepo.repo, "planted", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"}
+        world.monorepo.repo,
+        "planted",
+        {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n" if text is None else text},
     )
     world.emu.state.refresh_head(world.mr)
     report = {

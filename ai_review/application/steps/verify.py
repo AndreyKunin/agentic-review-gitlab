@@ -28,6 +28,7 @@ partial).
 """
 
 import asyncio
+import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -46,7 +47,7 @@ from ai_review.application.steps.model import (
     VerdictsSubmission,
     VerifyResult,
 )
-from ai_review.application.steps.prepare import BINARY_KEY, SECRET_SOURCE, range_diff
+from ai_review.application.steps.prepare import BINARY_KEY, SECRET_SOURCE, SECRET_TITLE, range_diff
 from ai_review.domain.code import render, snippet
 from ai_review.domain.diff import FileDiff, estimate_tokens, split_diff
 from ai_review.domain.findings import Severity
@@ -57,19 +58,34 @@ VERIFY_TURNS = 3  # a group may read a little more before it answers
 DIFF_BYTES = 16_000_000
 BLOB_BYTES = 2_000_000
 CODE_LINES, CODE_MARGIN = 80, 15  # the code shown with each item
-LINE_CHARS = 400  # a longer line (minified code) is shown as a window of it, around a hidden value if any
+LINE_CHARS = 400  # a longer line (minified code) is shown as windows of it, around what the item is about
+LINE_WINDOWS = 4  # at most so many windows of one long line
 
 
-def short_line(line: str) -> str:
-    """``line``, already redacted, cut to ``LINE_CHARS`` around its first ``[REDACTED`` (else its start): a
-    minified line sent whole made a review fail on every rerun (the review of the Tier 3 MR, 2026-12-25).
-    Redacted first, so no part of a value is cut free of its redaction."""
+def short_line(line: str, marks: Sequence[str] = ()) -> str:
+    """``line``, already redacted, cut to windows of ``LINE_CHARS`` around the item's ``marks`` (its own
+    hidden value, its evidence; the longest first, at most ``LINE_WINDOWS``), else around the first
+    ``[REDACTED``, else its start: a minified line sent whole made a review fail on every rerun (the review
+    of the Tier 3 MR, 2026-12-25), and one window around the first hidden value showed an item another
+    secret or none of its code (the next review, 2026-12-26). Redacted first, so no part of a value is cut
+    free of its redaction."""
     if len(line) <= LINE_CHARS:
         return line
-    at = line.find("[REDACTED")
-    start = max(0, at - LINE_CHARS // 2) if at >= 0 else 0
-    end = min(len(line), start + LINE_CHARS)
-    return ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")
+    spots: list[int] = []
+    for mark in sorted({m for m in marks if m}, key=len, reverse=True):
+        spots += [found.start() for found in re.finditer(re.escape(mark), line)]
+    if not spots:
+        spots = [max(line.find("[REDACTED"), 0)]
+    windows: list[tuple[int, int]] = []
+    for at in sorted(set(spots[:LINE_WINDOWS])):
+        start = max(0, at - LINE_CHARS // 2)
+        end = min(len(line), start + LINE_CHARS)
+        if windows and start <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], max(end, windows[-1][1]))
+        else:
+            windows.append((start, end))
+    shown = "…".join(line[start:end] for start, end in windows)
+    return ("…" if windows[0][0] else "") + shown + ("…" if windows[-1][1] < len(line) else "")
 
 
 BINARY_PROBE_BYTES = 8_000
@@ -211,7 +227,7 @@ async def verify(
         content, _ = await context.workspace.read_blob(entry.object_id, BINARY_PROBE_BYTES)
         return b"\0" in content[:BINARY_PROBE_BYTES]
 
-    async def code(ref: str, path: str, line: int | None, label: str = "") -> str:
+    async def code(ref: str, path: str, line: int | None, label: str = "", marks: Sequence[str] = ()) -> str:
         lines = await lines_at(ref, path)
         if not lines:
             return ""
@@ -219,26 +235,35 @@ async def verify(
             path, lines, min(line or 1, len(lines)), max_lines=CODE_LINES, margin=CODE_MARGIN
         )
         shown = list(lines)
-        shown[first - 1 : last] = [short_line(context.redact(text)) for text in lines[first - 1 : last]]
+        shown[first - 1 : last] = [
+            short_line(context.redact(text), marks) for text in shown[first - 1 : last]
+        ]
         label = label or ("head" if ref == prepared.head_sha else "base")
         return f"\nCode ({label}):\n{render(shown, first, last)}"
+
+    def evidence_marks(evidence: str) -> list[str]:
+        return [part.strip() for part in context.redact(evidence).splitlines() if part.strip()]
+
+    def secret_marks(secret: FindingData) -> list[str]:
+        """Its own hidden value, by the rule its title names (``prepare.SECRET_TITLE``)."""
+        return [f"[REDACTED: {secret.title.removeprefix(SECRET_TITLE)}]"]
 
     async def found_code(finding: OpenFinding) -> str:
         """The code where an earlier finding was raised and where that line is at the head; only the head's
         when it was raised on the head (or before the commit was recorded)."""
-        found = finding.found_sha
+        found, marks = finding.found_sha, evidence_marks(finding.evidence)
         if not found or found == prepared.head_sha:
-            return await code(prepared.head_sha, finding.file, finding.line)
+            return await code(prepared.head_sha, finding.file, finding.line, marks=marks)
         try:
             then = await lines_at(found, finding.file)
         except Exception:  # a commit the workspace does not have (rewritten history): the head alone
             then = None
         if not then:
-            return await code(prepared.head_sha, finding.file, finding.line)
+            return await code(prepared.head_sha, finding.file, finding.line, marks=marks)
         line = min(finding.line or 1, len(then))
         now = moved(then[line - 1], line, await lines_at(prepared.head_sha, finding.file) or [])
-        return await code(found, finding.file, line, f"commit {found[:12]}, where it was found") + await code(
-            prepared.head_sha, finding.file, now or finding.line, "head, now"
+        return await code(found, finding.file, line, f"commit {found[:12]}, where it was found", marks) + (
+            await code(prepared.head_sha, finding.file, now or finding.line, "head, now", marks)
         )
 
     rejected: list[Rejection] = []
@@ -250,7 +275,9 @@ async def verify(
             rejected.append(Rejection(id=candidate.id, reason="outside the review range"))
         else:
             ref = prepared.head_sha if candidate.side == "new" else prepared.base_of(candidate.file)
-            text = _describe(candidate) + await code(ref, candidate.file, candidate.line)
+            text = _describe(candidate) + await code(
+                ref, candidate.file, candidate.line, marks=evidence_marks(candidate.evidence)
+            )
             items.append(Item(f"C{len(items) + 1}", candidate.file, text, candidate=candidate))
     rechecked: list[Recheck] = []
     open_by_id = {f.id: f for f in prepared.open_findings}
@@ -264,9 +291,9 @@ async def verify(
         judged_secrets.add(secret.id)
         ref = secret.commit or prepared.head_sha
         try:
-            around = await code(ref, secret.file, secret.line, f"commit {ref[:12]}")
+            around = await code(ref, secret.file, secret.line, f"commit {ref[:12]}", secret_marks(secret))
         except Exception:  # a commit the workspace does not have: the head's
-            around = await code(prepared.head_sha, secret.file, secret.line)
+            around = await code(prepared.head_sha, secret.file, secret.line, marks=secret_marks(secret))
         label = f"S{sum(1 for i in items if i.secret is not None) + 1}"
         items.append(Item(label, secret.file, _describe(secret) + around, secret=secret, secret_open=earlier))
     opens = 0

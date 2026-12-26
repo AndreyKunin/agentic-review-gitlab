@@ -26,6 +26,7 @@ from ai_review.domain.review_state import GateState, ReviewState, TrackedFinding
 from ai_review.domain.scope import ToolScope
 from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
 from ai_review.ports.llm import TextPart
+from ai_review.ports.tools import AnalyserReport
 from tests.support import git_commits
 from tests.support.fakes import FakeClock
 from tests.support.scripted import ScriptedAdapter, result, submitting
@@ -330,6 +331,83 @@ async def test_a_match_on_a_very_long_line_sends_the_verifier_only_a_window_arou
     assert [f.id for f in outcome.confirmed] == [match.id]
     text = adapter.requests[0].messages[0].text
     assert len(text) < 20_000 and "[REDACTED: AWS]" in text and value not in text
+
+
+async def test_on_a_long_line_each_item_is_shown_the_code_it_is_about(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """The next review of the Tier 3 MR, 2026-12-26: the window of a long line was around its first hidden
+    value, whatever the item. A second secret on the line and a finding's evidence far into it were never
+    shown, so the verifier judged the wrong value or code it could not see. Each item's window is around
+    its own secret, or around its evidence."""
+    first, second = "AKIAQX4RZ7TW2YB3NM5K", "Zq8vLm3TfR2wXy9PkD4s"
+    git_commits.branch_from(repo, "minified", "refs/heads/planted")
+    line = f'a="{first}";' + "b" * 200_000 + f'c="{second}";' + "d" * 200_000 + "eval(input_text);" + "e" * 9
+    sha = git_commits.commit(repo, "minified", {"web/app.min.js": line + "\n"})
+    prepared = await _prepared(
+        repo, "minified",
+        secret_report=AnalyserReport(
+            kind="secret_detection", format="gitlab-secret-detection",
+            content={"vulnerabilities": [
+                {"name": rule, "raw_source_code_extract": value,
+                 "location": {"file": "web/app.min.js", "start_line": 1, "commit": {"sha": sha}}}
+                for rule, value in (("AWS", first), ("Generic", second))
+            ]},
+        ),
+    )  # fmt: skip
+    matches = [
+        _match("web/app.min.js", f"{rule} in web/app.min.js line 1").model_copy(
+            update={"line": 1, "commit": sha, "title": f"Secret in the code: {rule}"}
+        )
+        for rule in ("AWS", "Generic")
+    ]
+    found = data(file="web/app.min.js", line=1, title="eval of input", evidence="eval(input_text);")
+    pairs = (("AWS", first), ("Generic", second))
+    redact = Redactor([FoundSecret(r, "web/app.min.js", 1, sha, SecretValue(v)) for r, v in pairs])
+    adapter = ScriptedAdapter(verdicts(("C1", "confirmed", "high", "r"), ("S1", "confirmed", "low", "r"),
+                                       ("S2", "confirmed", "low", "r")))  # fmt: skip
+    context = _with_scope(make_context(adapter, redact=redact), prepared)
+    await _verify(context, prepared, [found], secret_findings=matches)
+    text = adapter.requests[0].messages[0].text
+    c1, s1, s2 = (text.split(f"### {label}")[1].split("### ")[0] for label in ("C1", "S1", "S2"))
+    assert c1.split("Code (")[1].count("eval(input_text);") == 1, c1[-600:]
+    code_1, code_2 = s1.split("Code (")[1], s2.split("Code (")[1]
+    assert "[REDACTED: AWS]" in code_1 and "[REDACTED: Generic]" not in code_1
+    assert "[REDACTED: Generic]" in code_2 and "[REDACTED: AWS]" not in code_2
+    assert len(text) < 30_000 and first not in text and second not in text
+
+
+@pytest.mark.parametrize("reported", ["whole", "header"])
+async def test_a_key_of_several_lines_never_reaches_the_verifier(
+    make_context: MakeContext, repo: Path, reported: str
+) -> None:
+    """F-a3b59c34: the verifier redacted the code line by line, so a key Secret Detection reported whole
+    was never replaced, and of one reported by its BEGIN line only that line was. Neither part of the
+    key is in the request now, and the code keeps its line numbers."""
+    header, footer = "-----BEGIN " + "SAMPLE DATA-----", "-----END " + "SAMPLE DATA-----"
+    body = ["made-up-first-line-of-the-block", "made-up-second-line-of-the-block"]
+    block = "\n".join([header, *body, footer])
+    git_commits.branch_from(repo, "armored", "refs/heads/planted")
+    sha = git_commits.commit(repo, "armored", {"app/keys.py": f'x = 1\nKEY = """\n{block}\n"""\ny = 2\n'})
+    value = block if reported == "whole" else header
+    report = AnalyserReport(
+        kind="secret_detection", format="gitlab-secret-detection",
+        content={"vulnerabilities": [{
+            "name": "private key", "raw_source_code_extract": value,
+            "location": {"file": "app/keys.py", "start_line": 3, "commit": {"sha": sha}},
+        }]},
+    )  # fmt: skip
+    ready = await prepare(
+        workspace=workspace(repo, "armored"), ignore=(), full=False, state=None, threads=(),
+        secret_report=report,
+    )  # fmt: skip
+    adapter = ScriptedAdapter(verdicts(("S1", "confirmed", "low", "a live key")))
+    context = _with_scope(make_context(adapter, redact=ready.redact), ready.review)
+    outcome = await _verify(context, ready.review, [], secret_findings=list(ready.secret_findings))
+    assert len(outcome.confirmed) == 1
+    text = adapter.requests[0].messages[0].text
+    assert not any(line in text for line in block.splitlines()), text
+    assert "[REDACTED: private key]" in text and "y = 2" in text
 
 
 async def test_binary_findings_skip_the_verifier(make_context: MakeContext, repo: Path) -> None:
@@ -641,3 +719,9 @@ def test_a_short_line_is_shown_whole_and_a_long_one_as_a_window() -> None:
     at_end = "b" * (LINE_CHARS * 3) + "[REDACTED: AWS]"
     shown = short_line(at_end)
     assert shown.startswith("…") and shown.endswith("[REDACTED: AWS]") and len(shown) <= LINE_CHARS + 2
+    marked = "c" * 5_000 + "first()" + "c" * 5_000 + "second()" + "c" * 5_000
+    windows = short_line(marked, ["second()", "first()", ""])
+    assert windows.count("…") == 3 and "first()" in windows and "second()" in windows  # one window each
+    assert short_line(marked, ["absent()"]) == "c" * LINE_CHARS + "…"  # no mark found: as without marks
+    near = "c" * 5_000 + "x()" + "c" * 10 + "y()" + "c" * 5_000
+    assert short_line(near, ["x()", "y()"]).count("…") == 2  # windows that overlap become one

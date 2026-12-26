@@ -22,6 +22,7 @@ OAUTH_APP_GROUP=  # the group OAUTH_APP is in: OAUTH_GROUP once the application 
 # the applications replaced, "<id>:<group> …": deleted once an action finished (kept in setup.env until then)
 RETIRE_APPS=
 MOVE_FROM= RESUMING=  # a move between the tiers that stopped after the restart: the tier it came from (setup.env)
+BACK=  # --upgrade to the tier a stopped move came from: a move back from the tier it installed
 NEW_APP= NEW_GROUP= OLD_CLIENT_ID= CLIENT_FILE= SAVED_TIER=  # the application made by this run: deleted if it stops early
 APPLYING=  # the platform step has begun: the service may already use the new application
 AGENT= PROJECT= APPROVAL= PRIVATE_NETWORK=
@@ -301,12 +302,13 @@ oauth_app() {
 retire_oauth_app() {
     NEW_APP=
     [ -n "$RETIRE_APPS" ] || return 0
-    if [ -z "${GITLAB_OWNER_TOKEN-}" ] && [ ! -t 0 ]; then
+    [ -n "${GITLAB_OWNER_TOKEN-}" ] ||  # typed if there is a terminal; not typed is no failure (the next review, 2026-12-26)
+        GITLAB_OWNER_TOKEN=$(typed "Your own GitLab token, Owner of the group $OAUTH_GROUP (scope api; empty: later)")
+    if [ -z "$GITLAB_OWNER_TOKEN" ]; then
         say "warning: the previous GitLab OAuth application(s) are not removed yet, as GITLAB_OWNER_TOKEN is not set:" \
             "an upgrade with it removes them"
         return 0
     fi
-    owner_token
     left=
     for entry in $RETIRE_APPS; do
         if oauth_helper delete "${entry#*:}" "${entry%%:*}"; then
@@ -352,9 +354,9 @@ set_client_id() {
 }
 
 remove_oauth_app() {  # a move to Tier 2, or an uninstall of Tier 3; also one an earlier run left to remove
+    [ -z "$OAUTH_APP" ] || owner_token
     retire_oauth_app
     [ -n "$OAUTH_APP" ] || return 0
-    owner_token
     oauth_helper delete "$OAUTH_APP_GROUP" "$OAUTH_APP" || die "the GitLab OAuth application was not removed (above)"
     say "removed the GitLab OAuth application of the group $OAUTH_APP_GROUP"
     OAUTH_GROUP= AGENTS= OAUTH_APP= OAUTH_APP_GROUP= CALLBACKS=
@@ -501,11 +503,16 @@ choose_tier() {
 main() {
     load_settings
     SAVED_TIER=$TIER
-    CURRENT=${MOVE_FROM:-$TIER} TIER=
+    CURRENT=$TIER TIER=
     parse "$@"
-    if [ -n "$MOVE_FROM" ]; then  # a stopped move: finish it, unless another tier is given
+    # a stopped move: --upgrade finishes it, or with the tier it came from goes back from the tier it installed
+    # (defaults.yaml.bak holds the operator's settings of that tier); the other actions work on the tier it
+    # installed (the next review of the Tier 3 MR, 2026-12-26: they were refused, and going back stopped)
+    if [ -n "$MOVE_FROM" ] && [ "$ACTION" = upgrade ]; then
         TIER=${TIER:-$SAVED_TIER}
-        [ "$TIER" != "$SAVED_TIER" ] || RESUMING=1
+        if [ "$TIER" = "$SAVED_TIER" ]; then CURRENT=$MOVE_FROM RESUMING=1; else BACK=1; fi
+    elif [ -n "$MOVE_FROM" ]; then
+        say "warning: the move from Tier $MOVE_FROM to Tier $SAVED_TIER is not finished: --upgrade finishes it"
     fi
     need docker $PLATFORM_COMMANDS
     choose_tier
@@ -539,13 +546,17 @@ main() {
         [ "$TIER" = 2 ] || { choose_oauth_group; choose_agents; }
         if [ -n "$RESUMING" ]; then  # its defaults.yaml is written already, the old one kept in defaults.yaml.bak
             say "finishing the move from Tier $CURRENT to Tier $TIER"
+        elif [ -n "$BACK" ] && [ -f "$DEFAULTS.bak" ]; then  # the two files change places
+            say "going back from the stopped move: Tier $CURRENT to Tier $TIER"
+            mv "$DEFAULTS" "$DEFAULTS.tmp" && mv "$DEFAULTS.bak" "$DEFAULTS" && mv "$DEFAULTS.tmp" "$DEFAULTS.bak"
+            say "the Tier $TIER settings are back in $DEFAULTS; the Tier $CURRENT ones are kept in $DEFAULTS.bak"
         elif [ -n "$CHANGED" ]; then
             say "moving from Tier $CURRENT to Tier $TIER"
             write_defaults replace
         fi
         check_defaults
         # agents or callback ports changed (a move writes its defaults.yaml with the application)
-        [ "$TIER" = 2 ] || { [ -n "$CHANGED" ] && [ -z "$RESUMING" ]; } || oauth_app "$DEFAULTS"
+        [ "$TIER" = 2 ] || { [ -n "$CHANGED" ] && [ -z "$RESUMING$BACK" ]; } || oauth_app "$DEFAULTS"
         collect_secrets
         APPLYING=1
         platform_upgrade

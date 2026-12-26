@@ -12,7 +12,7 @@ import shutil
 import stat
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -595,16 +595,17 @@ def test_f_t3_inst_an_upgrade_without_the_owner_token_still_finishes_and_leaves_
     assert plain.returncode == 0, plain.stderr
     assert "GITLAB_OWNER_TOKEN" in plain.stderr and len(apps()) == 2  # told, and left for later
     assert lines(CONFIG / "setup.env")["IMAGE"] == f"'{newer}'"
+    typed = in_terminal(stubs, "setup-compose.sh", "--upgrade", answers="\n")  # the token not typed
+    assert typed.returncode == 0, typed.stderr  # 2026-12-26: it stopped after the restart
+    assert "GITLAB_OWNER_TOKEN" in typed.stderr and len(apps()) == 2
     later = run(stubs, "setup-compose.sh", "--upgrade", **OWNER)
     assert later.returncode == 0, later.stderr
     assert len(apps()) == 1
 
 
-def test_f_t3_inst_a_move_to_tier_3_that_stopped_after_the_restart_is_finished_by_the_next_upgrade(
-    owned: Harness, stubs: Path
-) -> None:
-    """The review of the Tier 3 MR, 2026-12-25: the stopped move was recorded as done, so --upgrade again
-    skipped the rest of it: Tier 2's webhooks stayed."""
+def _stopped_move(owned: Harness, stubs: Path) -> Callable[[], list[dict[str, Any]]]:
+    """A Tier 2 installation with its comment webhooks, its defaults.yaml edited, and a move to Tier 3 that
+    stopped after the restart; the webhooks of the service in the MR's project."""
     mr = owned.mr()
     group = mr.project.rsplit("/", 1)[0]
     hooks_url = f"/api/v4/projects/{mr.project_id}/hooks"
@@ -623,6 +624,15 @@ def test_f_t3_inst_a_move_to_tier_3_that_stopped_after_the_restart_is_finished_b
     stopped = run(stubs, "setup-compose.sh", "--upgrade", "--tier", "3", *TIER3_APP,
                   GITLAB_MAINTAINER_TOKEN=OPS_TOKEN, STUB_FAIL_ARG="exec", **OWNER)  # fmt: skip
     assert stopped.returncode != 0 and "run --upgrade again" in stopped.stderr
+    return ours
+
+
+def test_f_t3_inst_a_move_to_tier_3_that_stopped_after_the_restart_is_finished_by_the_next_upgrade(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the stopped move was recorded as done, so --upgrade again
+    skipped the rest of it: Tier 2's webhooks stayed."""
+    ours = _stopped_move(owned, stubs)
     again = run(stubs, "setup-compose.sh", "--upgrade", GITLAB_MAINTAINER_TOKEN=OPS_TOKEN, **OWNER)
     assert again.returncode == 0, again.stderr
     assert "finishing the move from Tier 2 to Tier 3" in again.stderr
@@ -632,6 +642,44 @@ def test_f_t3_inst_a_move_to_tier_3_that_stopped_after_the_restart_is_finished_b
     assert client_id() == app["application_id"]
     env3 = lines(CONFIG / "service.env")
     assert len(env3["AI_REVIEW_SIGNING_KEY"]) == 64 and not set(TIER2_ONLY) & set(env3)
+
+
+def test_f_t3_inst_a_stopped_move_still_lets_the_installation_be_checked_used_and_uninstalled(
+    owned: Harness, stubs: Path, tmp_path: Path
+) -> None:
+    """The next review of the Tier 3 MR, 2026-12-26: after a stopped move, --verify, --agent-pack and
+    --uninstall were refused, naming the tier the move came from. They work on the tier the move installed,
+    and say that the move is not finished."""
+    ours = _stopped_move(owned, stubs)
+    listed = run(stubs, "setup-compose.sh", "--agent-pack", "list")
+    assert listed.returncode == 0, listed.stderr
+    assert listed.stdout == "claude-code      Claude Code\n"
+    assert "the move from Tier 2 to Tier 3 is not finished: --upgrade finishes it" in listed.stderr
+    pack = run(stubs, "setup-compose.sh", "--agent-pack", "claude-code", "--project", str(tmp_path))
+    assert pack.returncode == 0, pack.stderr
+    gone = run(stubs, "setup-compose.sh", "--uninstall", GITLAB_MAINTAINER_TOKEN=OPS_TOKEN, **OWNER)
+    assert gone.returncode == 0, gone.stderr
+    assert apps() == [] and ours() == [] and not (CONFIG / "setup.env").exists()
+
+
+def test_f_t3_inst_a_stopped_move_to_tier_3_can_go_back_to_tier_2(owned: Harness, stubs: Path) -> None:
+    """The next review of the Tier 3 MR, 2026-12-26: after a stopped move to Tier 3, --upgrade --tier 2
+    stopped on the Tier 3 defaults.yaml. Going back is a move from what the stopped one installed: the
+    operator's Tier 2 settings return from defaults.yaml.bak, the OAuth application goes, Tier 2's secrets
+    and webhooks come back."""
+    ours = _stopped_move(owned, stubs)
+    back = run(stubs, "setup-compose.sh", "--upgrade", "--tier", "2", GITLAB_MAINTAINER_TOKEN=OPS_TOKEN,
+               AI_REVIEW_MODEL_API_KEY="sk-key", **OWNER)  # fmt: skip
+    assert back.returncode == 0, back.stderr
+    assert "going back from the stopped move: Tier 3 to Tier 2" in back.stderr
+    assert "gpt-edited" in (CONFIG / "defaults.yaml").read_text()  # the operator's own Tier 2 settings
+    assert "local_reviews:" in (CONFIG / "defaults.yaml.bak").read_text()
+    settings = lines(CONFIG / "setup.env")
+    assert settings["TIER"] == "'2'" and settings["MOVE_FROM"] == "''" and settings["OAUTH_APP"] == "''"
+    assert apps() == [] and len(ours()) == 1
+    env2 = lines(CONFIG / "service.env")
+    assert env2["AI_REVIEW_MODEL_API_KEY"] == "sk-key" and "GITLAB_WEBHOOK_SECRET" in env2
+    assert "AI_REVIEW_SIGNING_KEY" not in env2
 
 
 class _Service(http.server.BaseHTTPRequestHandler):

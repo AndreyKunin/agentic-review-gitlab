@@ -6,6 +6,7 @@ critical finding that names file, line, commit and rule, design §3.7) and draws
 scope step.
 """
 
+import dataclasses
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -23,7 +24,7 @@ from ai_review.application.steps.model import (
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.review_state import ReviewState, is_sha
 from ai_review.domain.scope import is_clean_repository_path
-from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
+from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue, armored
 from ai_review.ports.gitlab import BotThread
 from ai_review.ports.tools import AnalyserReport
 from ai_review.ports.workspace import Workspace
@@ -41,6 +42,8 @@ MANIFESTS = frozenset(
 SECRET_FORMAT = "gitlab-secret-detection"
 BINARY_KEY = "binary"  # the category (and state-block key) of a binary file's finding
 SECRET_SOURCE = "secret detection"  # the source of a finding made from Secret Detection's report
+SECRET_TITLE = "Secret in the code: "  # a match's finding title, before its rule
+SECRET_FILE_BYTES = 2_000_000  # read of a file whose secret may run on past its reported value
 
 
 @dataclass(frozen=True)
@@ -136,6 +139,27 @@ def found_secrets(report: AnalyserReport | None) -> list[FoundSecret]:
     return secrets
 
 
+async def whole_secrets(workspace: Workspace, secrets: Sequence[FoundSecret]) -> list[FoundSecret]:
+    """``secrets``, and for one whose value opens an armored block (a private key reported by its BEGIN
+    line) the whole block as it is in its file at its commit and at the head, so that every line of it is
+    redacted (F-a3b59c34). A file or commit the workspace cannot read adds nothing."""
+    whole = list(secrets)
+    for secret in secrets:
+        value = secret.value.reveal()
+        for ref in dict.fromkeys(r for r in (secret.commit, workspace.head_sha) if r):
+            try:
+                entry = await workspace.entry(ref, secret.file)
+                if entry is None or entry.kind != "file":
+                    continue
+                content, _ = await workspace.read_blob(entry.object_id, SECRET_FILE_BYTES)
+            except Exception:  # a commit the workspace does not have (rewritten history)
+                continue
+            block = armored(value, content.decode("utf-8", errors="replace"), secret.line)
+            if block != value:
+                whole.append(dataclasses.replace(secret, value=SecretValue(block)))
+    return whole
+
+
 def secret_finding(secret: FoundSecret) -> FindingData:
     where = f"{secret.file}" + (f" line {secret.line}" if secret.line else "")
     commit = f", commit {secret.commit[:12]}" if secret.commit else ""
@@ -146,7 +170,7 @@ def secret_finding(secret: FoundSecret) -> FindingData:
         file=secret.file,
         line=secret.line,
         side=Side.NEW,
-        title=f"Secret in the code: {secret.rule}",
+        title=f"{SECRET_TITLE}{secret.rule}",
         explanation_md=(
             f"GitLab Secret Detection found a secret ({secret.rule}) in {where}{commit}. It is in the Git "
             "history "
@@ -294,7 +318,7 @@ async def prepare(
     return Prepared(
         binary_findings=tuple(binary_finding(path) for path in binaries),
         review=review,
-        redact=Redactor(secrets),
+        redact=Redactor(await whole_secrets(workspace, secrets)),
         # each one goes to the verifier, which judges by reasoning, the value hidden, whether it is a real
         # secret (user decision 2026-12-25: no word lists or patterns)
         secret_findings=tuple(dict.fromkeys(secret_finding(s) for s in secrets)),
