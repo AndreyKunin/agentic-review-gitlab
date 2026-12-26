@@ -24,10 +24,10 @@ from ai_review.application.steps.model import (
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.review_state import ReviewState, is_sha
 from ai_review.domain.scope import is_clean_repository_path
-from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue, armored
+from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue, armored, opens_block
 from ai_review.ports.gitlab import BotThread
 from ai_review.ports.tools import AnalyserReport
-from ai_review.ports.workspace import Workspace
+from ai_review.ports.workspace import Workspace, WorkspaceError, WorkspaceErrorKind
 
 MAP_DEPTH = 3
 MAP_CHARS = 8_000
@@ -142,18 +142,24 @@ def found_secrets(report: AnalyserReport | None) -> list[FoundSecret]:
 async def whole_secrets(workspace: Workspace, secrets: Sequence[FoundSecret]) -> list[FoundSecret]:
     """``secrets``, and for one whose value opens an armored block (a private key reported by its BEGIN
     line) the whole block as it is in its file at its commit and at the head, so that every line of it is
-    redacted (F-a3b59c34). A file or commit the workspace cannot read adds nothing."""
+    redacted (F-a3b59c34). A commit the workspace does not have (rewritten history) is passed over; any
+    other failure to read the file stops the review, which never sends a key it could not hide (the next
+    review of the Tier 3 MR, 2026-12-26: a failed read left the key's body unhidden, and nobody was told)."""
     whole = list(secrets)
     for secret in secrets:
         value = secret.value.reveal()
+        if not opens_block(value):
+            continue
         for ref in dict.fromkeys(r for r in (secret.commit, workspace.head_sha) if r):
             try:
                 entry = await workspace.entry(ref, secret.file)
-                if entry is None or entry.kind != "file":
-                    continue
-                content, _ = await workspace.read_blob(entry.object_id, SECRET_FILE_BYTES)
-            except Exception:  # a commit the workspace does not have (rewritten history)
+            except WorkspaceError as error:
+                if error.kind is WorkspaceErrorKind.GIT and ref != workspace.head_sha:
+                    continue  # a commit the workspace does not have
+                raise
+            if entry is None or entry.kind != "file":
                 continue
+            content, _ = await workspace.read_blob(entry.object_id, SECRET_FILE_BYTES)
             block = armored(value, content.decode("utf-8", errors="replace"), secret.line)
             if block != value:
                 whole.append(dataclasses.replace(secret, value=SecretValue(block)))

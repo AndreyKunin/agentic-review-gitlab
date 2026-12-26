@@ -57,6 +57,7 @@ if name == "docker" and args[0] == "run":
                 return source + arg[len(target):]
         return arg
     log(image=image, command=command)
+    if os.environ.get("STUB_FAIL_ARG") in command: sys.exit(1)  # e.g. "validate": the image's command fails
     sys.exit(subprocess.run([mapped(a) for a in command], env=env).returncode)
 images = json.loads(os.environ.get("STUB_IMAGES", "{}"))  # an image tag -> its RepoDigests
 if name == "docker" and args[:1] == ["pull"]:
@@ -680,6 +681,21 @@ def test_f_t3_inst_a_stopped_move_to_tier_3_can_go_back_to_tier_2(owned: Harness
     env2 = lines(CONFIG / "service.env")
     assert env2["AI_REVIEW_MODEL_API_KEY"] == "sk-key" and "GITLAB_WEBHOOK_SECRET" in env2
     assert "AI_REVIEW_SIGNING_KEY" not in env2
+
+
+def test_f_t3_inst_going_back_that_stopped_can_be_run_again(owned: Harness, stubs: Path) -> None:
+    """The next review of the Tier 3 MR, 2026-12-26: going back swapped defaults.yaml and its .bak on every
+    run, so a second run after one that stopped put the Tier 3 file back in place and stopped on it."""
+    ours = _stopped_move(owned, stubs)
+    back = ("--upgrade", "--tier", "2")
+    tokens = {"GITLAB_MAINTAINER_TOKEN": OPS_TOKEN, "AI_REVIEW_MODEL_API_KEY": "sk-key", **OWNER}
+    stopped = run(stubs, "setup-compose.sh", *back, STUB_FAIL_ARG="validate", **tokens)  # before the restart
+    assert stopped.returncode != 0
+    again = run(stubs, "setup-compose.sh", *back, **tokens)
+    assert again.returncode == 0, again.stderr
+    assert "gpt-edited" in (CONFIG / "defaults.yaml").read_text()
+    assert "local_reviews:" in (CONFIG / "defaults.yaml.bak").read_text()
+    assert lines(CONFIG / "setup.env")["TIER"] == "'2'" and apps() == [] and len(ours()) == 1
 
 
 class _Service(http.server.BaseHTTPRequestHandler):

@@ -145,9 +145,10 @@ def test_redaction_is_complete(value: str) -> None:
 # a made-up armored block (RFC 7468); its label is no key type, so no scanner takes it for a real one
 HEADER = "-----BEGIN " + "SAMPLE DATA-----"
 FOOTER = "-----END " + "SAMPLE DATA-----"
-BODY = ["made-up-first-line-of-the-block", "made-up-second-line-of-the-block"]
+BODY = ["TWFkZVVwRmlyc3RMaW5lT2ZUaGVCbG9jaw", "TWFkZVVwU2Vjb25kTGluZU9mVGhlQmxvY2s="]  # made-up base64
 BLOCK = "\n".join([HEADER, *BODY, FOOTER])
 FILE = f'x = 1\nKEY = """\n{BLOCK}\n"""\ny = 2\n'
+CODE = "if not user.admin:\n    return None\nreturn False\n"
 
 
 def test_a_value_of_several_lines_is_hidden_line_by_line_in_any_rendering() -> None:
@@ -169,10 +170,37 @@ def test_a_value_that_opens_an_armored_block_is_extended_to_its_end() -> None:
     escaped = BLOCK.replace("\n", "\\n")  # a key in a string, on one line
     assert armored(HEADER, f'K = "{escaped}"\n', 1) == escaped
     assert armored(f"{HEADER}\n{BODY[0]}", FILE, 3) == BLOCK  # a part of the block
-    unended = f"a = 1\n{HEADER}\n{BODY[0]}\n"
-    assert armored(HEADER, unended, 2) == f"{HEADER}\n{BODY[0]}\n"  # no END: to the end of the text
-    two = f"{HEADER}\nfirst-block-line\n{FOOTER}\n{HEADER}\nsecond-block-line\n{FOOTER}\n"
-    assert armored(HEADER, two, 4) == f"{HEADER}\nsecond-block-line\n{FOOTER}"  # the reported one
+    concatenated = f'K = ("{HEADER}\\n"\n     "{BODY[0]}\\n"\n     "{FOOTER}")\n'
+    assert armored(HEADER, concatenated, 1).endswith(FOOTER)  # string literals, one per line
+    fields = f"{HEADER}\nProc-Type: 4,ENCRYPTED\n\n{BODY[0]}\n{FOOTER}\n"
+    assert armored(HEADER, fields, 1) == fields.rstrip("\n")  # header fields and a blank line
+    two = f"{HEADER}\n{BODY[0]}\n{FOOTER}\n{HEADER}\n{BODY[1]}\n{FOOTER}\n"
+    assert armored(HEADER, two, 4) == f"{HEADER}\n{BODY[1]}\n{FOOTER}"  # the reported one
+
+
+def test_without_its_end_a_block_runs_only_over_what_the_format_allows() -> None:
+    """F-28009368: without an END line the rest of the file was taken, and its common lines were hidden in
+    every file. A truncated key runs over its base64 lines, never over code."""
+    assert armored(HEADER, f"a = 1\n{HEADER}\n{BODY[0]}\n{CODE}", 2) == f"{HEADER}\n{BODY[0]}"
+    assert armored(HEADER, f"{HEADER}\nProc-Type: 4,ENCRYPTED\n{CODE}", 1) == HEADER  # fields, no body
+    assert armored(HEADER, f"{HEADER}\nreturn None\n{FOOTER}\n", 1) == HEADER  # code before its END
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'if "{HEADER}" in text:\n{CODE}',  # code that looks for a key
+        f'MARKERS = [\n    "{HEADER}",\n    "{BODY[0]}",\n]\n{CODE}',  # a list of strings
+        f"{HEADER}\n{CODE}",
+    ],
+    ids=["a-check", "a-list", "code-below"],
+)
+def test_a_begin_line_that_opens_no_block_hides_nothing_else(text: str) -> None:
+    """F-28009368: a BEGIN line that Secret Detection matches in code is no key; the code around it, and
+    the same lines in another file, stay readable."""
+    redact = Redactor([_secret(armored(HEADER, text, 1), "private key")])
+    shown = redact(text) + redact(CODE)
+    assert HEADER not in shown and shown.count("return None") == 2 and shown.count("if not user.admin:") == 2
 
 
 @pytest.mark.parametrize(

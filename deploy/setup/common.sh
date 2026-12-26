@@ -173,12 +173,13 @@ write_defaults() {
     say "wrote $DEFAULTS: change it there, then run --upgrade"
 }
 
+file_tier() { if grep -q '^local_reviews:' "$1"; then echo 3; else echo 2; fi; }  # Tier 3 has local_reviews (tier-3 §14)
+
 check_defaults() {
     [ -f "$DEFAULTS" ] || die "$DEFAULTS is missing: run --install first"
     docker run --rm -v "$DEFAULTS:/defaults.yaml:ro" "$IMAGE" ai-review config validate /defaults.yaml >&2 ||
         die "$DEFAULTS is not valid (above)"
-    written=2  # a Tier 3 file has local_reviews (tier-3 §14)
-    ! grep -q '^local_reviews:' "$DEFAULTS" || written=3
+    written=$(file_tier "$DEFAULTS")
     [ "$written" = "$TIER" ] || die "$DEFAULTS is a Tier $written file, but the tier is $TIER"
 }
 
@@ -546,8 +547,10 @@ main() {
         [ "$TIER" = 2 ] || { choose_oauth_group; choose_agents; }
         if [ -n "$RESUMING" ]; then  # its defaults.yaml is written already, the old one kept in defaults.yaml.bak
             say "finishing the move from Tier $CURRENT to Tier $TIER"
-        elif [ -n "$BACK" ] && [ -f "$DEFAULTS.bak" ]; then  # the two files change places
-            say "going back from the stopped move: Tier $CURRENT to Tier $TIER"
+        elif [ -n "$BACK" ] && [ "$(file_tier "$DEFAULTS")" = "$TIER" ]; then  # an earlier run put it back
+            say "going back from the stopped move: Tier $CURRENT to Tier $TIER, its settings already in $DEFAULTS"
+        elif [ -n "$BACK" ] && [ -f "$DEFAULTS.bak" ] && [ "$(file_tier "$DEFAULTS.bak")" = "$TIER" ]; then
+            say "going back from the stopped move: Tier $CURRENT to Tier $TIER"  # the two files change places
             mv "$DEFAULTS" "$DEFAULTS.tmp" && mv "$DEFAULTS.bak" "$DEFAULTS" && mv "$DEFAULTS.tmp" "$DEFAULTS.bak"
             say "the Tier $TIER settings are back in $DEFAULTS; the Tier $CURRENT ones are kept in $DEFAULTS.bak"
         elif [ -n "$CHANGED" ]; then

@@ -192,7 +192,9 @@ async def test_a_key_reported_by_its_begin_line_never_reaches_the_model(
     from tests.unit.supervisor.test_review_process import _secret_pipeline
 
     header, footer = "-----BEGIN " + "SAMPLE DATA-----", "-----END " + "SAMPLE DATA-----"
-    block = "\n".join([header, "made-up-first-line-of-the-block", "made-up-second-line-of-the-block", footer])
+    block = "\n".join(
+        [header, "TWFkZVVwRmlyc3RMaW5lT2ZUaGVCbG9jaw", "TWFkZVVwU2Vjb25kTGluZU9mVGhlQmxvY2s=", footer]
+    )
     _, pipeline = _secret_pipeline(world, None, header, f'KEY = """\n{block}\n"""\n')
     answering.state.load_scenario(
         Scenario.model_validate(

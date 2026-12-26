@@ -385,7 +385,7 @@ async def test_a_key_of_several_lines_never_reaches_the_verifier(
     was never replaced, and of one reported by its BEGIN line only that line was. Neither part of the
     key is in the request now, and the code keeps its line numbers."""
     header, footer = "-----BEGIN " + "SAMPLE DATA-----", "-----END " + "SAMPLE DATA-----"
-    body = ["made-up-first-line-of-the-block", "made-up-second-line-of-the-block"]
+    body = ["TWFkZVVwRmlyc3RMaW5lT2ZUaGVCbG9jaw", "TWFkZVVwU2Vjb25kTGluZU9mVGhlQmxvY2s="]
     block = "\n".join([header, *body, footer])
     git_commits.branch_from(repo, "armored", "refs/heads/planted")
     sha = git_commits.commit(repo, "armored", {"app/keys.py": f'x = 1\nKEY = """\n{block}\n"""\ny = 2\n'})
