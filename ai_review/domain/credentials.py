@@ -3,33 +3,44 @@ credential shapes in a text.
 
 The category of a finding is free text, and many agents and models write it. The rule fails towards masking:
 masking one finding too many costs its text, and one too few posts the value. A category names a secret when
-it holds a secret word ("database-password", "secret-exposure", "db-credentials"), "connection string" or
-"dsn", or "key" next to a word that makes it a secret's ("api-key", "private key", "signing-key"); but not
-when it also holds a word for something done with secrets ("password-hashing", "token-validation",
-"key-rotation-logic"). "key" alone is not a secret word: "foreign-keys" and "primary-key" keep their text.
+it holds a secret word ("database-password", "secret-exposure", "db-credentials", "refresh-token"),
+"connection string(s)" or "dsn", or "key(s)" without a word next to it that makes it a data structure's
+("hardcoded-key" and "license-key" name a secret; "foreign-keys", "primary-key" and "cache key" do not). It
+does not when a word for something done with secrets follows the last secret word ("password-hashing",
+"token-validation", "token-refresh", "key-rotation-logic"), unless the category also says that a secret got
+out ("leaked", "hardcoded", "committed"...), which always masks.
 
 The shapes are those of well-known credentials, each with a fixed prefix or header, and a URL with a user name
 and a password, so ordinary code does not match them. Only the kind of a match is returned, never the value.
 Fixed in code (tier-3 §4.7 names them). Revised 2026-12-25 (the review of the Tier 3 MR): every word of a
-category had to be on a list, so one unknown word ("connection-string") let a secret through.
+category had to be on a list, so one unknown word ("connection-string") let a secret through; then "key"
+counted only after a known word, and an activity word anywhere ("refresh-token") switched masking off.
 """
 
-import itertools
 import re
 
 SECRET_WORDS = frozenset(
     {"secret", "secrets", "credential", "credentials", "creds", "password", "passwords", "passwd",
-     "passphrase", "token", "tokens", "apikey", "apikeys", "dsn", "connectionstring"}
+     "passphrase", "token", "tokens", "apikey", "apikeys", "dsn", "connectionstring", "connectionstrings"}
 )  # fmt: skip
-KEY_WORDS = frozenset({"key", "keys"})  # a secret's only after one of KEY_MAKERS
-KEY_MAKERS = frozenset({"api", "private", "access", "secret", "signing", "encryption", "ssh", "aws"})
+KEY_WORDS = frozenset({"key", "keys"})  # a secret's unless a word next to it is one of DATA_KEYS
+DATA_KEYS = frozenset(
+    {"foreign", "primary", "unique", "composite", "compound", "partition", "sort", "cache", "dictionary",
+     "dict", "map", "lookup", "index", "idempotency", "natural", "surrogate", "candidate", "shard", "routing",
+     "duplicate", "missing", "translation", "i18n", "react", "list", "sorting", "order", "ordering"}
+)  # fmt: skip
 ACTIVITIES = frozenset(
-    {"hashing", "hash", "hashed", "validation", "validate", "verification", "verify", "rotation", "rotate",
-     "expiry", "expiration", "refresh", "reset", "strength", "complexity", "policy", "generation", "entropy",
+    {"hashing", "validation", "validate", "verification", "verify", "rotation", "rotate", "expiry",
+     "expiration", "refresh", "reset", "strength", "complexity", "policy", "generation", "entropy",
      "comparison", "length"}
 )  # fmt: skip
+EXPOSURES = frozenset(
+    {"leak", "leaked", "leaks", "leakage", "exposed", "exposure", "hardcoded", "hard", "committed",
+     "plaintext", "plain", "embedded", "unmasked", "unencrypted"}
+)  # fmt: skip
 
-_PLACEHOLDER = r"(?![$<{*%])"  # ${VAR}, $VAR, <password>, {{ password }}, ****, %s are no password
+# a whole placeholder up to the "@": ${VAR}, $VAR, <password>, {{ password }}, ****, %s, %(password)s
+_PLACEHOLDER = r"(?!(?:\$\{[^}@]*\}|\$[A-Z_][A-Z0-9_]*|<[^>@]*>|\{[^@]*\}|\*+|%s|%\([a-z_]+\)s)@)"
 SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("an Anthropic API key", re.compile(r"sk-ant-[A-Za-z0-9_-]{20,}")),
     ("an OpenAI API key", re.compile(r"\bsk-(?!ant-)(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}")),
@@ -53,14 +64,19 @@ SHAPES: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 def names_a_secret(category: str) -> bool:
     words = re.findall(r"[a-z0-9]+", category.casefold())
-    if any(w in ACTIVITIES for w in words):
+    secret_at = [n for n in range(len(words)) if _is_secret_word(words, n)]
+    if not secret_at:
         return False
-    pairs = set(itertools.pairwise(words))
-    return (
-        any(w in SECRET_WORDS for w in words)
-        or ("connection", "string") in pairs
-        or any(maker in KEY_MAKERS and key in KEY_WORDS for maker, key in pairs)
-    )
+    if any(w in EXPOSURES for w in words):
+        return True
+    return not any(w in ACTIVITIES for w in words[secret_at[-1] + 1 :])
+
+
+def _is_secret_word(words: list[str], n: int) -> bool:
+    word, before, after = words[n], words[n - 1] if n else "", words[n + 1] if n + 1 < len(words) else ""
+    if word in KEY_WORDS:
+        return before not in DATA_KEYS and after not in DATA_KEYS
+    return word in SECRET_WORDS or (before == "connection" and word in ("string", "strings"))
 
 
 def credential_kinds(text: str) -> list[str]:

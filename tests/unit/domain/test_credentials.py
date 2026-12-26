@@ -23,7 +23,13 @@ SHAPES = {
      "private key", "committed token", "plaintext-password",
      # the review of the Tier 3 MR, 2026-12-25: one unknown word let these through
      "connection-string", "database-password", "db-credentials", "secret-exposure", "secret-leakage",
-     "security/secret", "dsn", "signing-key", "AWS access key"],
+     "security/secret", "dsn", "signing-key", "AWS access key",
+     # F-833bf5c8: "key" only after a known word let these through
+     "hardcoded-key", "leaked-key", "exposed-key", "committed key", "cloud-key", "auth-key", "license-key",
+     "service-account-key", "jwt-key", "connection-strings",
+     # F-69317355: an activity word anywhere switched masking off
+     "refresh-token", "leaked-refresh-token", "password-reset-token", "password-hash", "hashed-password",
+     "leaked-token-validation-secret", "hardcoded-password-policy"],
 )  # fmt: skip
 def test_a_category_that_names_a_secret(category: str) -> None:
     assert names_a_secret(category)
@@ -33,7 +39,8 @@ def test_a_category_that_names_a_secret(category: str) -> None:
     "category",
     ["security", "correctness", "password-hashing", "token-validation", "api-compatibility",
      "key-rotation-logic", "SEC-3", "", "foreign-keys", "primary-key", "connection-pooling",
-     "password-policy"],
+     "password-policy", "token-refresh", "password-reset", "token-expiry", "dictionary-keys", "sort-key",
+     "missing-key", "cache key", "unique-keys"],
 )  # fmt: skip
 def test_a_category_about_something_else_does_not(category: str) -> None:
     """A finding about how passwords are hashed or tokens checked keeps its text."""
@@ -59,7 +66,10 @@ def test_a_github_fine_grained_token_is_found() -> None:
 @pytest.mark.parametrize(
     "url",
     ["postgres://app:" + "Zr4q9-real" + "@db.internal:5432/orders",
-     "redis://:" + "s3cr3tvalue" + "@cache:6379", "https://deploy:" + "x9Y8z7W6" + "@registry.example.com"],
+     "redis://:" + "s3cr3tvalue" + "@cache:6379", "https://deploy:" + "x9Y8z7W6" + "@registry.example.com",
+     # the review of the Tier 3 MR: only the first character was looked at
+     "postgres://app:" + "%23Zr4q9real" + "@db/orders", "postgres://app:" + "$3cr3t!x" + "@db/orders",
+     "postgres://app:" + "*Zr4q9real" + "@db/orders", "postgres://app:" + "<Zr4q9" + "@db/orders"],
 )  # fmt: skip
 def test_a_url_with_a_password_is_found(url: str) -> None:
     assert credential_kinds(f'DATABASE_URL = "{url}"') == ["a URL with a password"]
@@ -69,7 +79,7 @@ def test_a_url_with_a_password_is_found(url: str) -> None:
     "url",
     ["postgres://app:${DB_PASSWORD}@db:5432/orders", "postgres://app:<password>@db/orders",
      "postgres://app:{{ password }}@db/orders", "postgres://app:****@db/orders", "https://user@example.com/x",
-     "postgres://app:$DB_PASSWORD@db/orders"],
+     "postgres://app:$DB_PASSWORD@db/orders", "mysql://app:%s@db/orders", "mysql://app:%(password)s@db/orders"],
 )  # fmt: skip
 def test_a_url_whose_password_is_a_placeholder_or_absent_is_not(url: str) -> None:
     assert credential_kinds(url) == []
