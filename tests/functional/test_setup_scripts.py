@@ -781,6 +781,46 @@ def test_f_t3_inst_an_uninstall_with_applications_to_remove_needs_the_owner_toke
     assert "999:grp" in (CONFIG / "setup.env").read_text()
 
 
+def test_f_t3_inst_an_uninstall_without_the_owner_token_changes_nothing(owned: Harness, stubs: Path) -> None:
+    """The review of 2026-12-26: an uninstall that stopped for want of GITLAB_OWNER_TOKEN had removed the
+    comment webhooks already, so the service that kept running no longer got comments."""
+    mr = owned.mr()
+    group = mr.project.rsplit("/", 1)[0]
+    hooks_url = f"{GITLAB}/api/v4/projects/{mr.project_id}/hooks"
+
+    def ours() -> list[dict[str, Any]]:
+        found = httpx.get(hooks_url, headers={"PRIVATE-TOKEN": OPS_TOKEN}, timeout=30).json()
+        return [h for h in found if h["url"] == "https://ai-review.test/v1/gitlab-events"]
+
+    options = ("--gitlab-url", GITLAB, "--service-url", "https://ai-review.test", "--webhook-group", group)
+    run(stubs, "setup-compose.sh", *INSTALL[:3], *INSTALL[5:9], *options, GITLAB_MAINTAINER_TOKEN=OPS_TOKEN,
+        **SECRETS)  # fmt: skip
+    with (CONFIG / "setup.env").open("a") as settings:
+        settings.write(f"RETIRE_APPS='999:{OWNED}'\n")
+    stopped = run(stubs, "setup-compose.sh", "--uninstall", GITLAB_MAINTAINER_TOKEN=OPS_TOKEN)
+    assert stopped.returncode == 2 and "GITLAB_OWNER_TOKEN is required" in stopped.stderr
+    assert len(ours()) == 1 and (CONFIG / "setup.env").exists()
+
+
+def test_f_t3_inst_an_uninstall_keeps_setup_env_while_an_application_is_left_to_remove(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of 2026-12-26: when GitLab refused to delete a replaced application, the uninstall only
+    warned, then deleted setup.env, which alone remembered it. It stops before the service changes, and
+    setup.env keeps the application, so --uninstall again removes it."""
+    run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    other = owned.mr().project.rsplit("/", 1)[0]  # a group whose Owner ops is not: GitLab refuses
+    with (CONFIG / "setup.env").open("a") as settings:
+        settings.write(f"RETIRE_APPS='999:{other}'\n")
+    stopped = run(stubs, "setup-compose.sh", "--uninstall", **OWNER)
+    assert stopped.returncode == 2, stopped.stderr
+    assert "run --uninstall again" in stopped.stderr
+    assert f"999:{other}" in lines(CONFIG / "setup.env")["RETIRE_APPS"]
+    assert apps() == []  # the application in use is removed, and recorded
+    assert lines(CONFIG / "setup.env")["OAUTH_APP"] == "''"
+    assert not any("down" in c["args"] for c in calls(stubs, "docker"))  # the service still runs
+
+
 class _Service(http.server.BaseHTTPRequestHandler):
     """The service's two answers that --verify reads; the test sets them."""
 

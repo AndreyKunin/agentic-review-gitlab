@@ -230,7 +230,11 @@ async def test_u_t3_apply_02b_a_publish_during_the_brief_makes_it_stale(
         recheck = {"id": sql.label, "status": "fixed", "reason": "Parameters are bound now."}
         assert (await env.apply(submission(other, result={"rechecks": [recheck]}))).version == 2
 
-    parts = {"gitlab": env.gitlab, "mr_state": SummaryNoteStore(env.gitlab), "versions": env.store}
+    parts: dict[str, Any] = {
+        "gitlab": env.gitlab,
+        "mr_state": SummaryNoteStore(env.gitlab),
+        "versions": env.store,
+    }
     parts[reader] = _After(parts[reader], method, resolve_the_sql_finding)
     briefs = LocalReviewService(
         gitlab=parts["gitlab"],
@@ -268,7 +272,7 @@ async def test_u_t3_apply_07b_a_publish_that_lost_its_lease_writes_nothing_more(
     """Found by the review of the Tier 3 MR (2026-12-25): the refresh's answer was thrown away, so a publish
     whose lease was taken over went on writing beside the new holder, with the same bot."""
     brief = await env.brief()
-    env.apply_service.lease = MrLease(_TakenOverAfter(env.store, 2), timedelta(seconds=30))  # type: ignore[arg-type]
+    env.apply_service.lease = MrLease(_TakenOverAfter(env.store, 2), timedelta(seconds=30))
     refused = await env.refused(submission(brief, SQL, NULLS))
     assert (refused.status, refused.name) == (409, "version-conflict")
     assert env.notes() == []  # no thread, no summary note

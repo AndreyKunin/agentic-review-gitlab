@@ -340,7 +340,7 @@ retire_oauth_app() {
             say "removed the previous GitLab OAuth application of the group ${entry#*:}"
         else
             say "warning: the previous GitLab OAuth application ${entry%%:*} of the group ${entry#*:} was not removed" \
-                "(above): the next --upgrade tries again"
+                "(above): it stays in setup.env and is tried again next time"
             left="${left:+$left }$entry"
         fi
     done
@@ -388,7 +388,7 @@ remove_oauth_app() {
     oauth_helper delete "$OAUTH_APP_GROUP" "$OAUTH_APP" || die "the GitLab OAuth application was not removed (above)"
     say "removed the GitLab OAuth application of the group $OAUTH_APP_GROUP"
     OAUTH_GROUP= AGENTS= OAUTH_APP= OAUTH_APP_GROUP= CALLBACKS=
-    [ -z "$APPLYING" ] || save_settings
+    save_settings
 }
 
 agent_pack() {
@@ -501,12 +501,16 @@ drop_lines() {
 
 # ── webhooks for /ai-review comments (with a maintainer's own token, never stored) ──
 
-webhooks() {  # add | remove
-    [ -n "$WEBHOOK_GROUP" ] || { say "webhooks: no --webhook-group, none changed"; return 0; }
-    [ -n "$SERVICE_URL" ] || die "--service-url is needed for the webhooks"
+maintainer_token() {
     [ -n "${GITLAB_MAINTAINER_TOKEN-}" ] ||
         GITLAB_MAINTAINER_TOKEN=$(typed "Your own GitLab token, Maintainer of the projects in $WEBHOOK_GROUP (scope api)")
     [ -n "$GITLAB_MAINTAINER_TOKEN" ] || die "GITLAB_MAINTAINER_TOKEN is required for the webhooks"
+}
+
+webhooks() {  # add | remove
+    [ -n "$WEBHOOK_GROUP" ] || { say "webhooks: no --webhook-group, none changed"; return 0; }
+    [ -n "$SERVICE_URL" ] || die "--service-url is needed for the webhooks"
+    maintainer_token
     hook_secret=
     [ "$1" = remove ] || hook_secret=$(platform_secret GITLAB_WEBHOOK_SECRET)
     GITLAB_MAINTAINER_TOKEN=$GITLAB_MAINTAINER_TOKEN HOOK_SECRET=$hook_secret \
@@ -620,9 +624,16 @@ main() {
             DONE="the $AGENT pack is in $PROJECT: commit it"
         fi ;;
     uninstall)
+        # every token first, then the OAuth applications, before the webhooks and the service change; one
+        # GitLab refuses to delete stops it with setup.env, which remembers it (the review of 2026-12-26: the
+        # webhooks went before a missing token stopped it, and a refused application was forgotten)
         [ -f "$SETTINGS" ] || die "$SETTINGS is missing: nothing to uninstall"
-        webhooks remove
+        [ -z "$OAUTH_APP$RETIRE_APPS" ] || owner_token
+        [ -z "$WEBHOOK_GROUP" ] || maintainer_token
         remove_oauth_app
+        [ -z "$RETIRE_APPS" ] || die "GitLab OAuth applications are still to remove ($RETIRE_APPS): $SETTINGS keeps" \
+            "them; run --uninstall again once they can be removed"
+        webhooks remove
         platform_uninstall
         rm -f "$SETTINGS"
         DONE="uninstalled; $DEFAULTS is kept" ;;
