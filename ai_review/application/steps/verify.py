@@ -57,6 +57,21 @@ VERIFY_TURNS = 3  # a group may read a little more before it answers
 DIFF_BYTES = 16_000_000
 BLOB_BYTES = 2_000_000
 CODE_LINES, CODE_MARGIN = 80, 15  # the code shown with each item
+LINE_CHARS = 400  # a longer line (minified code) is shown as a window of it, around a hidden value if any
+
+
+def short_line(line: str) -> str:
+    """``line``, already redacted, cut to ``LINE_CHARS`` around its first ``[REDACTED`` (else its start): a
+    minified line sent whole made a review fail on every rerun (the review of the Tier 3 MR, 2026-12-25).
+    Redacted first, so no part of a value is cut free of its redaction."""
+    if len(line) <= LINE_CHARS:
+        return line
+    at = line.find("[REDACTED")
+    start = max(0, at - LINE_CHARS // 2) if at >= 0 else 0
+    end = min(len(line), start + LINE_CHARS)
+    return ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")
+
+
 BINARY_PROBE_BYTES = 8_000
 
 
@@ -203,8 +218,10 @@ async def verify(
         first, last, _ = snippet(
             path, lines, min(line or 1, len(lines)), max_lines=CODE_LINES, margin=CODE_MARGIN
         )
+        shown = list(lines)
+        shown[first - 1 : last] = [short_line(context.redact(text)) for text in lines[first - 1 : last]]
         label = label or ("head" if ref == prepared.head_sha else "base")
-        return f"\nCode ({label}):\n{render(lines, first, last)}"
+        return f"\nCode ({label}):\n{render(shown, first, last)}"
 
     async def found_code(finding: OpenFinding) -> str:
         """The code where an earlier finding was raised and where that line is at the head; only the head's

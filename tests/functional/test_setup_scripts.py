@@ -563,6 +563,77 @@ def test_f_t3_inst_a_run_that_stops_after_the_service_was_changed_keeps_the_new_
     assert apps() == [second] and client_id() == second["application_id"]
 
 
+def test_f_t3_inst_old_applications_still_to_remove_are_all_kept_until_removed(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: a second change of the callbacks after a stopped upgrade
+    forgot the oldest application to remove, which stayed in the group for good."""
+    run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    _edit_ports()
+    assert run(stubs, "setup-compose.sh", "--upgrade", STUB_FAIL_ARG="exec", **OWNER).returncode != 0
+    edited = re.sub(r"callback_ports: \[[^]]*\]", "callback_ports: [40011, 40012]",
+                    (CONFIG / "defaults.yaml").read_text())  # fmt: skip
+    (CONFIG / "defaults.yaml").write_text(edited)
+    assert run(stubs, "setup-compose.sh", "--upgrade", STUB_FAIL_ARG="exec", **OWNER).returncode != 0
+    assert len(apps()) == 3
+    fixed = run(stubs, "setup-compose.sh", "--upgrade", **OWNER)
+    assert fixed.returncode == 0, fixed.stderr
+    (last,) = apps()
+    assert client_id() == last["application_id"] and "http://localhost:40011/callback" in last["callback_url"]
+
+
+def test_f_t3_inst_an_upgrade_without_the_owner_token_still_finishes_and_leaves_the_removal_for_later(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: with an old application still to remove, an upgrade without
+    GITLAB_OWNER_TOKEN restarted the service and then stopped, so the new image was not recorded."""
+    run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    _edit_ports()
+    assert run(stubs, "setup-compose.sh", "--upgrade", STUB_FAIL_ARG="exec", **OWNER).returncode != 0
+    newer = IMAGE.replace("a" * 64, "b" * 64)
+    plain = run(stubs, "setup-compose.sh", "--upgrade", "--image", newer)  # no owner token, no terminal
+    assert plain.returncode == 0, plain.stderr
+    assert "GITLAB_OWNER_TOKEN" in plain.stderr and len(apps()) == 2  # told, and left for later
+    assert lines(CONFIG / "setup.env")["IMAGE"] == f"'{newer}'"
+    later = run(stubs, "setup-compose.sh", "--upgrade", **OWNER)
+    assert later.returncode == 0, later.stderr
+    assert len(apps()) == 1
+
+
+def test_f_t3_inst_a_move_to_tier_3_that_stopped_after_the_restart_is_finished_by_the_next_upgrade(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the stopped move was recorded as done, so --upgrade again
+    skipped the rest of it: Tier 2's webhooks stayed."""
+    mr = owned.mr()
+    group = mr.project.rsplit("/", 1)[0]
+    hooks_url = f"/api/v4/projects/{mr.project_id}/hooks"
+
+    def ours() -> list[dict[str, Any]]:
+        found = httpx.get(f"{GITLAB}{hooks_url}", headers={"PRIVATE-TOKEN": OPS_TOKEN}, timeout=30).json()
+        return [h for h in found if h["url"] == "https://ai-review.test/v1/gitlab-events"]
+
+    options = ("--gitlab-url", GITLAB, "--service-url", "https://ai-review.test", "--webhook-group", group)
+    tier2 = run(stubs, "setup-compose.sh", *INSTALL[:3], *INSTALL[5:9], *options,
+                GITLAB_MAINTAINER_TOKEN=OPS_TOKEN, GITLAB_READ_TOKEN="glpat-read", **SECRETS)  # fmt: skip
+    assert tier2.returncode == 0 and len(ours()) == 1, tier2.stderr
+    (CONFIG / "defaults.yaml").write_text(
+        (CONFIG / "defaults.yaml").read_text().replace("gpt-x", "gpt-edited")
+    )
+    stopped = run(stubs, "setup-compose.sh", "--upgrade", "--tier", "3", *TIER3_APP,
+                  GITLAB_MAINTAINER_TOKEN=OPS_TOKEN, STUB_FAIL_ARG="exec", **OWNER)  # fmt: skip
+    assert stopped.returncode != 0 and "run --upgrade again" in stopped.stderr
+    again = run(stubs, "setup-compose.sh", "--upgrade", GITLAB_MAINTAINER_TOKEN=OPS_TOKEN, **OWNER)
+    assert again.returncode == 0, again.stderr
+    assert "finishing the move from Tier 2 to Tier 3" in again.stderr
+    assert ours() == [] and lines(CONFIG / "setup.env")["TIER"] == "'3'"
+    assert "gpt-edited" in (CONFIG / "defaults.yaml.bak").read_text()  # the Tier 2 settings, still kept
+    (app,) = apps()
+    assert client_id() == app["application_id"]
+    env3 = lines(CONFIG / "service.env")
+    assert len(env3["AI_REVIEW_SIGNING_KEY"]) == 64 and not set(TIER2_ONLY) & set(env3)
+
+
 class _Service(http.server.BaseHTTPRequestHandler):
     """The service's two answers that --verify reads; the test sets them."""
 

@@ -24,6 +24,7 @@ from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import GateState, ReviewState, TrackedFinding
 from ai_review.domain.scope import ToolScope
+from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
 from ai_review.ports.llm import TextPart
 from tests.support import git_commits
 from tests.support.fakes import FakeClock
@@ -303,6 +304,32 @@ async def test_a_match_without_a_verdict_is_a_real_secret(make_context: MakeCont
         _with_scope(make_context(adapter), prepared), prepared, [], secret_findings=[real]
     )
     assert [f.id for f in outcome.confirmed] == [real.id] and outcome.placeholders == 0
+
+
+async def test_a_match_on_a_very_long_line_sends_the_verifier_only_a_window_around_it(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: a match in a minified file sent its whole line to the
+    verifier, too long for the model, and the review failed on every rerun. A long line is cut to a window
+    around the hidden value, after the value is redacted, so no part of it is ever cut free of its
+    redaction."""
+    value = "AKIAQX4RZ7TW2YB3NM5K"
+    git_commits.branch_from(repo, "minified", "refs/heads/planted")
+    sha = git_commits.commit(
+        repo, "minified", {"web/app.min.js": "a" * 300_000 + f'key="{value}"' + "b" * 300_000 + "\n"}
+    )
+    prepared = await _prepared(repo, "minified")
+    match = _match("web/app.min.js", "AWS in web/app.min.js line 1").model_copy(
+        update={"line": 1, "commit": sha}
+    )
+    adapter = ScriptedAdapter(verdicts(("S1", "confirmed", "low", "a live key")))
+    redact = Redactor([FoundSecret("AWS", "web/app.min.js", 1, sha, SecretValue(value))])
+    outcome = await _verify(
+        _with_scope(make_context(adapter, redact=redact), prepared), prepared, [], secret_findings=[match]
+    )
+    assert [f.id for f in outcome.confirmed] == [match.id]
+    text = adapter.requests[0].messages[0].text
+    assert len(text) < 20_000 and "[REDACTED: AWS]" in text and value not in text
 
 
 async def test_binary_findings_skip_the_verifier(make_context: MakeContext, repo: Path) -> None:
@@ -603,3 +630,14 @@ async def test_a_re_review_sends_the_new_commits_and_the_open_findings_code(repo
     assert "### open finding " in sent and "[critical] SQL — services/pipeline/db.py:2" in sent
     assert "services/pipeline/later.py" in sent.split("## Every change since the last review")[1]
     assert "routes/exports.py" not in sent  # the MR's earlier, already reviewed change is not sent
+
+
+def test_a_short_line_is_shown_whole_and_a_long_one_as_a_window() -> None:
+    from ai_review.application.steps.verify import LINE_CHARS, short_line
+
+    assert short_line("x = 1") == "x = 1"
+    plain = "a" * (LINE_CHARS * 3)
+    assert short_line(plain) == "a" * LINE_CHARS + "…"  # no hidden value: its start
+    at_end = "b" * (LINE_CHARS * 3) + "[REDACTED: AWS]"
+    shown = short_line(at_end)
+    assert shown.startswith("…") and shown.endswith("[REDACTED: AWS]") and len(shown) <= LINE_CHARS + 2

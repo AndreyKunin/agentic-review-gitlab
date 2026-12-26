@@ -19,8 +19,10 @@ ACTION= IMAGE= GITLAB_URL= SERVICE_URL= WEBHOOK_GROUP= ENVS= TIER= CURRENT= CHAN
 ADAPTER= MODEL= VERIFIER_MODEL= REGION= ENDPOINT_HOST= CONTEXT_WINDOW= CLIENT_ID=
 OAUTH_GROUP= AGENTS= OAUTH_APP= CALLBACKS=  # Tier 3: the group's OAuth application, for these agents
 OAUTH_APP_GROUP=  # the group OAUTH_APP is in: OAUTH_GROUP once the application is moved there
-RETIRE_APP= RETIRE_GROUP=  # the application replaced: deleted once an action finished (kept in setup.env until then)
-NEW_APP= NEW_GROUP= OLD_CLIENT_ID= CLIENT_FILE=  # the application made by this run: deleted if it stops early
+# the applications replaced, "<id>:<group> …": deleted once an action finished (kept in setup.env until then)
+RETIRE_APPS=
+MOVE_FROM= RESUMING=  # a move between the tiers that stopped after the restart: the tier it came from (setup.env)
+NEW_APP= NEW_GROUP= OLD_CLIENT_ID= CLIENT_FILE= SAVED_TIER=  # the application made by this run: deleted if it stops early
 APPLYING=  # the platform step has begun: the service may already use the new application
 AGENT= PROJECT= APPROVAL= PRIVATE_NETWORK=
 LOCAL_IMAGES=  # yes: the platform runs an image of this machine that is in no registry (Docker Compose)
@@ -112,10 +114,14 @@ add_env() {
 load_settings() {
     [ ! -f "$SETTINGS" ] || . "$SETTINGS"
     OAUTH_APP_GROUP=${OAUTH_APP_GROUP:-$OAUTH_GROUP}  # a setup.env written before it was kept
+    if [ -n "${RETIRE_APP-}" ]; then  # a setup.env written when one application at a time was kept
+        RETIRE_APPS="${RETIRE_APPS:+$RETIRE_APPS }$RETIRE_APP:${RETIRE_GROUP-}"
+    fi
+    RETIRE_APP= RETIRE_GROUP=
 }
 save_settings() {
     : >"$SETTINGS"
-    for name in TIER IMAGE GITLAB_URL SERVICE_URL WEBHOOK_GROUP ENVS OAUTH_GROUP AGENTS OAUTH_APP OAUTH_APP_GROUP CALLBACKS RETIRE_APP RETIRE_GROUP \
+    for name in TIER IMAGE GITLAB_URL SERVICE_URL WEBHOOK_GROUP ENVS OAUTH_GROUP AGENTS OAUTH_APP OAUTH_APP_GROUP CALLBACKS RETIRE_APPS MOVE_FROM \
         $PLATFORM_SETTINGS; do
         eval "value=\${$name-}"
         printf '%s=%s\n' "$name" "$(quote "$value")" >>"$SETTINGS"
@@ -280,36 +286,55 @@ oauth_app() {
         die "the GitLab OAuth application was not made (above)"
     OLD_CLIENT_ID=$(sed -n 's/^    gitlab_client_id: "\{0,1\}\([^" ]*\).*/\1/p' "$1") CLIENT_FILE=$1
     NEW_APP=${created%% *} NEW_GROUP=$OAUTH_GROUP
-    RETIRE_APP=$OAUTH_APP RETIRE_GROUP=$OAUTH_APP_GROUP
+    replaced=$OAUTH_APP
+    [ -z "$replaced" ] || RETIRE_APPS="${RETIRE_APPS:+$RETIRE_APPS }$OAUTH_APP:$OAUTH_APP_GROUP"
     OAUTH_APP=$NEW_APP OAUTH_APP_GROUP=$OAUTH_GROUP CLIENT_ID=${created#* } CALLBACKS=$wanted
     set_client_id "$1"
     say "configured the GitLab OAuth application \"$name\" in the group $OAUTH_GROUP, for $(agent_titles)"
-    [ -z "$RETIRE_APP" ] || say "its Application ID is new: write the agent packs of your projects again (--agent-pack)"
+    [ -z "$replaced" ] || say "its Application ID is new: write the agent packs of your projects again (--agent-pack)"
 }
 
-# the action finished: the application it replaced goes, also one an earlier run that stopped left (setup.env);
-# a failure to delete it only warns and is tried again next time, the new one works
+# the action finished: the applications it replaced go, also those earlier runs that stopped left (setup.env;
+# the review of the Tier 3 MR, 2026-12-25: one kept at a time, an earlier one was forgotten). A failure to delete
+# one only warns and is tried again next time; without GITLAB_OWNER_TOKEN and a terminal to type it, they wait
+# for a later action, which does not stop this one after the restart
 retire_oauth_app() {
     NEW_APP=
-    [ -n "$RETIRE_APP" ] || return 0
-    owner_token
-    if oauth_helper delete "$RETIRE_GROUP" "$RETIRE_APP"; then
-        say "removed the previous GitLab OAuth application of the group $RETIRE_GROUP"
-        RETIRE_APP= RETIRE_GROUP=
-    else
-        say "warning: the previous GitLab OAuth application $RETIRE_APP of the group $RETIRE_GROUP was not removed" \
-            "(above): the next --upgrade tries again"
+    [ -n "$RETIRE_APPS" ] || return 0
+    if [ -z "${GITLAB_OWNER_TOKEN-}" ] && [ ! -t 0 ]; then
+        say "warning: the previous GitLab OAuth application(s) are not removed yet, as GITLAB_OWNER_TOKEN is not set:" \
+            "an upgrade with it removes them"
+        return 0
     fi
+    owner_token
+    left=
+    for entry in $RETIRE_APPS; do
+        if oauth_helper delete "${entry#*:}" "${entry%%:*}"; then
+            say "removed the previous GitLab OAuth application of the group ${entry#*:}"
+        else
+            say "warning: the previous GitLab OAuth application ${entry%%:*} of the group ${entry#*:} was not removed" \
+                "(above): the next --upgrade tries again"
+            left="${left:+$left }$entry"
+        fi
+    done
+    RETIRE_APPS=$left
 }
 
 # the action stopped once the platform step had begun: the service may already use the new application, so it
-# stays and setup.env records it, with the old one still to remove (the review of the Tier 3 MR, 2026-12-25: a
-# late failure deleted the application the restarted service used)
+# stays and setup.env records it, with the old ones still to remove (the review of the Tier 3 MR, 2026-12-25: a
+# late failure deleted the application the restarted service used); a move between the tiers records where it
+# came from, so that --upgrade again finishes it
 keep_oauth_app() {
+    [ -z "$CHANGED" ] || MOVE_FROM=$CURRENT
     save_settings
     NEW_APP=
-    say "the new GitLab OAuth application stays, as the service may already use it: run --upgrade again to finish;" \
-        "it removes the previous one"
+    if [ -n "$CHANGED" ]; then
+        say "the new GitLab OAuth application stays, as the service may already use it: run --upgrade again to" \
+            "finish the move to Tier $TIER"
+    else
+        say "the new GitLab OAuth application stays, as the service may already use it: run --upgrade again to" \
+            "finish; it removes the previous one"
+    fi
 }
 
 # the action failed: the application it made goes, and the settings file has the one in use again
@@ -475,8 +500,13 @@ choose_tier() {
 
 main() {
     load_settings
-    CURRENT=$TIER TIER=
+    SAVED_TIER=$TIER
+    CURRENT=${MOVE_FROM:-$TIER} TIER=
     parse "$@"
+    if [ -n "$MOVE_FROM" ]; then  # a stopped move: finish it, unless another tier is given
+        TIER=${TIER:-$SAVED_TIER}
+        [ "$TIER" != "$SAVED_TIER" ] || RESUMING=1
+    fi
     need docker $PLATFORM_COMMANDS
     choose_tier
     case $ACTION in install | upgrade) [ -z "$IMAGE" ] || pin_image ;; esac
@@ -507,9 +537,15 @@ main() {
         [ -f "$SETTINGS" ] || die "$SETTINGS is missing: run --install first"
         https_only
         [ "$TIER" = 2 ] || { choose_oauth_group; choose_agents; }
-        [ -z "$CHANGED" ] || { say "moving from Tier $CURRENT to Tier $TIER"; write_defaults replace; }
+        if [ -n "$RESUMING" ]; then  # its defaults.yaml is written already, the old one kept in defaults.yaml.bak
+            say "finishing the move from Tier $CURRENT to Tier $TIER"
+        elif [ -n "$CHANGED" ]; then
+            say "moving from Tier $CURRENT to Tier $TIER"
+            write_defaults replace
+        fi
         check_defaults
-        [ "$TIER" = 2 ] || [ -n "$CHANGED" ] || oauth_app "$DEFAULTS"  # agents or callback ports changed
+        # agents or callback ports changed (a move writes its defaults.yaml with the application)
+        [ "$TIER" = 2 ] || { [ -n "$CHANGED" ] && [ -z "$RESUMING" ]; } || oauth_app "$DEFAULTS"
         collect_secrets
         APPLYING=1
         platform_upgrade
@@ -519,6 +555,7 @@ main() {
         fi
         [ -z "$CHANGED" ] || [ "$CURRENT" = 2 ] || remove_oauth_app  # Tier 3's OAuth application: Tier 2 has none
         retire_oauth_app
+        MOVE_FROM=
         save_settings
         [ "$TIER" = 3 ] || webhooks add
         DONE="upgraded; the service runs as Tier $TIER" ;;
