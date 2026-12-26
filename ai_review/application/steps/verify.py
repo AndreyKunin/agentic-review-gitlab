@@ -5,8 +5,12 @@ rejected when its fingerprint is already tracked in the MR (a thread, a row, or 
 its line is not in the diff of the review range. A confirmed finding records the commit whose code it is
 about (``commit``: the head, the base for a removed line, the scanner's commit for a secret). An open finding
 whose file is gone is obsolete; one whose evidence (whitespace ignored) is still in the file is still
-present. Secret-detection findings are facts from the scanner and are confirmed as they are; an open one whose
-value now looks like a placeholder (``domain/placeholders.py``) is no longer raised (``placeholder``).
+present. Each of GitLab Secret Detection's matches (S1, S2, ...) goes to the verifier with the code around it,
+the value hidden as ``[REDACTED: <rule>]``: it judges by reasoning, in whatever language the code is written,
+whether the value is a real secret (user decision 2026-12-25: no word lists or patterns in the code). A
+real one is confirmed as critical; one it judges no real secret is not raised and counted
+(``placeholders``), and an open finding of an earlier review for it becomes ``placeholder``. Without a
+verdict (no answer, or the limit reached) a match is a real secret: a doubt never hides one.
 Binary-file findings (``prepare``) are facts too: an open one is still present while its file is binary at the
 head.
 
@@ -24,8 +28,9 @@ partial).
 """
 
 import asyncio
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from ai_review.application import prompts
 from ai_review.application.agent_loop import AgentLoopError
@@ -41,7 +46,7 @@ from ai_review.application.steps.model import (
     VerdictsSubmission,
     VerifyResult,
 )
-from ai_review.application.steps.prepare import BINARY_KEY, range_diff
+from ai_review.application.steps.prepare import BINARY_KEY, SECRET_SOURCE, range_diff
 from ai_review.domain.code import render, snippet
 from ai_review.domain.diff import FileDiff, estimate_tokens, split_diff
 from ai_review.domain.findings import Severity
@@ -96,6 +101,8 @@ class Item:
     text: str  # the description and the code around it
     candidate: FindingData | None = None
     open_finding: OpenFinding | None = None
+    secret: FindingData | None = None  # a Secret Detection match to judge: real, or no real secret
+    secret_open: OpenFinding | None = None  # the open finding an earlier review raised for it
 
     @property
     def tokens(self) -> int:
@@ -161,8 +168,9 @@ async def verify(
     candidates: Sequence[FindingData],
     secret_findings: Sequence[FindingData],
     tracked_ids: Collection[str],
-    placeholders: Mapping[str, str] | None = None,
 ) -> VerifyResult:
+    """``secret_findings``: the facts found by code, Secret Detection's matches (``SECRET_SOURCE``, judged by
+    the verifier) and binary files (confirmed as they are)."""
     review_range = ReviewRange(base=prepared.base_sha, head=prepared.head_sha)
     files: dict[str, FileDiff] = {}
     if prepared.changed_files:
@@ -228,12 +236,26 @@ async def verify(
             text = _describe(candidate) + await code(ref, candidate.file, candidate.line)
             items.append(Item(f"C{len(items) + 1}", candidate.file, text, candidate=candidate))
     rechecked: list[Recheck] = []
+    open_by_id = {f.id: f for f in prepared.open_findings}
+    scanned = list(dict.fromkeys(f for f in secret_findings if f.source == SECRET_SOURCE))
+    facts = [f for f in secret_findings if f.source != SECRET_SOURCE]
+    judged_secrets: set[str] = set()
+    for secret in scanned:
+        earlier = open_by_id.get(secret.id)
+        if secret.id in tracked_ids and earlier is None:
+            continue  # tracked and not open (accepted, fixed): nothing to judge
+        judged_secrets.add(secret.id)
+        ref = secret.commit or prepared.head_sha
+        try:
+            around = await code(ref, secret.file, secret.line, f"commit {ref[:12]}")
+        except Exception:  # a commit the workspace does not have: the head's
+            around = await code(prepared.head_sha, secret.file, secret.line)
+        label = f"S{sum(1 for i in items if i.secret is not None) + 1}"
+        items.append(Item(label, secret.file, _describe(secret) + around, secret=secret, secret_open=earlier))
     opens = 0
     for finding in prepared.open_findings:
-        if placeholders and finding.id in placeholders:
-            reason = f"the value looks like a placeholder: {placeholders[finding.id]}"
-            rechecked.append(Recheck(id=finding.id, status="placeholder", line=finding.line, reason=reason))
-            continue
+        if finding.id in judged_secrets:
+            continue  # judged with its match (S…)
         if finding.key == BINARY_KEY and await binary_at(prepared.head_sha, finding.file):
             rechecked.append(
                 Recheck(
@@ -267,9 +289,13 @@ async def verify(
     async def check(group: list[Item]) -> tuple[list[Item], VerdictsSubmission | None, UsageData, bool]:
         new = [i for i in group if i.candidate is not None]
         earlier = [i for i in group if i.open_finding is not None]
+        secrets = [i for i in group if i.secret is not None]
         message = ""
         if new:
             message += "## New findings to check\n" + "\n\n".join(f"### {i.label}\n{i.text}" for i in new)
+        if secrets:
+            message += ("\n\n" if message else "") + "## Secret Detection's matches to judge\n"
+            message += "\n\n".join(f"### {i.label}\n{i.text}" for i in secrets)
         if earlier:
             message += ("\n\n" if message else "") + "## Earlier findings to recheck\n"
             message += "\n\n".join(f"### {i.label}\n{i.text}" for i in earlier)
@@ -294,13 +320,33 @@ async def verify(
     confirmed: list[FindingData] = []
     unverified: list[str] = []
     unrechecked: list[str] = []
+    placeholders = 0
     usage = UsageData()
     for group, answer, used, limited in outcomes:
         usage += used
         verdicts = {v.id.strip(): v for v in answer.verdicts} if answer else {}
         answers = {r.id.strip(): r for r in answer.rechecks} if answer else {}
         for item in group:
-            if item.candidate is not None:
+            if item.secret is not None:
+                verdict = None if limited else verdicts.get(item.label)
+                real = verdict is None or verdict.verdict == "confirmed"  # a doubt never hides a secret
+                if item.secret_open is not None:
+                    status: Literal["still_present", "placeholder"] = (
+                        "still_present" if real else "placeholder"
+                    )
+                    why = verdict.reason.strip() if verdict else "Secret Detection still reports it"
+                    rechecked.append(
+                        Recheck(id=item.secret.id, status=status, line=item.secret.line, reason=why)
+                    )
+                elif real:
+                    confirmed.append(item.secret)
+                else:
+                    placeholders += 1
+                    assert verdict is not None
+                    rejected.append(
+                        Rejection(id=item.secret.id, reason=f"no real secret: {verdict.reason.strip()}")
+                    )
+            elif item.candidate is not None:
                 verdict = verdicts.get(item.label)
                 if limited:
                     unverified.append(item.candidate.id)
@@ -339,7 +385,7 @@ async def verify(
     order = {f.id: n for n, f in enumerate(prepared.open_findings)}
     rechecked.sort(key=lambda r: order.get(r.id, 0))
     known = set(tracked_ids) | {c.id for c in confirmed}
-    confirmed += [s for s in secret_findings if s.id not in known]
+    confirmed += [s for s in facts if s.id not in known]
     confirmed = [
         c if c.commit else c.model_copy(
             update={"commit": prepared.head_sha if c.side == "new" else prepared.base_of(c.file)}
@@ -353,4 +399,5 @@ async def verify(
         usage=usage,
         unverified=tuple(unverified),
         unrechecked=tuple(unrechecked),
+        placeholders=placeholders,
     )

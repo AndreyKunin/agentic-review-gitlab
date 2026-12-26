@@ -69,6 +69,7 @@ if name == "docker" and args[:2] == ["image", "inspect"]:
 if name == "docker":
     log()
     if args[:1] == [os.environ.get("STUB_FAIL")]: sys.exit(1)  # a docker command that fails by itself
+    if os.environ.get("STUB_FAIL_ARG") in args: sys.exit(1)  # e.g. "exec": after compose up restarted it
     if args[:2] == ["compose", "version"] or "version" in args[:1]: print("v2")
     if "exec" in args: print("secrets ok")
     sys.exit(0)
@@ -526,23 +527,40 @@ def test_f_t3_inst_a_changed_oauth_group_moves_the_application(owned: Harness, s
     assert apps("t3new") == [] and apps() == []
 
 
-def test_f_t3_inst_a_failed_upgrade_keeps_the_application_in_use(owned: Harness, stubs: Path) -> None:
-    """The review of the Tier 3 MR, 2026-12-25: the application in use was deleted before the new one was
-    made, so a failure later in the upgrade left the running service with a deleted application. The new one
-    is made first, the old one deleted once the upgrade finished; a failed upgrade deletes the new one and
-    leaves the old one and its client id in defaults.yaml."""
-    run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
-    (first,) = apps()
+def _edit_ports() -> None:
     edited = re.sub(r"callback_ports: \[[^]]*\]", "callback_ports: [40001, 40002]",
                     (CONFIG / "defaults.yaml").read_text())  # fmt: skip
     (CONFIG / "defaults.yaml").write_text(edited)
-    broken = run(stubs, "setup-compose.sh", "--upgrade", STUB_FAIL="compose", **OWNER)
+
+
+def test_f_t3_inst_a_run_that_stops_before_the_service_is_changed_deletes_the_new_application(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the application in use was deleted before the new one was
+    made. The new one is made first; a run that stops before the platform step deletes it again."""
+    stopped = run(stubs, "setup-compose.sh", *TIER3, **OWNER)  # no GITLAB_API_TOKEN, no terminal
+    assert stopped.returncode == 2 and "GITLAB_API_TOKEN is required" in stopped.stderr
+    assert apps() == []
+
+
+def test_f_t3_inst_a_run_that_stops_after_the_service_was_changed_keeps_the_new_application(
+    owned: Harness, stubs: Path
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: a failure after the restart deleted the new application that
+    the restarted service already used, so nobody could sign in. Once the platform step has begun, the new
+    one stays, setup.env records it and the old one to remove, and the next --upgrade removes the old one."""
+    run(stubs, "setup-compose.sh", *TIER3, GITLAB_API_TOKEN="glpat-bot", **OWNER)
+    (first,) = apps()
+    _edit_ports()
+    broken = run(stubs, "setup-compose.sh", "--upgrade", STUB_FAIL_ARG="exec", **OWNER)
     assert broken.returncode != 0
-    assert apps() == [first] and client_id() == first["application_id"]
+    second = next(a for a in apps() if a["id"] != first["id"])
+    assert {a["id"] for a in apps()} == {first["id"], second["id"]}
+    assert client_id() == second["application_id"]  # what the restarted service uses
+    assert "run --upgrade again" in broken.stderr
     fixed = run(stubs, "setup-compose.sh", "--upgrade", **OWNER)
     assert fixed.returncode == 0, fixed.stderr
-    (second,) = apps()
-    assert second["id"] != first["id"] and client_id() == second["application_id"]
+    assert apps() == [second] and client_id() == second["application_id"]
 
 
 class _Service(http.server.BaseHTTPRequestHandler):

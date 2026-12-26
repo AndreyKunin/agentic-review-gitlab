@@ -5,6 +5,8 @@ import dataclasses
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.application.budget_guard import ReviewLimitReached
@@ -16,7 +18,7 @@ from ai_review.application.steps.model import (
     PreparedReview,
     ScopeResult,
 )
-from ai_review.application.steps.prepare import prepare
+from ai_review.application.steps.prepare import SECRET_SOURCE, prepare
 from ai_review.application.steps.verify import Item, groups, merge_duplicates, verify
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.fingerprints import FindingId
@@ -96,15 +98,8 @@ def test_duplicates_keep_the_highest_severity_and_first_source() -> None:
 
 
 async def _verify(context: Any, prepared: PreparedReview, candidates: list[FindingData], **options: Any):  # type: ignore[no-untyped-def]
-    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set(), "placeholders": None} | options
-    return await verify(
-        context,
-        prepared,
-        candidates,
-        values["secret_findings"],
-        values["tracked_ids"],
-        values["placeholders"],
-    )
+    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set()} | options
+    return await verify(context, prepared, candidates, values["secret_findings"], values["tracked_ids"])
 
 
 def verdicts(*items: tuple[str, str, str, str], rechecks: list[dict[str, Any]] | None = None) -> Any:
@@ -260,24 +255,66 @@ async def test_a_group_over_the_review_limit_leaves_its_findings_unverified(
     assert outcome.confirmed == () and outcome.rejected == ()
 
 
-async def test_secret_findings_skip_the_verifier(make_context: MakeContext, repo: Path) -> None:
+def _match(file: str, evidence: str) -> FindingData:
+    """A Secret Detection match, as prepare makes it."""
+    return data(file=file, line=2, category="secret", title="Secret in the code: AWS", evidence=evidence,
+                severity="critical", source=SECRET_SOURCE)  # fmt: skip
+
+
+async def test_the_verifier_judges_each_secret_detection_match_by_reasoning(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """User decision 2026-12-25: no word lists or patterns decide whether a match is a placeholder; the
+    verifier judges each one from the code around it, its value hidden. A real one is confirmed as
+    critical, one judged no real secret is not raised and counted; a match tracked and not open is not
+    judged."""
     prepared = await _prepared(repo)
-    secret = data(
-        file="services/pipeline/config.py",
-        line=None,
-        category="secret",
-        title="Secret",
-        evidence="AWS in config",
+    real = _match("services/pipeline/db.py", "AWS in services/pipeline/db.py line 2")
+    fake = _match("services/pipeline/routes/exports.py", "AWS in services/pipeline/routes/exports.py line 2")
+    known = _match("services/pipeline/other.py", "known")
+    adapter = ScriptedAdapter(
+        verdicts(
+            ("S1", "confirmed", "low", "a live key"), ("S2", "rejected", "low", "a test fixture's value")
+        )
     )
-    known = data(
-        file="services/pipeline/other.py", line=None, category="secret", title="Known", evidence="known"
+    outcome = await _verify(
+        _with_scope(make_context(adapter), prepared), prepared, [],
+        secret_findings=[real, fake, known], tracked_ids={known.id},
+    )  # fmt: skip
+    assert [(f.id, f.severity) for f in outcome.confirmed] == [(real.id, "critical")]  # its own severity
+    assert outcome.placeholders == 1
+    assert [(r.id, r.reason) for r in outcome.rejected] == [
+        (fake.id, "no real secret: a test fixture's value")
+    ]
+    (request,) = adapter.requests
+    text = request.messages[0].text
+    assert (
+        "## Secret Detection's matches to judge\n### S1" in text and "### S2" in text and "known" not in text
+    )
+    assert "judge it from the code around it" in request.system
+
+
+async def test_a_match_without_a_verdict_is_a_real_secret(make_context: MakeContext, repo: Path) -> None:
+    """A doubt never hides a secret: no answer from the verifier confirms the match."""
+    prepared = await _prepared(repo)
+    real = _match("services/pipeline/db.py", "AWS in services/pipeline/db.py line 2")
+    adapter = ScriptedAdapter(result(TextPart("..."), stop="refused"))
+    outcome = await _verify(
+        _with_scope(make_context(adapter), prepared), prepared, [], secret_findings=[real]
+    )
+    assert [f.id for f in outcome.confirmed] == [real.id] and outcome.placeholders == 0
+
+
+async def test_binary_findings_skip_the_verifier(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    binary = data(
+        file="assets/logo.png", line=None, category="binary", title="Binary", evidence="binary file"
     )
     adapter = ScriptedAdapter(verdicts())
     outcome = await _verify(
-        _with_scope(make_context(adapter), prepared), prepared, [], secret_findings=[secret, known],
-        tracked_ids={known.id},
-    )  # fmt: skip
-    assert [f.id for f in outcome.confirmed] == [secret.id] and adapter.requests == []
+        _with_scope(make_context(adapter), prepared), prepared, [], secret_findings=[binary]
+    )
+    assert [f.id for f in outcome.confirmed] == [binary.id] and adapter.requests == []
 
 
 def _open(file: str, evidence: str, line: int | None = 2) -> OpenFinding:
@@ -377,29 +414,23 @@ async def test_a_recheck_on_the_commit_it_was_raised_on_shows_the_code_once(
     assert sent.count("\nCode ") == 1 and "Code (head):\n" in sent
 
 
-async def test_an_open_secret_that_now_looks_like_a_placeholder_is_resolved_by_code(
-    make_context: MakeContext, repo: Path
+@pytest.mark.parametrize(("verdict", "status"), [("rejected", "placeholder"), ("confirmed", "still_present")])
+async def test_an_open_secret_is_rechecked_by_the_verifiers_judgment_of_its_match(
+    make_context: MakeContext, repo: Path, verdict: str, status: str
 ) -> None:
+    """An open secret finding whose match Secret Detection still reports is judged with it (S1): judged no
+    real secret, it is resolved as ``placeholder`` with the verifier's reason; otherwise it stays open."""
     prepared = await _prepared(repo)
-    secret = _open(
-        "services/pipeline/db.py", "AWS access token in services/pipeline/db.py line 2, commit abc"
-    )
-    other = _open("services/pipeline/db.py", "still another secret").model_copy(update={"id": "F-0000000d"})
-    prepared = prepared.model_copy(update={"open_findings": (secret, other)})
-    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    match = _match("services/pipeline/db.py", "AWS in services/pipeline/db.py line 2")
+    earlier = _open("services/pipeline/db.py", match.evidence).model_copy(update={"id": match.id})
+    prepared = prepared.model_copy(update={"open_findings": (earlier,)})
+    adapter = ScriptedAdapter(verdicts(("S1", verdict, "low", "the reason")))
     outcome = await _verify(
         _with_scope(make_context(adapter), prepared), prepared, [],
-        placeholders={secret.id: "the value contains 'EXAMPLE'"},
+        secret_findings=[match], tracked_ids={match.id},
     )  # fmt: skip
-    assert {r.id: (r.status, r.reason) for r in outcome.rechecked} == {
-        secret.id: ("placeholder", "the value looks like a placeholder: the value contains 'EXAMPLE'"),
-        other.id: ("still_present", "r"),
-    }
-    (request,) = adapter.requests  # only the other finding went to the model
-    assert (
-        "still another secret" in request.messages[0].text
-        and "AWS access token" not in request.messages[0].text
-    )
+    assert [(r.id, r.status, r.reason) for r in outcome.rechecked] == [(match.id, status, "the reason")]
+    assert outcome.confirmed == () and "### O1" not in adapter.requests[0].messages[0].text
 
 
 async def test_a_failed_recheck_keeps_the_finding_open(make_context: MakeContext, repo: Path) -> None:

@@ -618,7 +618,7 @@ With `--install --tier 3`, the setup script performs seven actions:
 6. Saves non-secret flags to `/opt/ai-review/setup.env` so later `--upgrade`, `--verify`, `--agent-pack`, and `--uninstall` runs reuse them automatically.
 7. Ends with `done: Tier 3 installed; the service runs`, or with `stopped: --install did not finish` after the error that stopped it.
 
-Later, `--upgrade` creates the application again when its sign-in addresses change—another list of `--agents`, or a changed `local_reviews.mcp.callback_ports`—because GitLab cannot change them in place, and when you give another `--oauth-group`, which moves it to that group. The new application has a new ID: the script writes it into `defaults.yaml` and tells you to write the agent packs again. The old application is removed only after the upgrade has finished; if the upgrade stops, the script removes the new one instead, and the old one keeps working.
+Later, `--upgrade` creates the application again when its sign-in addresses change—another list of `--agents`, or a changed `local_reviews.mcp.callback_ports`—because GitLab cannot change them in place, and when you give another `--oauth-group`, which moves it to that group. The new application has a new ID: the script writes it into `defaults.yaml` and tells you to write the agent packs again. The old application is removed only after the upgrade has finished. If the upgrade stops before the service is restarted, the script removes the new application again and the old one keeps working. If it stops later, the restarted service may already use the new one: the script keeps it and says so; run `--upgrade` again to finish, which removes the old one.
 
 **Secrets input:** Export secrets as environment variables rather than passing them on the command line; any unset required secret is prompted interactively without echoing input:
 
@@ -1139,7 +1139,7 @@ The setup script writes `/opt/ai-review/defaults.yaml` from the image's Tier 3 t
 | `local_reviews.per_person_per_hour` | `10` | Requests of one person in one hour; more get `429` |
 | `local_reviews.mcp.gitlab_client_id` | written by the setup script | The ID of the GitLab OAuth application the script created. Not a secret; do not change it |
 | `local_reviews.mcp.gitlab_public_url` | not set | GitLab's address as the developers reach it—GitLab's `external_url`, without a path. Needed only when the service reaches GitLab at another address (`GITLAB_URL`): an internal name or IP address, a cluster service name, or a container on GitLab's own machine. Not set: the agents sign in at `GITLAB_URL`, which then must be the developers' address too |
-| `local_reviews.mcp.min_skill_version` | `1` | An agent pack older than this is told to update |
+| `local_reviews.mcp.min_skill_version` | `2` | An agent pack older than this is told to update. Version 2 is the first whose findings say whether they are about a secret: an installation upgraded from an earlier 1.1.0 build keeps `1` in its `defaults.yaml`; set `2` and write the agent packs again (`--agent-pack`) |
 | `local_reviews.mcp.callback_ports` | `[33419, 33420, 33421]` | The sign-in's callback port, then spares, for Claude Code, Gemini CLI and Kiro. After a change, `--upgrade` creates the GitLab OAuth application again; then write the agent packs again |
 
 The other settings of the file:

@@ -211,19 +211,11 @@ def test_publish_counts_new_threads_and_replies() -> None:
     )
 
 
-def test_prepare_counts_the_placeholder_secrets_the_note_no_longer_lists() -> None:
-    from ai_review.application.steps.model import SecretLocation
-
-    secrets = (
-        SecretLocation(
-            rule="AWS", file="a.py", line=1, commit=None, placeholder="the value contains 'EXAMPLE'"
-        ),
-        SecretLocation(rule="AWS", file="a.py", line=2, commit=None, placeholder="a sequential run"),
-        SecretLocation(rule="GitLab", file="a.py", line=3, commit=None),  # a real one: a finding instead
-    )
-    assert progress.prepare_line(_prepared(secrets=secrets)) == (
-        "prepare — 2 changed files, +15 -2 lines; placeholder secrets not raised: 2"
-    )
+def test_verify_counts_the_matches_it_judged_no_real_secret_which_the_note_does_not_list() -> None:
+    """The verifier decides it by reasoning, the value hidden (user decision 2026-12-25); prepare decides
+    nothing about a secret any more."""
+    assert "; placeholder secrets not raised: 2;" in progress.verify_line(_verified(placeholders=2))
+    assert "placeholder" not in progress.verify_line(_verified())
 
 
 def test_cached_input_is_shown_when_there_is_some() -> None:

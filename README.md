@@ -90,7 +90,7 @@ The summary note tracks only open issues. Once a finding is fixed or accepted, i
 |↩️ The reason given does not hold. …	|Your explanation was weighed and rejected, with an explanation of why	|Stays open|
 |↩️ Reopened: the reason given does not hold. …	|Same as above, for a thread you resolved	|Reopened|
 |↩️ Reopened: please reply why this finding needs no fix, then resolve the thread. …	|You resolved the thread without posting a reason	|Reopened|
-|✅ Not raised any more: …	|A Secret Detection finding whose value now looks like a placeholder|Resolved|
+|✅ Not raised any more: …	|A Secret Detection finding the verifier now judges no real secret|Resolved|
 
 For a step-by-step walkthrough from opening an MR to merging, see [Using AI Code Review in merge requests](#using-ai-code-review-in-merge-requests).
 
@@ -236,7 +236,7 @@ flowchart TB
   outcome -->|"clear, or gate.mode: advisory /<br/>fork / comment command"| pass
 ```
 
-0. **Prepare (code only):** Determines the review range—from where the MR branch diverged from the target branch up to the latest commit on the first review, or from the last reviewed commit to the latest commit on subsequent reviews. Files modified solely because the target branch was merged into the MR are left out because they belong to someone else's already-reviewed change. It removes files matching the project's `ignore` list, loads open findings from earlier runs, and reads GitLab Secret Detection's report from the same pipeline. Every detected real secret is replaced across all model inputs with [REDACTED: `<rule>`] and raised as its own critical finding; obvious placeholders (such as `EXAMPLE_KEY_123456`) are not raised. Any added or changed binary file also becomes a critical finding because neither a human nor a model can review a binary diff. If Secret Detection ran but its report is unreadable, the review aborts before calling the model so code is never sent unscanned.
+0. **Prepare (code only):** Determines the review range—from where the MR branch diverged from the target branch up to the latest commit on the first review, or from the last reviewed commit to the latest commit on subsequent reviews. Files modified solely because the target branch was merged into the MR are left out because they belong to someone else's already-reviewed change. It removes files matching the project's `ignore` list, loads open findings from earlier runs, and reads GitLab Secret Detection's report from the same pipeline. Every detected real secret is replaced across all model inputs with [REDACTED: `<rule>`] and handed to the verify step, where the model judges from the code around it (the value hidden) whether it is a real secret; a real one is raised as its own critical finding. Any added or changed binary file also becomes a critical finding because neither a human nor a model can review a binary diff. If Secret Detection ran but its report is unreadable, the review aborts before calling the model so code is never sent unscanned.
 
 1. **Filter and compress (code only):** Shrinks noise and compacts diffs so the model can see the entire change at once ([Diff compression](#diff-compression)).
 
@@ -746,11 +746,11 @@ ai-review: done in 3m12s — 64.6k input (33.7k cached), 3.1k output tokens in a
 ai-review: re_review — ❌ 1 blocking issue — pipeline failed (gate.mode: blocking, gate.fail_on: high)
 ```
 
-- **prepare**: Files changed in the review range (whole MR, commits since last review, or last review's commits again), target-branch merge-only files excluded, open findings queued for recheck, and placeholder secrets suppressed.
+- **prepare**: Files changed in the review range (whole MR, commits since last review, or last review's commits again), target-branch merge-only files excluded, and open findings queued for recheck.
 - **filter**: Files sent to the model versus noise excluded (lock files, generated/minified files, etc.).
 - **triage**: Files slated for close reading versus trivial files skipped.
 - **review**: Candidate findings, model calls, helper investigations, plus "stopped early" or "not read" notices if a limit was hit.
-- **verify**: Confirmed vs. rejected candidates, and updated outcomes for earlier findings (still `present`, `fixed`, `obsolete`, or `placeholder`).
+- **verify**: Confirmed vs. rejected candidates, Secret Detection matches judged no real secret (`placeholder secrets not raised: N`), and updated outcomes for earlier findings (still `present`, `fixed`, `obsolete`, or `placeholder`).
 - **replies**: Threads with new human replies or resolutions and whether reasons held (shown only when applicable).
 - **publish**: New threads opened, existing threads answered (`fixed`, `obsolete`, `reappeared`, `placeholder`, `accepted`, `reopened`, or `answered`), and `summary updated` or `nothing open, so no summary note`.
 - **done**: Total duration and token counts (one token ≈ four characters).
@@ -824,9 +824,9 @@ If a later commit reintroduces a problem previously marked fixed, the reviewer r
 
 GitLab Secret Detection flags values shaped like keys or passwords. AI Code Review turns each real match into a **critical finding** naming the file, line, and rule without ever sending the secret value to the model. Remove the secret from your code and **rotate it immediately**—because it entered Git history, treat it as leaked.
 
-In Tier 3, the developer's agent looks for secrets itself and reports each one as a **critical finding**. Its thread shows only where the secret is and the advice to remove and rotate it: the service posts and stores nothing the agent wrote about it. The service also refuses any other finding that quotes a well-known credential that does not look like test data (by the same rules as in Tier 2, below), such as a GitLab, GitHub, AWS, Anthropic, OpenAI, Google or Slack token, a private key, or a URL with a password in it, so the agent reports it as a secret. A secret without such a shape, such as a password on its own, is masked only when the agent reports it as a secret: under a category that names one, such as `secret`, `database-password` or `connection-string`.
+In Tier 3, the developer's agent looks for secrets itself, in a step of its own after the review, and reports each one as a **critical finding** that it marks as a secret. It decides by reasoning about each value and what the code does with it, in whatever language the code is written, not by names, keywords or shapes. Its thread shows only where the secret is and the advice to remove and rotate it: the service posts and stores nothing the agent wrote about it. The service itself looks for no words or patterns: what the agent marks as a secret is masked, and the agent is told never to write a secret's value anywhere else in its result.
 
-Obvious placeholder values are suppressed automatically when they contain markers like `EXAMPLE`, `FAKE`, `DUMMY`, or `TEST`, a run of six sequential or repeated characters (`ABCDEF`, `123456`, `XXXXXX`), a pattern repeated three times (`SECRETSECRETSECRET`), or an inline marker on the line (`# a fake token, placeholder, not a real key`). Suppressed placeholders are counted in the job log (`placeholder secrets not raised: 2`) and omitted from the MR. If real test data does not match those heuristics, reply in its thread as in C..
+Each match goes to the verifier with the code around it, its value still hidden as [REDACTED: `<rule>`]. The model judges by reasoning, in whatever language the code and its comments are written, whether the value is a real secret or plainly grants no access: an example in documentation, test data, or a value the code or a comment marks as fake. A match it judges no real secret is not raised; it is counted in the job log (`placeholder secrets not raised: 2`) and omitted from the MR. A match it gives no verdict for is raised: a doubt never hides a secret. If the model takes real test data for a secret, reply in its thread as in C..
 
 #### I. Binary files in the change
 
@@ -978,7 +978,7 @@ Tier 3 does not fail pipelines. If your project or group switched on GitLab's me
 | The job passes, but there are no threads | Nothing was found at or above `review.severity_threshold`, or only findings that fit in the summary note | Nothing to do. Lower `review.severity_threshold` to see more |
 | The summary note disappeared | Nothing is open any more: the reviewer deletes it on purpose | Nothing |
 | The pipeline fails on a binary file | A binary file is a critical finding: nobody can review it | If it belongs there, reply why in its thread and resolve it ([I](#i-binary-files-in-the-change)) |
-| The pipeline fails on a secret that is test data | It does not look like a placeholder | Reply in its thread that it is test data and resolve it ([H](#h-secrets-in-the-change)) |
+| The pipeline fails on a secret that is test data | The model could not tell from the code around it that the value is test data | Reply in its thread that it is test data and resolve it ([H](#h-secrets-in-the-change)) |
 | I replied why, but the pipeline still fails | Replies are judged at the next review | Rerun the `ai-review` job ([C](#c-disputing-a-finding-or-accepting-a-risk)) |
 | The thread I resolved was reopened | No reason was given, or the reason did not hold | Reply with a reason; if you still disagree after the reviewer's answer, resolve it again ([C](#c-disputing-a-finding-or-accepting-a-risk), [D](#d-resolving-a-thread-without-a-reply)) |
 | A thread marked fixed was reopened, "⚠️ Reappeared" | A later commit brought the problem back | Fix it again ([G](#g-reintroducing-a-fixed-problem)) |

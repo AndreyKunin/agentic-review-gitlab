@@ -20,7 +20,7 @@ from ai_review.application.local_review import Brief
 from tests.functional.harness import DEV_TOKEN, GITLAB, SERVICE, Harness, Mr
 from tests.unit.engine.test_engine_with_emu import SCENARIO
 
-SKILL = 1  # the template's min_skill_version
+SKILL = 2  # the template's min_skill_version
 
 
 @pytest.fixture

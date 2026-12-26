@@ -34,6 +34,7 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict
 
 from ai_review.application.local_review import (
+    LocalFinding,
     LocalResult,
     LocalReviewRefused,
     discussion_fingerprint,
@@ -56,7 +57,6 @@ from ai_review.application.steps.model import (
 from ai_review.application.steps.publish import NoteAttribution, PublishOutcome, publish
 from ai_review.application.steps.replies import people_replies, to_judge
 from ai_review.application.threads import ThreadRules
-from ai_review.domain.credentials import names_a_secret
 from ai_review.domain.findings import FindingState, Severity
 from ai_review.domain.fingerprints import normalise_evidence
 from ai_review.domain.review_state import Requester, ReviewState
@@ -68,6 +68,9 @@ SOURCE = "local review"  # FindingData.source of a finding the developer's agent
 AGENT_CHARS = 100  # the agent's and the model's names, as the visible line shows them
 
 # A secret the agent found is posted with these texts only (``masked``)
+SECRET_KEY = (
+    "secret"  # the category the service gives a masked finding: its key, as Tier 2's secret findings'
+)
 SECRET_TITLE = "A secret in the code"
 SECRET_EXPLANATION = (
     "The reviewing agent found a secret here: a key, a token, a password or a connection string. It is not "
@@ -292,18 +295,20 @@ def engine_result(
     )
 
 
-def masked(submitted: CandidateSubmission, signer: Signer) -> CandidateSubmission:
-    """A finding whose category names a secret (``secret``, ``secrets``, ``hardcoded-password``…;
-    ``credentials.names_a_secret``) with nothing the agent wrote (tier-3 §4.7, rule SEC-3): its value
-    may be in any text, and a note keeps it and goes out in GitLab's emails. The evidence becomes a tag
-    signed with the installation's key, so the same secret keeps its finding and no one without the key can
-    test guesses of it against the note. File, line, side and severity stay. Other findings are unchanged."""
-    if not names_a_secret(submitted.category):
-        return submitted
+def masked(submitted: LocalFinding, signer: Signer) -> CandidateSubmission:
+    """A finding the agent marked as a secret (``secret: true``, decided by its reasoning; user decision
+    2026-12-25: no word lists or patterns in the service) with nothing the agent wrote (tier-3 §4.7, rule
+    SEC-3): its value may be in any text, and a note keeps it and goes out in GitLab's emails. Its category
+    becomes ``secret`` (``SECRET_KEY``), by which its thread's judgments get a fixed text. The evidence
+    becomes a tag signed with the installation's key, so the same secret keeps its finding and no one without
+    the key can test guesses of it against the note. File, line, side and severity stay. Other findings are
+    unchanged but for the flag."""
+    if not submitted.secret:
+        return CandidateSubmission(**submitted.model_dump(exclude={"secret"}))
     tag = signer.sign(Purpose.SECRET, submitted.file, normalise_evidence(submitted.evidence))
     return CandidateSubmission(
         severity=submitted.severity,
-        category="secret",
+        category=SECRET_KEY,
         file=submitted.file,
         line=submitted.line,
         side=submitted.side,
@@ -340,7 +345,7 @@ def judgments(
             else "disputed"
         )
         # the agent reads a secret's value and may quote it: a secret's thread gets a fixed text (rule SEC-3)
-        reason = SECRET_REASONS[outcome] if names_a_secret(tracked.key) else judgment.reason.strip()
+        reason = SECRET_REASONS[outcome] if tracked.key == SECRET_KEY else judgment.reason.strip()
         decided.append(ReplyJudgment(id=finding_id, outcome=outcome, reason=reason))
     return tuple(decided)
 

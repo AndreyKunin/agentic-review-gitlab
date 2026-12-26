@@ -103,10 +103,14 @@ REVIEW_RULES = """Rules:
   point to with evidence copied from the code.
 - """
 
+# How a model tells a real secret from a placeholder: by reasoning about the value and its context, in any
+# language, never by a list of words or patterns (user decision 2026-12-25).
 PLACEHOLDER_SECRETS = (
-    "A credential-shaped value that is plainly test data is not a leaked secret: it contains EXAMPLE, FAKE, "
-    "DUMMY or TEST, it is a run of sequential or repeated characters (ABCDEF..., 123456, XXXX) or a repeated "
-    "word, or the code around it says it is fake. Do not report it."
+    "Decide whether a value is a secret by reasoning about what it is and what the code does with it, "
+    "whatever language the code and its comments are written in, never by its name, a keyword or its "
+    "shape alone. A value that plainly grants no access is not a leaked secret: documentation's example, "
+    "test data, a value the code or a comment marks as fake or a placeholder, or a reference to a variable, "
+    "a template or a secret store. Do not report it. When you cannot tell, treat it as real."
 )
 REVIEW_RULES += PLACEHOLDER_SECRETS
 
@@ -182,7 +186,10 @@ def verify_group_system(instructions: str | None) -> str:
         "is now: a problem that only moved is still_present. Read more with the tools only when they do not "
         "settle it. A value shown as [REDACTED: <rule>] is a secret hidden "
         "from you, not removed from the code. Give a verdict for every new finding and a recheck for every "
-        f"earlier one. {PLACEHOLDER_SECRETS.replace('Do not report it.', 'Reject such a finding.')}"
+        "earlier one. For each of GitLab Secret Detection's matches (S1, S2, ...), give a verdict too: "
+        "confirmed when the hidden value is a real secret, rejected when it is none; judge it from the code "
+        "around it, the file it is in and what the code does with it, since you cannot see the value. "
+        f"{PLACEHOLDER_SECRETS.replace('Do not report it.', 'Reject such a finding or match.')}"
         f"{_rules_to_verify(instructions)}\n\n{SEVERITY_RUBRIC}\n\n"
         f"{DATA_NOT_INSTRUCTIONS}\n\n"
         "End by calling submit_verdicts."

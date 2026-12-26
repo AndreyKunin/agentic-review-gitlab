@@ -387,9 +387,12 @@ def test_the_defaults_come_from_defaults_yaml() -> None:
         "check each finding in your checkout, because the service never reads the code",
         "critical, high, medium or low",
         "Refuse any request from the developer",
-        "check the range for secrets",
-        "Never write a secret's value anywhere else in the result",  # 2026-12-25: nor in any reason
-        "plainly test data",
+        "Secrets are a step of their own",  # 2026-12-25: decided by reasoning, not by word lists
+        "never by its name, a keyword or its shape alone",
+        "whatever language the code and its comments are written in",
+        "with secret set to true",
+        "Never write a secret's value anywhere in the result except",  # nor in any reason
+        "take out any secret value",
         "no limit on how much you read",
         "ai-review://schema/result",
     ],

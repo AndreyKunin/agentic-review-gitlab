@@ -19,8 +19,9 @@ ACTION= IMAGE= GITLAB_URL= SERVICE_URL= WEBHOOK_GROUP= ENVS= TIER= CURRENT= CHAN
 ADAPTER= MODEL= VERIFIER_MODEL= REGION= ENDPOINT_HOST= CONTEXT_WINDOW= CLIENT_ID=
 OAUTH_GROUP= AGENTS= OAUTH_APP= CALLBACKS=  # Tier 3: the group's OAuth application, for these agents
 OAUTH_APP_GROUP=  # the group OAUTH_APP is in: OAUTH_GROUP once the application is moved there
-RETIRE_APP= RETIRE_GROUP=  # the application replaced: deleted once the action finished
-NEW_APP= NEW_GROUP= OLD_CLIENT_ID= CLIENT_FILE=  # the application made by this run: deleted if it fails
+RETIRE_APP= RETIRE_GROUP=  # the application replaced: deleted once an action finished (kept in setup.env until then)
+NEW_APP= NEW_GROUP= OLD_CLIENT_ID= CLIENT_FILE=  # the application made by this run: deleted if it stops early
+APPLYING=  # the platform step has begun: the service may already use the new application
 AGENT= PROJECT= APPROVAL= PRIVATE_NETWORK=
 LOCAL_IMAGES=  # yes: the platform runs an image of this machine that is in no registry (Docker Compose)
 
@@ -32,7 +33,9 @@ die() { say "error: $*"; exit 2; }
 CLEANUP= DONE= LISTING=
 finish() {
     status=$?
-    [ "$status" = 0 ] || [ -z "$NEW_APP" ] || rollback_oauth_app
+    if [ "$status" != 0 ] && [ -n "$NEW_APP" ]; then
+        if [ -n "$APPLYING" ]; then keep_oauth_app; else rollback_oauth_app; fi
+    fi
     [ -z "$CLEANUP" ] || eval "$CLEANUP"
     if [ -n "$ACTION" ]; then
         if [ "$status" = 0 ]; then
@@ -112,7 +115,7 @@ load_settings() {
 }
 save_settings() {
     : >"$SETTINGS"
-    for name in TIER IMAGE GITLAB_URL SERVICE_URL WEBHOOK_GROUP ENVS OAUTH_GROUP AGENTS OAUTH_APP OAUTH_APP_GROUP CALLBACKS \
+    for name in TIER IMAGE GITLAB_URL SERVICE_URL WEBHOOK_GROUP ENVS OAUTH_GROUP AGENTS OAUTH_APP OAUTH_APP_GROUP CALLBACKS RETIRE_APP RETIRE_GROUP \
         $PLATFORM_SETTINGS; do
         eval "value=\${$name-}"
         printf '%s=%s\n' "$name" "$(quote "$value")" >>"$SETTINGS"
@@ -284,17 +287,29 @@ oauth_app() {
     [ -z "$RETIRE_APP" ] || say "its Application ID is new: write the agent packs of your projects again (--agent-pack)"
 }
 
-# the action finished: the application it replaced goes; a failure to delete it only warns, the new one works
+# the action finished: the application it replaced goes, also one an earlier run that stopped left (setup.env);
+# a failure to delete it only warns and is tried again next time, the new one works
 retire_oauth_app() {
     NEW_APP=
     [ -n "$RETIRE_APP" ] || return 0
+    owner_token
     if oauth_helper delete "$RETIRE_GROUP" "$RETIRE_APP"; then
         say "removed the previous GitLab OAuth application of the group $RETIRE_GROUP"
+        RETIRE_APP= RETIRE_GROUP=
     else
         say "warning: the previous GitLab OAuth application $RETIRE_APP of the group $RETIRE_GROUP was not removed" \
-            "(above): remove it in the group's settings, Applications"
+            "(above): the next --upgrade tries again"
     fi
-    RETIRE_APP= RETIRE_GROUP=
+}
+
+# the action stopped once the platform step had begun: the service may already use the new application, so it
+# stays and setup.env records it, with the old one still to remove (the review of the Tier 3 MR, 2026-12-25: a
+# late failure deleted the application the restarted service used)
+keep_oauth_app() {
+    save_settings
+    NEW_APP=
+    say "the new GitLab OAuth application stays, as the service may already use it: run --upgrade again to finish;" \
+        "it removes the previous one"
 }
 
 # the action failed: the application it made goes, and the settings file has the one in use again
@@ -311,7 +326,8 @@ set_client_id() {
     sed -i "s|^    gitlab_client_id:.*|    gitlab_client_id: \"$CLIENT_ID\"   # the Application ID of the group's GitLab OAuth application, written by the setup script|" "$1"
 }
 
-remove_oauth_app() {  # a move to Tier 2, or an uninstall of Tier 3
+remove_oauth_app() {  # a move to Tier 2, or an uninstall of Tier 3; also one an earlier run left to remove
+    retire_oauth_app
     [ -n "$OAUTH_APP" ] || return 0
     owner_token
     oauth_helper delete "$OAUTH_APP_GROUP" "$OAUTH_APP" || die "the GitLab OAuth application was not removed (above)"
@@ -481,9 +497,10 @@ main() {
         write_defaults
         check_defaults
         collect_secrets
+        APPLYING=1
         platform_install
-        save_settings
         retire_oauth_app
+        save_settings
         [ "$TIER" = 3 ] || webhooks add
         DONE="Tier $TIER installed; the service runs" ;;
     upgrade)
@@ -494,14 +511,15 @@ main() {
         check_defaults
         [ "$TIER" = 2 ] || [ -n "$CHANGED" ] || oauth_app "$DEFAULTS"  # agents or callback ports changed
         collect_secrets
+        APPLYING=1
         platform_upgrade
         if [ -n "$CHANGED" ] && [ "$CURRENT" = 2 ]; then  # Tier 2's comment webhooks: Tier 3 has none
             webhooks remove
             WEBHOOK_GROUP=
         fi
         [ -z "$CHANGED" ] || [ "$CURRENT" = 2 ] || remove_oauth_app  # Tier 3's OAuth application: Tier 2 has none
-        save_settings
         retire_oauth_app
+        save_settings
         [ "$TIER" = 3 ] || webhooks add
         DONE="upgraded; the service runs as Tier $TIER" ;;
     verify | agent-pack)

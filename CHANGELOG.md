@@ -39,6 +39,9 @@ Versions follow [semantic versioning](https://semver.org/). The reviewer image u
   MR's last page however many threads there are. In 1.0.0 it was edited in place. A previous note that people
   replied under is kept as one line that links to the new note, and its thread is resolved. GitLab announces the new
   note separately from the review's threads: one more notification per review that shows it.
+- Whether a GitLab Secret Detection match is test data is judged by the verify model from the code around it, the
+  value still hidden, in whatever language the code is written. In 1.0.0 code decided it by words such as `EXAMPLE`
+  or `FAKE`, runs and repeats. A match the model gives no verdict for is raised.
 - A comment command posted outside the reviewer's own threads is answered in a new comment that links to it, not
   inside the person's discussion.
 - The Docker Compose bundle reads the service's memory and CPUs from `/opt/ai-review/.env`, and the service

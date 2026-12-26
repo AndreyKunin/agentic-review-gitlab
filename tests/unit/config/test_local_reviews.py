@@ -66,7 +66,7 @@ def test_a_tier3_file_without_a_model_loads_with_the_templates_values() -> None:
     assert (local.mcp.gitlab_client_id, local.mcp.gitlab_public_url, local.mcp.min_skill_version) == (
         TEST_CLIENT_ID,
         None,
-        1,
+        2,  # 2026-12-25: findings carry "secret"; older packs must update
     )
     assert local.mcp.callback_ports == (33419, 33420, 33421)
 

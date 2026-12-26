@@ -21,7 +21,7 @@ from ai_review.application.steps.model import CandidateSubmission, FindingData
 from ai_review.application.steps.publish import thread_body
 from tests.functional.harness import SERVICE, Harness, Mr
 
-SKILL = 1
+SKILL = 2
 SQL: dict[str, Any] = {
     "severity": "critical",
     "category": "security",
@@ -31,6 +31,7 @@ SQL: dict[str, Any] = {
     "explanation_md": "User input reaches the query.",
     "brief": "The query is built from user input.",
     "evidence": 'conn.execute("SELECT',
+    "secret": False,
 }
 NULLS: dict[str, Any] = {
     "severity": "medium",
@@ -41,6 +42,7 @@ NULLS: dict[str, Any] = {
     "explanation_md": "Existing rows break the migration.",
     "brief": "The migration fails on a table with rows.",
     "evidence": "NOT NULL",
+    "secret": False,
 }
 
 
@@ -117,7 +119,8 @@ async def test_f_t3_pub_01_a_first_review_posts_as_tier2_with_the_attribution(lo
     assert (answer["version"], answer["new_threads"], answer["summary_only"]) == (1, 1, 1)
     (thread,) = local.threads(mr)
     first = thread["notes"][0]["body"]
-    tier2 = thread_body(FindingData.from_submission(CandidateSubmission(**SQL), "x"), placed=True)
+    as_tier2 = CandidateSubmission(**{k: v for k, v in SQL.items() if k != "secret"})  # Tier 2 has no flag
+    tier2 = thread_body(FindingData.from_submission(as_tier2, "x"), placed=True)
     # Tier 2's text for the same finding: head, title, explanation, evidence; then the hidden details and,
     # in Tier 3, the attribution marker
     assert first.split("\n\n")[:4] == tier2.split("\n\n")[:4]
@@ -290,7 +293,8 @@ async def test_f_t3_pub_14_text_is_posted_after_safe_text_and_a_secret_masked(lo
     mr = local.mr()
     commands = SQL | {"explanation_md": "@ops\n/close"}  # a quick action only at the start of a line
     secret = SQL | {
-        "category": "secret",
+        "category": "security",  # the agent's flag decides, not the category (user decision 2026-12-25)
+        "secret": True,
         "line": 3,
         "title": "hunter2-real-value",
         "evidence": 'password = "hunter2-real-value"',

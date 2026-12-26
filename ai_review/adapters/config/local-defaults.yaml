@@ -15,7 +15,7 @@ local_reviews:
   mcp:
     gitlab_client_id:               # the client id of the installation's GitLab OAuth application (scope read_user)
     # gitlab_public_url: https://gitlab.example.com   # GitLab as the developers reach it; default: GITLAB_URL
-    min_skill_version: 1            # an older ai-review skill is told to update
+    min_skill_version: 2            # an older ai-review skill is told to update (2: findings carry "secret")
     callback_ports: [33419, 33420, 33421]   # the sign-in's callback port, then spares (Claude Code, Gemini CLI, Kiro)
 
 # ── Outbound hosts besides GitLab: the hosts of the secret provider, when it is vault or aws

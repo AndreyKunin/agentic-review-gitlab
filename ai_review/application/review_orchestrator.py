@@ -379,13 +379,12 @@ async def run_whole_review(
             candidates,
             secret_findings,
             sorted(tracked),
-            prepared.placeholders,
             settings,
         ),
         VerifyResult,
         lambda: _in(
             ReviewStep.VERIFY,
-            lambda: verify(context, review_data, candidates, secret_findings, tracked, prepared.placeholders),
+            lambda: verify(context, review_data, candidates, secret_findings, tracked),
         ),
         save=lambda result: not result.unverified and not result.unrechecked,
     )

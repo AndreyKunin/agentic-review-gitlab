@@ -1,7 +1,7 @@
 # The agents of tier-3 §11.2 and their packs. A pack is data: templates under <agent>/ and the values below.
 # skill_version: the version of instructions.md, sent as skill_version to ai_review_brief; raise it with the
 # text, and raise local_reviews.mcp.min_skill_version in defaults.yaml when older texts must update.
-skill_version: 1
+skill_version: 2  # 2: findings carry "secret", decided by reasoning (2026-12-25)
 
 agents:
   - id: claude-code

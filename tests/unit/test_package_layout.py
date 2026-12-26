@@ -70,8 +70,6 @@ DESIGN_MODULES = [
     "ai_review.domain.scope",
     "ai_review.domain.failures",
     "ai_review.domain.secrets",
-    "ai_review.domain.placeholders",
-    "ai_review.domain.credentials",  # Tier 3: secret categories and credential shapes (tier-3 §4.7)
     "ai_review.domain.diff",
     "ai_review.domain.code",
     "ai_review.domain.reports",

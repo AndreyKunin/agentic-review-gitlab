@@ -43,6 +43,7 @@ SQL: dict[str, Any] = {
     "explanation_md": "User input reaches the query.",
     "brief": "The query is built from user input.",
     "evidence": 'conn.execute("SELECT',
+    "secret": False,
 }
 NULLS: dict[str, Any] = {
     "severity": "medium",
@@ -53,6 +54,7 @@ NULLS: dict[str, Any] = {
     "explanation_md": "Existing rows break the migration.",
     "brief": "The migration fails on a table with rows.",
     "evidence": "NOT NULL",
+    "secret": False,
 }
 
 
@@ -432,6 +434,7 @@ SECRET: dict[str, Any] = {
     "evidence": 'password = "hunter2-real-value"',
     "suggestion": 'password = os.environ["DB_PASSWORD"]  # instead of hunter2-real-value',
     "rule_id": "hunter2-real-value",
+    "secret": True,
 }
 
 
@@ -445,21 +448,28 @@ async def test_u_t3_apply_12b_a_secret_is_posted_and_stored_masked(env: Env) -> 
     assert "[REDACTED: secret " in thread.body
 
 
-@pytest.mark.parametrize(
-    "category",
-    ["secrets", "Hardcoded-Secret", "leaked credentials", "api-key", "connection-string",
-     "database-password"],
-)  # fmt: skip
-async def test_u_t3_apply_12e_a_secret_under_another_category_that_names_one_is_masked(
+@pytest.mark.parametrize("category", ["security", "Секреты", "Zugangsdaten", "hardcoded-key-list", "SEC-3"])
+async def test_u_t3_apply_12e_a_finding_the_agent_marks_as_a_secret_is_masked_whatever_its_category(
     env: Env, category: str
 ) -> None:
-    """The category is free text: any one that names a secret is masked like secret (the review of the Tier
-    3 MR, 2026-12-25: only the exact word was masked)."""
+    """The agent decides by reasoning whether a finding is about a secret (``secret``); the service keeps no
+    word lists, so the category's wording or language changes nothing (user decision 2026-12-25)."""
     await env.apply(submission(await env.brief(), SECRET | {"category": category}))
     notes = env.notes()
     assert notes and not [n for n in notes if "hunter2" in n]
     (thread,) = await env.gitlab.list_bot_threads(env.world.ref)
     assert "Critical — secret" in thread.body and "[REDACTED: secret " in thread.body
+
+
+async def test_u_t3_apply_12g_a_finding_the_agent_does_not_mark_is_posted_as_written(env: Env) -> None:
+    """Words in a category or a text decide nothing: a finding about how passwords are checked, not marked
+    as a secret, is posted with its text."""
+    policy = SQL | {"category": "password-policy", "title": "The password check accepts any token",
+                    "explanation_md": "verify_password() returns True for every password."}  # fmt: skip
+    await env.apply(submission(await env.brief(), policy))
+    (thread,) = await env.gitlab.list_bot_threads(env.world.ref)
+    assert "verify_password() returns True for every password." in thread.body
+    assert "[REDACTED: secret " not in thread.body
 
 
 @pytest.mark.parametrize("verdict", ["valid", "invalid"])

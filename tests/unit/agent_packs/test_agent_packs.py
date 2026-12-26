@@ -124,7 +124,8 @@ def test_u_t3_pack_06_the_instruction_text() -> None:
     text = files()[SKILL].decode()
     assert PERMISSIONS in " ".join(text.split())
     assert "refuse and explain why" in text  # the developer does not steer the review
-    assert "Always check the range for secrets" in text
+    assert "Secrets are a step of their own" in text and '"secret": true' in text
+    assert "never by its name, a keyword or its shape alone" in text
     assert "Check the callback port first" in text and "port 33419" in text and "33420, 33421" in text
     assert "claude mcp add-json --scope local ai-review" in text
     assert (
@@ -135,7 +136,7 @@ def test_u_t3_pack_06_the_instruction_text() -> None:
     assert "GIT_LFS_SKIP_SMUDGE=1" in text and "--no-ext-diff --no-textconv" in text
     for status in ("401", "403", "404", "409", "426", "429", "503"):
         assert f"| `{status}`" in text, status
-    assert "skill_version: 1" in text
+    assert "skill_version: 2" in text
     assert (
         "ai-review-rules.yaml" in text and "merge-base --is-ancestor" in text
     )  # the agent's, not the service's

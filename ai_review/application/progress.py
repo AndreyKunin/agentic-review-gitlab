@@ -56,9 +56,6 @@ def start_line(*, mr_iid: int, head_sha: str, model: str, timeout_min: int) -> s
 def prepare_line(prepared: PreparedReview) -> str:
     opened = len(prepared.open_findings)
     recheck = f"; {_plural(opened, 'open finding')} to recheck" if opened else ""
-    placeholders = sum(1 for s in prepared.secrets if s.placeholder)
-    if placeholders:  # never raised, and the summary note does not list them (user decision 2026-12-09)
-        recheck += f"; placeholder secrets not raised: {placeholders}"
     files = prepared.changed_files
     added = sum(f.added_lines for f in files)
     removed = sum(f.removed_lines for f in files)
@@ -111,6 +108,10 @@ def verify_line(verified: VerifyResult) -> str:
             if statuses[s]
         ]
         line += f"; earlier findings: {', '.join(parts)}"
+    if (
+        verified.placeholders
+    ):  # never raised, and the summary note does not list them (user decision 2026-12-09)
+        line += f"; placeholder secrets not raised: {verified.placeholders}"
     if verified.unverified:
         line += f"; {len(verified.unverified)} not checked: limit reached"
     return line + _spent(verified.usage)

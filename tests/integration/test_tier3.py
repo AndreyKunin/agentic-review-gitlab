@@ -36,7 +36,7 @@ from tests.integration.provision import LOCAL_SERVICE_HOST, OAUTH_CALLBACK
 from tests.support.gitlab_sign_in import sign_in
 
 NAMESPACE = "ai-review-local"
-SKILL = 1
+SKILL = 2
 SQL: dict[str, Any] = {
     "severity": "critical",
     "category": "security",

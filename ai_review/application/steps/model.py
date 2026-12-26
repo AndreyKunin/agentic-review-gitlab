@@ -102,7 +102,6 @@ class SecretLocation(_Data):
     file: str
     line: int | None
     commit: str | None
-    placeholder: str | None = None  # why it looks like a placeholder (domain/placeholders.py): not raised
 
 
 # ── step 1: filter and compress (redesign, plan R1) ─────────────────────────
@@ -541,9 +540,12 @@ class ReviewResult(_Data):
 
 
 class ItemVerdict(_Data):
-    id: Text = Field(max_length=20, description="The new finding's label, e.g. C1.")
+    id: Text = Field(
+        max_length=20, description="The new finding's or Secret Detection match's label, e.g. C1, S1."
+    )
     verdict: Literal["confirmed", "rejected"] = Field(
-        description="confirmed only if the code supports the finding."
+        description="confirmed only if the code supports the finding; for a match (S1...), confirmed when "
+        "the hidden value is a real secret."
     )
     severity: SeverityName = Field(description="The severity it deserves; never higher than reported.")
     reason: Text = Field(max_length=1000, description="Why, in one or two sentences.")
@@ -560,7 +562,10 @@ class ItemRecheck(_Data):
 
 
 class VerdictsSubmission(_Data):
-    verdicts: list[ItemVerdict] = Field(max_length=100, description="One per new finding (C1, C2, ...).")
+    verdicts: list[ItemVerdict] = Field(
+        max_length=100,
+        description="One per new finding (C1, C2, ...) and per Secret Detection match (S1, ...).",
+    )
     rechecks: list[ItemRecheck] = Field(max_length=100, description="One per earlier finding (O1, O2, ...).")
 
 
@@ -571,7 +576,7 @@ class Rejection(_Data):
 
 class Recheck(_Data):
     id: str
-    # placeholder: a secret-detection finding whose value looks like a placeholder (decided by code)
+    # placeholder: a secret-detection finding the verifier judged no real secret (by reasoning, value hidden)
     status: Literal["still_present", "fixed", "obsolete", "placeholder"]
     line: int | None
     reason: str
@@ -584,6 +589,7 @@ class VerifyResult(_Data):
     usage: UsageData = UsageData()
     unverified: tuple[str, ...] = ()  # candidates left out: the review's limit was reached before their check
     unrechecked: tuple[str, ...] = ()  # open findings kept open without a recheck, for the same reason
+    placeholders: int = 0  # Secret Detection's matches the verifier judged no real secret: not raised
 
 
 # ── the whole engine ─────────────────────────────────────────────────────────

@@ -109,4 +109,7 @@ def test_prompts_name_their_step_and_default_focus() -> None:
     assert "several tool calls in one reply (up to 8)" in prompts.BATCH_TOOL_CALLS
     # credential-shaped test data is no finding: the review does not report it, the verifier rejects it
     assert prompts.PLACEHOLDER_SECRETS in systems["review"] and "Do not report it." in systems["review"]
-    assert "plainly test data" in systems["verify"] and "Reject such a finding." in systems["verify"]
+    # placeholders by reasoning, in any language, never by words or shapes (user decision 2026-12-25)
+    assert "never by its name, a keyword or its shape alone" in systems["verify"]
+    assert "Reject such a finding or match." in systems["verify"]
+    assert "Secret Detection's matches (S1, S2, ...)" in systems["verify"]
