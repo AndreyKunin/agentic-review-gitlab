@@ -44,7 +44,7 @@ def defaults_data() -> dict[str, Any]:
     return data
 
 
-# A GitLab OAuth application's client id: 64 hexadecimal characters, public (tier-3 §6)
+# A GitLab OAuth application's client id: 64 hexadecimal characters, public (design §5.9)
 TEST_CLIENT_ID = "3f6b0c2d" * 8
 
 

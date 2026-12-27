@@ -1,4 +1,4 @@
-"""The tool calls running now, which a stop waits for (tier-3 §8.1, Serving)."""
+"""The tool calls running now, which a stop waits for (design §2.1, Serving)."""
 
 import asyncio
 

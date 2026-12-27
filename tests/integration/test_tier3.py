@@ -1,4 +1,4 @@
-"""I-T3: the Tier 3 service, installed with the Helm chart next to the real GitLab (tier-3 test plan §5; plan
+"""I-T3: the Tier 3 service, installed with the Helm chart next to the real GitLab (test plan §5.3; plan
 T12). The coding agent is the MCP SDK's client, but every token comes from the real GitLab through the real
 browser sign-in with PKCE (``tests/support/gitlab_sign_in.py``), as the agent's app gets it.
 
@@ -343,9 +343,9 @@ async def test_i_t3_10_the_emulators_answers_have_the_real_shape(it: It, mr: Mr)
 
 async def test_i_t3_11_a_merged_mrs_head_can_still_be_fetched(it: It) -> None:
     """GitLab keeps ``refs/merge-requests/<iid>/head`` as long as the MR exists, and offers no API to remove
-    it; what the agent needs when it is gone is ``head_sha`` itself (tier-3 §12). This records whether GitLab
-    serves the head commit by its SHA after the merge and the source branch's deletion. The MR is a copy of
-    main with one file of its own: merging it leaves the sample's main as the other tests need it."""
+    it; what the agent needs when it is gone is ``head_sha`` itself (design §4.15). This records whether
+    GitLab serves the head commit by its SHA after the merge and the source branch's deletion. The MR is a
+    copy of main with one file of its own: merging it leaves the sample's main as the other tests need it."""
     mr = it.mr("tier3", branch="main", files={f"merged/{uuid.uuid4().hex[:6]}.txt": "merged\n"})
     brief = await Agent(mr, token("dev")).brief()
     ops = it.ops
@@ -367,7 +367,7 @@ async def test_i_t3_11_a_merged_mrs_head_can_still_be_fetched(it: It) -> None:
 
 
 def _fetch_commit(url: str, sha: str) -> subprocess.CompletedProcess[str]:
-    """Fetch one commit by its SHA alone, as the agent does when the MR's ref is gone (tier-3 §4.5)."""
+    """Fetch one commit by its SHA alone, as the agent does when the MR's ref is gone (design §4.9)."""
     with tempfile.TemporaryDirectory() as folder:
         subprocess.run(["git", "init", "-q", folder], check=True)
         return subprocess.run(

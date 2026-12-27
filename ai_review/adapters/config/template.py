@@ -6,7 +6,7 @@ operator names — the adapter, its models, the connection under the same variab
 else, comments included, stays as the template has it. The result is validated before it is returned, so a
 file this writes is one ``serve`` accepts (it still checks, at start, that the named variables are set).
 
-A Tier 3 installation (tier-3 §14) has no model: its template is filled in with the GitLab OAuth client id
+A Tier 3 installation (design §9.1) has no model: its template is filled in with the GitLab OAuth client id
 only.
 """
 

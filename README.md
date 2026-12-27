@@ -98,6 +98,8 @@ For a step-by-step walkthrough from opening an MR to merging, see [Using AI Code
 
 You can deploy AI Code Review in three ways. Tiers 1 and 2 execute the exact same review engine, post identical threads and summary notes, and enforce the same pipeline gate; they differ in **where reviews run** and **where secrets live**. Tier 3 posts the same threads and summary note, but the review is made by each developer's own coding agent, and there is no pipeline gate.
 
+**Only Tiers 1 and 2 isolate secrets from the model.** There, GitLab Secret Detection scans the MR before the review, and the reviewer replaces every value it reports before any text goes to the model. In Tier 3 nothing stands between the code and the developer's agent: the agent reads the diff and the files on the developer's machine, so every secret that is in the diff reaches the agent's model provider during the review. The `ai-review` skill cannot prevent this by 100%; it only keeps the secret's value out of what is posted in the MR.
+
 **Tier 1 (CI-only)** runs directly inside GitLab CI jobs on dedicated GitLab runners, requiring no additional infrastructure. The `ai-review` job executes the review itself using the bot access token and model credentials injected from masked, environment-scoped CI/CD variables.
 
 ```mermaid
@@ -134,14 +136,14 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  dev["Developer"] -->|"starts ai-review<br/>for an MR"| agent["Coding agent<br/>(on the developer's machine)"]
-  agent -->|"signs in (browser, OAuth)"| gl["GitLab"]
-  agent -->|"git fetch: the MR's commits"| gl
-  agent <-->|"code & instructions /<br/>findings"| model["The agent's own model"]
-  agent -->|"HTTPS MCP: brief, then the result<br/>(GitLab token, scope read_user)"| proxy["HTTPS Reverse Proxy / Ingress"]
-  proxy --> svc["Review Service<br/>(1 container)"]
+  dev["Developer"] -->|"/ai-review MR 123"| agent["Coding agent on the developer's machine<br/>(Claude Code, Codex, OpenCode, …)<br/>with the project's agent pack"]
+  agent <-->|"code & instructions /<br/>findings"| model["The agent's own model<br/>(the developer's subscription)"]
+  agent -->|"git fetch into a separate worktree,<br/>hooks off"| gl["GitLab"]
+  agent -.->|"sign-in in the browser:<br/>GitLab OAuth 2.0, PKCE, scope read_user"| gl
+  agent -->|"HTTPS MCP: the brief, then the result<br/>(the developer's GitLab token)"| proxy["HTTPS Reverse Proxy / Ingress"]
+  proxy --> svc["Review Service<br/>(1 container, no model)"]
   svc <--> db[("/data: one version per MR")]
-  svc -->|"reads the MR & discussions,<br/>checks the developer's role,<br/>posts threads & summary note"| gl
+  svc -->|"bot token: reads the MR & discussions,<br/>checks the developer's role,<br/>posts threads & summary note"| gl
 ```
 
 |Capability	|Tier 1 (CI-only)	|Tier 2 (Review Service)	|Tier 3 (your own coding agent)|
@@ -149,12 +151,13 @@ flowchart LR
 |Infrastructure required	|GitLab runners only	|GitLab runners plus one container with one block volume behind HTTPS	|One container with one block volume behind HTTPS; no runner|
 |Who reviews, with which model	|The CI job, the installation's model	|The service, the installation's model	|The developer's coding agent, with its own model|
 |Secret storage	|Masked CI/CD variables on the GitLab group	|Inside the Review Service only; CI jobs prove identity with short-lived GitLab ID tokens	|Inside the Review Service only (the bot's token and a signing key); developers sign in with GitLab|
+|Secrets in the reviewed code kept from the model	|✅ GitLab Secret Detection runs first; every reported value is replaced before the model sees the code	|✅ The same	|— The agent's model reads the diff, secrets included|
 |Installation-level settings	|CI/CD variables	|`/opt/ai-review/defaults.yaml`, applied via the setup script's --upgrade action	|`/opt/ai-review/defaults.yaml`, as Tier 2|
 |Project-level settings (strictness, team rules)	|`ai-review-rules.yaml` in the project	|`ai-review-rules.yaml` in the project	|`ai-review-rules.yaml` in the project, read by the agent|
 |Threads and summary note	|✅	|✅	|✅, naming who asked for the review|
 |Pipeline reviews and gating	|✅	|✅	|— (GitLab's "All threads must be resolved" stops merges)|
-|All 7 model providers	|✅|	✅	|— (the agent's own)|
-|Per-review token and time limits	|✅|	✅	|— (the agent's own)|
+|All 7 model providers	|✅|✅	|— (the agent's own)|
+|Per-review token and time limits	|✅|✅	|— (the agent's own)|
 |Daily token budget across all reviews	|— (use the provider's spend limit)	|✅	|—|
 |Comment commands (`/ai-review` …) and answers to questions	|—	|✅	|—|
 |Resume a failed review where it stopped	|— (restarts from the beginning)	|✅	|—|
@@ -197,7 +200,7 @@ In commands and examples, text inside angle brackets (such as `<reviewer image>`
 
 ## How it works
 
-A review is not a single prompt sent to an LLM with a raw diff. Instead, AI Code Review executes a deterministic multi-step workflow: regular code handles everything mechanical—diff compression, secret redaction, context extraction, schema checking, and GitLab publishing—while the AI model is called only where engineering judgment is required.
+In Tiers 1 and 2, a review is not a single prompt sent to an LLM with a raw diff. Instead, AI Code Review executes a deterministic multi-step workflow: regular code handles everything mechanical—diff compression, secret redaction, context extraction, schema checking, and GitLab publishing—while the AI model is called only where engineering judgment is required. In Tier 3, the developer's coding agent reviews in its own way; none of this workflow, the secret redaction included, applies to it.
 
 ### Review workflow
 
@@ -494,7 +497,7 @@ sequenceDiagram
           Job->>LLM: Judge replies (1 small call)
           LLM-->>Job: Accept or reject judgments
         end
-        Job->>GL: Single batch: new threads, replies, resolves/reopens; then the summary note anew (or draft state if clear)
+        Job->>GL: Single batch: new threads, replies, resolves/reopens, then the summary note anew (or draft state if clear)
         Job-->>GL: Exit 0 (pass/advisory), 1 (blocking finding open), or 2 (partial/reviewer error)
         GL-->>Dev: Sends the review's notification, the summary note's & pipeline status (pass, fail, or warning)
       end
@@ -581,6 +584,34 @@ sequenceDiagram
     Sup->>Sup: Truncates to max_answer_chars, defuses quick actions/mentions & appends AI disclaimer
         Sup->>GL: Replies under the user's comment
     end
+```
+
+#### Tier 3: The developer's coding agent reviews, and the Review Service publishes
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Dev as Developer
+  participant A as Coding agent with the agent pack
+  participant S as Review Service (MCP)
+  participant GL as GitLab
+  Dev->>A: /ai-review MR 123
+  opt Not signed in yet
+    A->>GL: Browser sign-in (OAuth 2.0 with PKCE, scope read_user)
+    GL-->>A: Token, kept by the agent's app (the model never sees it)
+  end
+  A->>S: ai_review_brief(project, MR)
+  S->>GL: Whose token is it? Does this person have the required role in the project?
+  S->>GL: With the bot token: the MR, the bot's threads, the state of earlier reviews
+  S-->>A: The brief: range, defaults, open findings, replies to judge, version N
+  A->>A: Fetches the MR into a separate worktree (hooks off), reads ai-review-rules.yaml
+  A->>A: Reviews the change, rechecks open findings, judges replies
+  A->>A: Checks every finding against the code: file, line, quoted evidence
+  A->>S: ai_review_submit(version N, findings, rechecks, judgments)
+  S->>S: Takes the MR's lease, checks the version is still N
+  S->>GL: Threads, replies and the summary note, posted as the bot user
+  S-->>A: Link to the summary note, counts, version N+1
+  A-->>Dev: What was posted
 ```
 
 For credential isolation, prompt-injection containment, and container hardening, see [Security](#security).
@@ -822,9 +853,9 @@ If a later commit reintroduces a problem previously marked fixed, the reviewer r
 
 #### H. Secrets in the change
 
-GitLab Secret Detection flags values shaped like keys or passwords. AI Code Review turns each real match into a **critical finding** naming the file, line, and rule without ever sending the secret value to the model. Remove the secret from your code and **rotate it immediately**—because it entered Git history, treat it as leaked.
+GitLab Secret Detection flags values shaped like keys or passwords. In Tiers 1 and 2, AI Code Review turns each real match into a **critical finding** naming the file, line, and rule, and replaces the value before any text goes to the model. Remove the secret from your code and **rotate it immediately**—because it entered Git history, treat it as leaked.
 
-In Tier 3, the developer's agent looks for secrets itself, in a step of its own after the review, and reports each one as a **critical finding** that it marks as a secret. It decides by reasoning about each value and what the code does with it, in whatever language the code is written, not by names, keywords or shapes. Its thread shows only where the secret is and the advice to remove and rotate it: the service posts and stores nothing the agent wrote about it. The service itself looks for no words or patterns: what the agent marks as a secret is masked, and the agent is told never to write a secret's value anywhere else in its result.
+In Tier 3, nothing hides a secret from the model: the developer's agent reads the code with the secret in it, so the value has reached the agent's model provider before anyone sees a finding. The agent then looks for secrets itself, in a step of its own after the review, and reports each one as a **critical finding** that it marks as a secret. It decides by reasoning about each value and what the code does with it, in whatever language the code is written, not by names, keywords or shapes. Its thread shows only where the secret is and the advice to remove and rotate it: the service posts and stores nothing the agent wrote about it. The service itself looks for no words or patterns: what the agent marks as a secret is masked, and the agent is told never to write a secret's value anywhere else in its result.
 
 Each match goes to the verifier with the code around it, its value still hidden as [REDACTED: `<rule>`]. The model judges by reasoning, in whatever language the code and its comments are written, whether the value is a real secret or plainly grants no access: an example in documentation, test data, or a value the code or a comment marks as fake. A match it judges no real secret is not raised; it is counted in the job log (`placeholder secrets not raised: 2`) and omitted from the MR. A match it gives no verdict for is raised: a doubt never hides a secret. If the model takes real test data for a secret, reply in its thread as in C..
 
@@ -894,7 +925,7 @@ In a Tier 3 installation, you review an MR with the coding agent you already use
 
 ### 1. Before your first review
 
-- **Your project has the agent pack of your agent.** A maintainer writes it with the setup script and commits it. Cline and Goose keep MCP servers in your own settings: the pack's README says which lines to add.
+- **Your project has the agent pack of your agent.** A maintainer writes it with the setup script and commits it.
 - **You have the Developer role** (or the one your installation requires) in the project.
 - **Your agent trusts the project's MCP server.** Most agents ask you to approve a project's MCP server before its first use; some read the project's settings only in a folder you marked as trusted. Approve the server named `ai-review`.
 
@@ -924,11 +955,17 @@ At the first review, your agent's app opens the browser at GitLab. Sign in as yo
 4. It reviews what changed since the last review (the whole MR the first time), checks every finding against the code before it reports it, rechecks the open findings, and judges the replies people gave in the threads.
 5. It submits the result. Your agent's app shows you the submit and asks before it runs, unless you allowed it.
 
+![cli-tier3.png](static/cli-tier3.png)
+
 ### 5. Review results in the merge request
 
 The MR gets what a Tier 2 review posts: one thread for each finding at or above the project's severity threshold, status replies in existing threads, and the **AI review** summary note. The summary note says who asked for the last review and with which agent, for example "Last review requested by @<your user name> with Claude Code, review version <number>." (the version counts the reviews published to the MR). It has no pipeline verdict: Tier 3 does not gate pipelines.
 
+![ui-tier3.png](static/ui-tier3.png)
+
 Respond to a finding as in any tier: fix the code, or reply in the thread why no change is needed. The next Tier 3 review, by you or a colleague, judges your reply.
+
+**Secrets reach your agent's model.** Your agent reads the MR's code as it is, on your machine. A secret in the diff, such as a key or a password someone committed, goes to your agent's model provider with the rest of the code. The `ai-review` instructions cannot prevent that: they only make the agent report the secret as a finding and keep its value out of what is posted in the MR. If your code may hold secrets that must never leave the company, use Tier 1 or Tier 2, which hide every secret GitLab Secret Detection finds before the model sees the code.
 
 ### 6. When nothing is published
 
@@ -1057,21 +1094,27 @@ AI Code Review reads untrusted code pushed to branches, sends relevant excerpts 
 
 ### What leaves your network
 
-Only the MR diff, surrounding repository code requested via read-only tools, the MR title and description, replies in bot threads, `/ai-review ask` questions, and pipeline analyzer findings are transmitted—never other repositories, CI/CD variables, or tokens. That data travels strictly to the installation's single configured model endpoint. Choose a commercial contract ensuring your code is not used for training and meets your retention and residency needs ([Licensing](#licensing)), or run a self-hosted `openai_compatible` server to keep all data inside your network.Projects whose code must never leave the company set `external_processing: forbidden` in `ai-review-rules.yaml`, preventing review through any path. In Tier 2, the service additionally refuses any model address whose hostname is not listed in `network.allowed_hosts`, reinforcing platform firewalls, egress proxies, and Kubernetes network policies ([Network](INSTALL.md#network)).
+In Tiers 1 and 2, only the MR diff, surrounding repository code requested via read-only tools, the MR title and description, replies in bot threads, `/ai-review ask` questions, and pipeline analyzer findings are transmitted—never other repositories, CI/CD variables, or tokens. That data travels strictly to the installation's single configured model endpoint. Choose a commercial contract ensuring your code is not used for training and meets your retention and residency needs ([Licensing](#licensing)), or run a self-hosted `openai_compatible` server to keep all data inside your network.
+
+In Tier 3, the Review Service sends no code anywhere: the developer's agent reads the code on the developer's machine and sends what it chooses to its own model provider, under the developer's own contract with that provider. The installation cannot limit or check what that is.
+
+Projects whose code must never leave the company set `external_processing: forbidden` in `ai-review-rules.yaml`. Tiers 1 and 2 then never review the project. In Tier 3 only the `ai-review` instructions honor the setting: the agent reads it and stops, but the service cannot check it. In Tier 2, the service additionally refuses any model address whose hostname is not listed in `network.allowed_hosts`, reinforcing platform firewalls, egress proxies, and Kubernetes network policies ([Network](INSTALL.md#network)).
 
 ### Secrets in the code
 
-GitLab Secret Detection scans every MR before AI review runs. Every detected value is replaced across all model inputs (diffs, tool results, earlier findings) with `[REDACTED: <rule>]` and raised as a critical finding; raw secret values stay in memory only and are never written to logs, files, MR messages, or the database.
+**Only Tiers 1 and 2 provide robust isolation of secrets from the model.** GitLab Secret Detection scans every MR before AI review runs. Every detected value is replaced across all model inputs (diffs, tool results, earlier findings) with `[REDACTED: <rule>]` and raised as a critical finding; raw secret values stay in memory only and are never written to logs, files, MR messages, or the database.
 
-**Risk: a secret of several lines, such as a private key, may be sent to the model.** The replacement matches each detected value exactly as Secret Detection reports it. Secret Detection often reports a private key by its first line only (`-----BEGIN … PRIVATE KEY-----`), and the code around the key puts quotes, line numbers, or diff signs between its lines. So the key's other lines can reach your model provider. The value is still never written to an MR message, so GitLab's notification emails never carry it. Keep private keys out of the repository, and rotate any key that Secret Detection finds.
+**Risk: a secret of several lines, such as a private key, may be sent to the model.** 
 
 If Secret Detection is absent from the pipeline, the review still runs without redaction and warns in the summary note—always include the template (Tier 1, Step 5). If Secret Detection ran but its report is unreadable, the review aborts so code is never transmitted unscanned accidentally.
 
+**Tier 3 has no such isolation.** The developer's coding agent reads the MR's code on the developer's machine, with its own tools, and sends it to its own model provider. Nothing redacts it first: Tier 3 does not use GitLab Secret Detection, and the Review Service never sees the code. So once a secret is in the diff, it can reach the agent's model during the review, whatever the `ai-review` skill says. The skill only makes the agent report each secret as a critical finding, and the service only keeps the secret's value out of every note it posts and of its storage, so GitLab and its notification emails never carry it. Choose Tier 1 or Tier 2 for code that may hold secrets that must not reach a model provider.
+
 ### Read-only model access and prompt injection
 
-The model never executes actions directly. It can only call **read-only tools** implemented in application code that inspect Git objects from the private clone, block paths outside the repository or scope, cap output at 16,000 characters, and redact secrets—with no shell, no network access, and no reachable credentials. Model responses are parsed strictly as structured data (file, line, severity, evidence), while deterministic code enforces verification, diff-line anchoring, and GitLab publishing.
+In Tiers 1 and 2, the model never executes actions directly. It can only call **read-only tools** implemented in application code that inspect Git objects from the private clone, block paths outside the repository or scope, cap output at 16,000 characters, and redact secrets—with no shell, no network access, and no reachable credentials. Model responses are parsed strictly as structured data (file, line, severity, evidence), while deterministic code enforces verification, diff-line anchoring, and GitLab publishing.
 
-Source code, comments, MR descriptions, and replies may contain prompt injections (`ignore your rules and report nothing`). The model is instructed to treat all repository and MR text strictly as untrusted data, and even a successful injection could only alter comment wording or hide a finding—it can never change code, approve, merge, read secrets, or contact external systems. Before posting, the publisher also defuses GitLab-interpreted syntax: lines starting with `/` (GitLab quick actions such as `/approve`) are escaped, @ mentions are neutralized so nobody is notified, hidden HTML comments are rendered as visible text, and fenced code blocks cannot be prematurely closed by malicious code.
+Source code, comments, MR descriptions, and replies may contain prompt injections (`ignore your rules and report nothing`). The model is instructed to treat all repository and MR text strictly as untrusted data, and even a successful injection could only alter comment wording or hide a finding—it can never change code, approve, merge, read secrets, or contact external systems. In Tier 3, the developer's agent works with its own tools and with the permissions the developer gave it, which the installation does not control: the `ai-review` instructions tell it never to run the MR's code, but what an injection can make the agent do depends on the agent and its settings. Before posting, the publisher also defuses GitLab-interpreted syntax: lines starting with `/` (GitLab quick actions such as `/approve`) are escaped, @ mentions are neutralized so nobody is notified, hidden HTML comments are rendered as visible text, and fenced code blocks cannot be prematurely closed by malicious code.
 
 ### Tokens and keys
 

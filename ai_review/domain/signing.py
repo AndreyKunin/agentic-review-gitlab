@@ -1,8 +1,8 @@
-"""The signing key (tier-3 §4.10, §9; plan T2): what the service hands out and later trusts again is signed.
+"""The signing key (design §4.13, §4.7; plan T2): what the service hands out and later trusts again is signed.
 
 One key, ``AI_REVIEW_SIGNING_KEY``, signs the discussion fingerprint of a brief, the attribution markers in
-the bot's notes (user decision 2026-12-21, tier-3 Q-19) and the tag that stands for a secret in a posted
-finding (tier-3 §4.7). What keeps them apart is the purpose, which every signed text starts with: the client
+the bot's notes (user decision 2026-12-21, design §10 Q-19) and the tag that stands for a secret in a posted
+finding (design §4.11). What keeps them apart is the purpose, which every signed text starts with: the client
 gets a fingerprint signature in every brief, and without the purpose that signature could match the text of
 an attribution marker.
 
@@ -23,9 +23,9 @@ _FORMAT = b"ai-review-signature/1"  # a new format gets a new name: an old signa
 
 
 class Purpose(StrEnum):
-    FINGERPRINT = "fingerprint"  # (MR, version, discussion fingerprint) in a brief (tier-3 §9)
-    ATTRIBUTION = "attribution"  # (note kind, finding id, user id, version) in a bot note (tier-3 §4.10)
-    SECRET = "secret"  # (file, evidence) of a secret the agent found: the tag standing for it (tier-3 §4.7)
+    FINGERPRINT = "fingerprint"  # (MR, version, discussion fingerprint) in a brief (design §4.7)
+    ATTRIBUTION = "attribution"  # (note kind, finding id, user id, version) in a bot note (design §4.13)
+    SECRET = "secret"  # (file, evidence) of a secret the agent found: the tag standing for it (design §4.11)
 
 
 def _item(kind: bytes, data: bytes) -> bytes:

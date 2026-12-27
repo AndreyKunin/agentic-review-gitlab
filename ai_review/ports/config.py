@@ -115,7 +115,7 @@ class MrSettings:
 
 @dataclass(frozen=True, kw_only=True)
 class LocalReviewDefaults:
-    """Tier 3 (tier-3 §4.3): the installation's defaults a brief carries. The service never reads a project's
+    """Tier 3 (design §4.10): the installation's defaults a brief carries. The service never reads a project's
     files: the developer's agent reads ``ai-review-rules.yaml`` in its checkout and applies it over these."""
 
     enabled_by_default: bool  # projects.enabled_by_default

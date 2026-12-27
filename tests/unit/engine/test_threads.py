@@ -491,7 +491,7 @@ def test_a_thread_the_state_does_not_know_is_adopted() -> None:
     assert FindingId(B.id) not in plan(state_of(), [no_details]).findings
 
 
-# ── Tier 3: no limit on threads (tier-3 §4.7; plan T9) ───────────────────────
+# ── Tier 3: no limit on threads (design §4.11; plan T9) ───────────────────────
 
 NO_LIMIT = ThreadRules(
     severity_threshold=Severity.HIGH, fail_on=Severity.CRITICAL, max_inline_comments=None, focus=("security",)

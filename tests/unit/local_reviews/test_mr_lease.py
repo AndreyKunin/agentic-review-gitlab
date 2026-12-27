@@ -1,5 +1,5 @@
 """U-T3-LEASE, the application's part: waiting for an MR's lease, the takeover, the commit and its fence
-(tier-3 §9, plan T7). A real SQLite store on a fake clock; the waits move the clock instead of sleeping."""
+(design §4.7, plan T7). A real SQLite store on a fake clock; the waits move the clock instead of sleeping."""
 
 import asyncio
 import inspect

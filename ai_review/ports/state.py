@@ -502,7 +502,7 @@ class StateStore(Protocol):
     async def integrity_check(self) -> list[str]: ...
 
 
-# ── Tier 3: one version and one lease per MR (tier-3 §9) ─────────────────────
+# ── Tier 3: one version and one lease per MR (design §4.7) ─────────────────────
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -516,7 +516,7 @@ class LeaseAttempt:
 
 
 class MrVersionStore(Protocol):
-    """The ``mr_versions`` table: exactly one row per MR, never deleted (tier-3 §9). Each method is one
+    """The ``mr_versions`` table: exactly one row per MR, never deleted (design §4.7). Each method is one
     statement on that row; ``change`` names one change, the lease's owner while it holds the lease."""
 
     async def mr_version(self, mr: MrRef) -> int: ...  # 0 for an MR without a row

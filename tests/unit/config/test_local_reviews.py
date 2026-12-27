@@ -1,4 +1,4 @@
-"""U-T3-CFG: the settings of a Tier 3 installation (tier-3 §8.1, §14; plan T0).
+"""U-T3-CFG: the settings of a Tier 3 installation (design §2.1, §9.1; plan T0).
 
 A Tier 3 installation has ``local_reviews`` and no model; it is told apart from a Tier 1 or Tier 2 one by that
 section alone. Errors name file, line and field, never a value.
@@ -143,7 +143,7 @@ def test_a_tier2_only_section_in_a_tier3_file_is_refused() -> None:
         "triggers",
         "gate",
         "retention",
-    ):  # tier-3 §8.2
+    ):  # design §3.5
         data = {**local_defaults_data(), section: copy.deepcopy(defaults_data()[section])}
         error = _only(_errors(data))
         assert error.field == section
@@ -276,13 +276,13 @@ def _project(local_reviews: object, **more: object) -> dict[str, Any]:
 
 
 def test_the_projects_publish_switch_has_no_value_in_the_code() -> None:
-    """The agent reads it in its checkout; the service never does (tier-3 §1)."""
+    """The agent reads it in its checkout; the service never does (design §1.2)."""
     project = validate_project(to_doc(_project({}), "ai-review-rules.yaml"))
     assert project.local_reviews is not None and project.local_reviews.publish is None
 
 
 def test_the_project_may_switch_publishing_off() -> None:
-    """Read by the agent in its checkout, never by the service (tier-3 §1)."""
+    """Read by the agent in its checkout, never by the service (design §1.2)."""
     data = _project({"publish": False})
     project = validate_project(to_doc(data, "ai-review-rules.yaml"))
     assert project.local_reviews is not None and project.local_reviews.publish is False
@@ -293,7 +293,7 @@ def test_the_project_may_switch_publishing_off() -> None:
     [
         ("forks", "on", "is not a setting: Tier 3 never reviews fork MRs"),
         ("unknown", 1, "is not a known setting"),
-        ("gate_job", "ai-review", "is not a known setting"),  # Tier 3 has no gate job (tier-3 §8.2)
+        ("gate_job", "ai-review", "is not a known setting"),  # Tier 3 has no gate job (design §3.5)
         ("publish", "yes", "must be true or false"),
     ],
 )
@@ -305,7 +305,7 @@ def test_wrong_project_local_reviews_are_refused(key: str, value: object, messag
 
 
 def test_max_inline_comments_is_still_accepted_in_a_project_file() -> None:
-    """Tier 3 ignores it (tier-3 §7.1); a project file shared with Tier 2 stays valid."""
+    """Tier 3 ignores it (design §3.6); a project file shared with Tier 2 stays valid."""
     data = _project({}, review={"max_inline_comments": 5})
     assert validate_project(to_doc(data, "ai-review-rules.yaml")).review is not None
 

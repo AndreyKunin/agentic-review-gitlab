@@ -1,4 +1,4 @@
-"""U-T3-PACK-01 to 12: the Claude Code pack and the ``ai-review agent-pack`` commands (tier-3 §11; T6)."""
+"""U-T3-PACK-01 to 12: the Claude Code pack and the ``ai-review agent-pack`` commands (design §4.14; T6)."""
 
 import io
 import json
@@ -16,7 +16,7 @@ PORTS = (33419, 33420, 33421)
 SKILL = ".claude/skills/ai-review/SKILL.md"
 README = ".claude/skills/ai-review/README.md"
 SETTINGS = ".claude/settings.json"
-PERMISSIONS = (  # tier-3 §11.4, in the decided words; compared with the file's whitespace collapsed
+PERMISSIONS = (  # design §4.14, in the decided words; compared with the file's whitespace collapsed
     "This skill explicitly allows read-only git and calls to the AI Review Service. It does not limit your "
     "other tools: what else you may use — reading files, searching, shell commands, anything — follows the "
     "developer's own settings for you. Whatever you use, two rules always hold: the merge request's code "
@@ -62,7 +62,7 @@ def front_matter(text: str) -> dict[str, object]:
 def test_u_t3_pack_01_list_names_every_agent_of_the_support_table_with_its_status() -> None:
     code, out, _ = run("list")
     lines = [line.split("\t") for line in out.splitlines()]
-    assert code == 0 and len(lines) == 17  # tier-3 §11.2: 12 supported (Copilot is one pack), 5 not
+    assert code == 0 and len(lines) == 17  # design §4.14: 12 supported (Copilot is one pack), 5 not
     status = {line[0]: line[2] for line in lines}
     assert sum(s == "supported" for s in status.values()) == 12
     assert status["aider"] == status["continue"] == "not supported"

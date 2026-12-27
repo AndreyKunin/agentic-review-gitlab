@@ -105,7 +105,7 @@ class TrackedFinding:
     # the commit whose code it was raised on — the review's head, or the commit a scanner names — so a recheck
     # reads that code even when the head has not changed (UAT 2026-12-13); None for findings from before
     found_sha: str | None = None
-    # Tier 3 (tier-3 §4.10): the GitLab user ids of who raised the finding and who last changed its state;
+    # Tier 3 (design §4.13): the GitLab user ids of who raised the finding and who last changed its state;
     # None in Tiers 1 and 2, and in blocks written before
     raised_by: int | None = None
     changed_by: int | None = None
@@ -183,7 +183,7 @@ _FINDING_KEYS = frozenset(
 )
 # written only when there is one (state block and details)
 _OPTIONAL_FINDING_KEYS = frozenset({"brief", "found_sha"})
-# Tier 3 only (tier-3 §4.10); never in a thread's details
+# Tier 3 only (design §4.13); never in a thread's details
 _OPTIONAL_BLOCK_FINDING_KEYS = frozenset({"raised_by", "changed_by"})
 
 
@@ -467,7 +467,7 @@ def rebuild_state(threads: Iterable[ThreadFacts]) -> ReviewState:
     return ReviewState(gate=GateState.NONE, gate_sha=None, last_reviewed_sha=None, findings=findings)
 
 
-# ── attribution: who asked for a Tier 3 note (tier-3 §4.10) ──────────────────
+# ── attribution: who asked for a Tier 3 note (design §4.13) ──────────────────
 
 
 class NoteKind(StrEnum):

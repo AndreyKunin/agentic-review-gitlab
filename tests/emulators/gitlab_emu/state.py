@@ -59,7 +59,8 @@ class GitLabState:
     redirect_artifacts: bool = False  # answer artifact downloads with a redirect to object storage
     objects: dict[str, bytes] = field(default_factory=dict)  # the object storage those redirects point to
     object_requests: list[dict[str, Any]] = field(default_factory=list)  # what reached the object storage
-    oauth_tokens: dict[str, OAuthToken] = field(default_factory=dict)  # access token → what it is (tier-3 §6)
+    # access token → what it is (design §5.9)
+    oauth_tokens: dict[str, OAuthToken] = field(default_factory=dict)
     group_owners: dict[str, set[int]] = field(default_factory=dict)  # group path → its Owners' user ids
     group_apps: dict[str, list[OAuthApp]] = field(default_factory=dict)  # group path → its OAuth applications
 
@@ -134,7 +135,7 @@ class GitLabState:
     def add_oauth_token(
         self, user: User, application_uid: str, scopes: tuple[str, ...], expires_in_seconds: int = 7200
     ) -> OAuthToken:
-        """An OAuth access token, as GitLab issues one after a sign-in (tier-3 §6)."""
+        """An OAuth access token, as GitLab issues one after a sign-in (design §5.9)."""
         found = OAuthToken(
             token=f"oauth-{self.ids.next('oauth'):08d}",
             user_id=user.id,

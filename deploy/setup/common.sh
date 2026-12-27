@@ -175,7 +175,7 @@ write_defaults() {
     say "wrote $DEFAULTS: change it there, then run --upgrade"
 }
 
-file_tier() {  # 2 or 3 (Tier 3 has local_reviews, tier-3 §14); none: no such file
+file_tier() {  # 2 or 3 (Tier 3 has local_reviews, design §9.1); none: no such file
     if [ ! -f "$1" ]; then echo none; elif grep -q '^local_reviews:' "$1"; then echo 3; else echo 2; fi
 }
 

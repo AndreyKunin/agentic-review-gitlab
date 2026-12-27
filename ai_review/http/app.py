@@ -73,11 +73,12 @@ def create_local_app(
     allow_plain_http: bool = False,
     mcp: McpEndpoint | None = None,
 ) -> FastAPI:
-    """The Tier 3 service (tier-3 §5, §8.1): no REST API, no gate checks that run a review, no webhooks — the
-    probes and, with ``authorization_server`` (GitLab as the developers reach it), where to sign in (§6), and
-    the MCP endpoint ``mcp`` at ``/mcp`` (plan T5; it needs ``authorization_server``). A request to ``/mcp``
-    without a token GitLab and this installation take is answered ``401`` before the SDK sees it. Every path
-    but the probes is HTTPS only, unless ``allow_plain_http`` (tests; ``AI_REVIEW_ALLOW_PLAIN_HTTP``)."""
+    """The Tier 3 service (design §5.8, §2.1): no REST API, no gate checks that run a review, no webhooks —
+    the probes and, with ``authorization_server`` (GitLab as the developers reach it), where to sign in
+    (§5.9), and the MCP endpoint ``mcp`` at ``/mcp`` (plan T5; it needs ``authorization_server``). A request
+    to ``/mcp`` without a token GitLab and this installation take is answered ``401`` before the SDK sees it.
+    Every path but the probes is HTTPS only, unless ``allow_plain_http`` (tests;
+    ``AI_REVIEW_ALLOW_PLAIN_HTTP``)."""
     if mcp is not None and authorization_server is None:
         raise ValueError("the MCP endpoint needs the authorization server")
     app = FastAPI(

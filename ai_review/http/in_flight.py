@@ -1,4 +1,4 @@
-"""The tool calls running now (tier-3 §8.1, Serving). A stop waits for them before it closes the idle MCP
+"""The tool calls running now (design §2.1, Serving). A stop waits for them before it closes the idle MCP
 streams, so a publish in progress is not cut off (the review of the Tier 3 MR, 2026-12-25)."""
 
 import asyncio

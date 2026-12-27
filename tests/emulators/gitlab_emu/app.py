@@ -77,7 +77,7 @@ class NewPipeline(_Model):
 
 
 class NewOAuthToken(_Model):
-    """A token as GitLab issues one after a person signs in to an OAuth application (tier-3 §6)."""
+    """A token as GitLab issues one after a person signs in to an OAuth application (design §5.9)."""
 
     username: str
     application_uid: str

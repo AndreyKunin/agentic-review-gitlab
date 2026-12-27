@@ -1,4 +1,5 @@
-"""F-T3-BRIEF: the brief over MCP, through the real Tier 3 service (tier-3 §5, §6; plan T5, milestone M-T1).
+"""F-T3-BRIEF: the brief over MCP, through the real Tier 3 service (design §5.8, §5.9; plan T5, milestone
+M-T1).
 
 The product image runs ``ai-review serve`` with a Tier 3 ``defaults.yaml`` and no model. An MCP client — the
 SDK's own — signs in with an OAuth token that gitlab-emu issued, and asks for the brief over Streamable HTTP.
@@ -61,7 +62,7 @@ async def test_f_t3_brief_01_a_developer_gets_the_brief_of_an_open_mr(local: Har
     assert not result.is_error
     found = result.structured_content
     assert found is not None
-    assert set(found) == set(Brief.model_fields)  # every field of tier-3 §4.3
+    assert set(found) == set(Brief.model_fields)  # every field of design §4.10
     assert (found["project_id"], found["mr_iid"], found["publish"]) == (mr.project_id, mr.iid, True)
     paths = {call["path"] for call in local.gitlab_calls()}
     assert not [p for p in paths if "/repository/" in p or p.endswith(("/diffs", "/commits"))]  # a facade
@@ -127,7 +128,7 @@ async def test_f_t3_brief_08_too_many_requests_are_refused_for_that_person_only(
 async def test_f_t3_inst_02_a_tier_2_reviews_findings_are_the_first_tier_3_briefs_open_findings(
     env: Harness,
 ) -> None:
-    """tier-3 §8.3: an installation moved from Tier 2 to Tier 3 keeps the MRs' findings — the threads and the
+    """design §8.9: an installation moved from Tier 2 to Tier 3 keeps the MRs' findings — the threads and the
     state block are the same — and the next brief lists them (plan T13)."""
     env.start_service()  # Tier 2
     try:

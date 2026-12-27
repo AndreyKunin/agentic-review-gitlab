@@ -9,7 +9,7 @@
 4. Edit the one summary note: the open findings, each with its brief, and the hidden state block. With
    nothing open the note is deleted and the state kept in the bot's draft, which only the bot sees.
 
-Tier 3 (tier-3 §4.10) passes a ``NoteAttribution``: every note then ends with the signed marker of the person
+Tier 3 (design §4.13) passes a ``NoteAttribution``: every note then ends with the signed marker of the person
 who asked for the change, the summary note shows who that was, and the state block records who raised each
 finding and who last changed its state. Tiers 1 and 2 pass none, and their notes are unchanged.
 
@@ -170,7 +170,7 @@ def position(finding: FindingData, files: Sequence[ChangedFileData]) -> LinePosi
 
 @dataclass(frozen=True)
 class NoteAttribution:
-    """Tier 3: who asked for this change, and with what (tier-3 §4.10). ``by.version`` is the version that the
+    """Tier 3: who asked for this change, and with what (design §4.13). ``by.version`` is the version that the
     change produces. ``agent`` and ``model`` come from the client: they are shown only through ``cell``."""
 
     signer: Signer
@@ -226,7 +226,7 @@ def review_items(
 def attributed_findings(
     findings: Mapping[FindingId, TrackedFinding], before: ReviewState | None, user_id: int
 ) -> dict[FindingId, TrackedFinding]:
-    """Who raised each finding and who last changed its state (tier-3 §4.10), as GitLab user ids. A finding
+    """Who raised each finding and who last changed its state (design §4.13), as GitLab user ids. A finding
     the MR's state did not have was raised now; a finding whose state changed was changed now."""
     result: dict[FindingId, TrackedFinding] = {}
     for finding_id, finding in findings.items():
@@ -298,7 +298,7 @@ def summary_note(
     added = sum(f.added_lines for f in prepared.changed_files)
     removed = sum(f.removed_lines for f in prepared.changed_files)
     title = f"### 🤖 AI review — `{head[:7]}`"
-    if files:  # Tier 3 reads no diff (tier-3 §1), so it has no counts to show
+    if files:  # Tier 3 reads no diff (design §1.2), so it has no counts to show
         title += f" ({files} file{'s' * (files != 1)}, +{added} / -{removed})"
     rows = open_rows(plan)
     if not note_shown(result, plan):
@@ -366,7 +366,7 @@ async def publish(
 
     ``decide`` (the gate check) sees the planned findings and returns the gate state, its commit and the
     verdict line for the summary note; without it, ``gate``, ``gate_sha`` and ``extras.verdict`` are used as
-    given. ``attribution``: Tier 3 only (tier-3 §4.10).
+    given. ``attribution``: Tier 3 only (design §4.13).
     """
     threads = await gitlab.list_bot_threads(mr.ref)
     loaded = await store.load(mr.ref, threads)

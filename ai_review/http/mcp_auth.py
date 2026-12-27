@@ -1,4 +1,4 @@
-"""Sign-in and access of the Tier 3 service (tier-3 §6; plan T3). GitLab is the sign-in server; the service
+"""Sign-in and access of the Tier 3 service (design §5.9; plan T3). GitLab is the sign-in server; the service
 is only the protected resource.
 
 - **Where to sign in.** ``/.well-known/oauth-protected-resource`` (RFC 9728; also with the ``/mcp`` suffix the
@@ -124,7 +124,7 @@ def project_not_found() -> Problem:
 
 
 class AccessCheck:
-    """The person's access level in a project, asked with the bot's token (tier-3 §6, step 5). Not a member:
+    """The person's access level in a project, asked with the bot's token (design §5.9, step 5). Not a member:
     ``404``, as for a missing project; a member below the minimum, who can see the project: ``403``."""
 
     def __init__(self, gitlab: SignInGitLab, *, minimum: int) -> None:
@@ -186,7 +186,7 @@ def protected_resource_metadata(request: Request, authorization_server: str) -> 
 
 
 def challenge(request: Request, *, invalid: bool) -> str:
-    """The ``WWW-Authenticate`` value of a ``401``: where to sign in, and the scope (tier-3 §6, step 1)."""
+    """The ``WWW-Authenticate`` value of a ``401``: where to sign in, and the scope (design §5.9, step 1)."""
     value = f'Bearer resource_metadata="{_base(request)}{METADATA_PATH}{MCP_PATH}", scope="{SCOPE}"'
     return value + ', error="invalid_token"' if invalid else value
 
@@ -197,7 +197,7 @@ def bearer_token(request: Request) -> SecretValue | None:
 
 
 def transport_allowed(request: Request, *, allow_plain_http: bool = False) -> bool:
-    """Production is HTTPS only (tier-3 §6, step 7; user decision 2026-12-21): TLS, or plain HTTP from this
+    """Production is HTTPS only (design §5.9, step 7; user decision 2026-12-21): TLS, or plain HTTP from this
     machine, which is a reverse proxy on it — its forwarded headers give the scheme it was reached with.
     ``allow_plain_http`` (``AI_REVIEW_ALLOW_PLAIN_HTTP=1``) is for tests: plain HTTP from anywhere."""
     if allow_plain_http or request.url.scheme == "https":

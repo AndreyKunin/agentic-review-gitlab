@@ -1,4 +1,4 @@
-# The ai-review chart as a Tier 3 service (tier-3 test plan §5): the same chart and image as Tier 2, with a Tier 3
+# The ai-review chart as a Tier 3 service (test plan §5.3): the same chart and image as Tier 2, with a Tier 3
 # defaults.yaml (provision.py's local-defaults.yaml, as `--set-file defaults=`) and its own secret: the bot's token,
 # the signing key, and plain HTTP, because the cluster's ingress is plain HTTP (tests only). No model, no webhook.
 # setup.sh adds gitlabUrl and the GitLab CIDR. The tests reach it through Traefik by its host name.

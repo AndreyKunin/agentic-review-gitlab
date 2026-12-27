@@ -1,11 +1,11 @@
-"""Tier 3: the brief (tier-3 §1, §4.3, §4.7, §9; plan T4). What the developer's agent needs to review an MR,
-or a refusal.
+"""Tier 3: the brief (design §1.2, §4.10, §4.11, §4.7; plan T4). What the developer's agent needs to review an
+MR, or a refusal.
 
-The service is a facade over GitLab (tier-3 §1): it reads only GitLab's own content — the MR, its threads and
-notes, the state block, membership — and never the reviewed code or any file of the repository, the project's
-``ai-review-rules.yaml`` included. The brief carries the installation's defaults from ``defaults.yaml``; the
-agent reads the project file in its checkout and applies it over them, works out the range with git, and
-checks its findings against the code itself.
+The service is a facade over GitLab (design §1.2): it reads only GitLab's own content — the MR, its threads
+and notes, the state block, membership — and never the reviewed code or any file of the repository, the
+project's ``ai-review-rules.yaml`` included. The brief carries the installation's defaults from
+``defaults.yaml``; the agent reads the project file in its checkout and applies it over them, works out the
+range with git, and checks its findings against the code itself.
 
 The service holds nothing while the developer reviews. The brief carries the MR's version ``N`` and the
 discussion fingerprint ``D`` with its signature; the result brings all three back, and the service checks them
@@ -69,7 +69,7 @@ class LocalReviewRefused(Exception):
 
 
 class VersionReader(Protocol):
-    """The MR's version (tier-3 §9, ``MrVersionStore.mr_version``): 0 for an MR without a row."""
+    """The MR's version (design §4.7, ``MrVersionStore.mr_version``): 0 for an MR without a row."""
 
     async def mr_version(self, mr: MrRef) -> int: ...
 
@@ -96,14 +96,14 @@ SECRET_FLAG = (
 
 
 class LocalFinding(CandidateSubmission):
-    """A finding of a Tier 3 result: the agent says itself whether it is about a secret (tier-3 §4.7; user
+    """A finding of a Tier 3 result: the agent says itself whether it is about a secret (design §4.11; user
     decision 2026-12-25: decided by the agent's reasoning, not by the service's word lists or patterns)."""
 
     secret: bool = Field(description=SECRET_FLAG)
 
 
 class LocalResult(BaseModel):
-    """What the agent sends with ``ai_review_submit``: its findings, rechecks and judgments (tier-3 §4.9)."""
+    """What the agent sends with ``ai_review_submit``: its findings, rechecks and judgments (design §4.12)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -122,13 +122,13 @@ class LocalResult(BaseModel):
     )
     severity_threshold: SeverityName = Field(
         description="review.severity_threshold as applied: the brief's default, or the project file's. "
-        "Findings at or above it get a thread (user decision 2026-12-21, tier-3 Q-21)."
+        "Findings at or above it get a thread (user decision 2026-12-21, design §10 Q-21)."
     )
 
 
 def result_schema() -> dict[str, object]:
-    """The JSON schema of ``LocalResult``; a finding's ``secret`` says how a secret is reported (tier-3
-    §4.7)."""
+    """The JSON schema of ``LocalResult``; a finding's ``secret`` says how a secret is reported (design
+    §4.11)."""
     return LocalResult.model_json_schema()
 
 
@@ -175,7 +175,7 @@ class BriefThread(_Brief):
 
 
 class Brief(_Brief):
-    """What ``ai_review_brief`` returns (tier-3 §4.3)."""
+    """What ``ai_review_brief`` returns (design §4.10)."""
 
     schema_version: int  # of the result
     version: int
@@ -203,7 +203,7 @@ class Brief(_Brief):
 
 
 def discussion_fingerprint(discussions: Sequence[MrDiscussion]) -> str:
-    """SHA-256 over the MR's discussions as GitLab holds them (tier-3 §9): each discussion's id, and of each
+    """SHA-256 over the MR's discussions as GitLab holds them (design §4.7): each discussion's id, and of each
     of its notes the id, the last change, and whether and by whom it is resolved — system notes left out, and
     so a discussion of system notes alone, which GitLab adds to a new MR after it answered. The order GitLab
     lists them in does not count."""
@@ -289,13 +289,13 @@ REVIEW_INSTRUCTIONS = "\n".join(
 
 
 def review_instructions() -> str:
-    """The review instructions of tier-3 §4.7: in the brief, the resource and the prompt."""
+    """The review instructions of design §4.11: in the brief, the resource and the prompt."""
     return REVIEW_INSTRUCTIONS
 
 
 @dataclass
 class LocalReviewService:
-    """Tier 3's brief (tier-3 §4.3). Applying a result is ``local_apply.LocalApplyService``."""
+    """Tier 3's brief (design §4.10). Applying a result is ``local_apply.LocalApplyService``."""
 
     gitlab: BriefGitLab
     mr_state: MrStateReader
@@ -307,7 +307,7 @@ class LocalReviewService:
         """The brief of ``mr``, or ``LocalReviewRefused``: 404 for an MR that does not exist or cannot be
         seen, 403 for a fork MR, 409 while GitLab prepares a new MR, 503 when GitLab cannot be reached. The
         project's own switches (enabled, external_processing, publish) are in its ai-review-rules.yaml, which
-        the agent reads and applies (tier-3 §1).
+        the agent reads and applies (design §1.2).
 
         The version is read first and the discussions before the threads and the state they protect: a
         publish or a reply that lands while the brief reads then makes the version or the fingerprint stale,

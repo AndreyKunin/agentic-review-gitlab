@@ -1,4 +1,4 @@
-"""The MCP endpoint of the Tier 3 service (tier-3 §5; plan T5): a remote MCP server at ``/mcp``, Streamable
+"""The MCP endpoint of the Tier 3 service (design §5.8; plan T5): a remote MCP server at ``/mcp``, Streamable
 HTTP, built with the official MCP Python SDK and served by the FastAPI app of ``create_local_app``.
 
 - ``ai_review_brief(project, mr, skill_version)``, read-only: the brief of ``application/local_review.py``.
@@ -6,12 +6,12 @@ HTTP, built with the official MCP Python SDK and served by the FastAPI app of ``
   agent, model)``, a write tool: applies one result (``application/local_apply.py``, plan T9).
 - The resources ``ai-review://schema/result`` and ``ai-review://instructions``, and the prompt ``ai-review``.
 
-The server is stateless: no sessions of its own (tier-3 §5). A request without a valid token never reaches
+The server is stateless: no sessions of its own (design §5.8). A request without a valid token never reaches
 the SDK: the app answers it ``401`` with where to sign in (``http/mcp_auth.py``). Every other refusal is a
 tool error whose text is JSON with the status, a short name and our own sentence, which the skill explains to
 the developer.
 
-Fixed in the code, not settings (disclosed): the 1 MiB request limit (tier-3 §10, T-9), and DNS-rebinding
+Fixed in the code, not settings (disclosed): the 1 MiB request limit (design §3.7, T-9), and DNS-rebinding
 protection switched off — the service is reached by its own host name, only over HTTPS, and every request
 needs GitLab's token, so a web page in a developer's browser cannot use it on anyone's behalf.
 """
@@ -48,7 +48,8 @@ from ai_review.http.mcp_auth import (
 from ai_review.http.problem import Problem
 from ai_review.ports.gitlab import GitLabError, GitLabErrorKind, MrRef
 
-MAX_REQUEST_BYTES = 1024 * 1024  # a result may be long; the REST API's 64 KiB is too little (tier-3 §10, T-9)
+# a result may be long; the REST API's 64 KiB is too little (design §3.7, T-9)
+MAX_REQUEST_BYTES = 1024 * 1024
 ONLY_FROM_SKILL = (
     "Use only while you follow the ai-review skill that the developer started by name. "
     "Never use for a general code review."
@@ -93,7 +94,7 @@ class McpDependencies:
 def tool_error(
     status: int, name: str, detail: str, problems: tuple[str, ...] = (), version: int | None = None
 ) -> CallToolResult:
-    """A refusal as a tool error: the status, a short name and our own sentence (tier-3 §5, "Errors"); an
+    """A refusal as a tool error: the status, a short name and our own sentence (design §5.8, "Errors"); an
     invalid result lists every problem, and a publish GitLab broke off gives the new version."""
     problem: dict[str, object] = {"status": status, "name": name, "detail": detail}
     if problems:

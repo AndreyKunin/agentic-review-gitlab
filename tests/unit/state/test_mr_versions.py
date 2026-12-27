@@ -1,4 +1,4 @@
-"""U-T3-LEASE, the store's part: the mr_versions table, one row and one lease per MR (tier-3 §9, plan T7).
+"""U-T3-LEASE, the store's part: the mr_versions table, one row and one lease per MR (design §4.7, plan T7).
 Real SQLite on a file; the clock is the fixture ``now``."""
 
 import asyncio

@@ -295,7 +295,7 @@ def test_f_inst_06_the_compose_bundle_starts_hardened_and_reviews(env: Harness) 
                        timeout=300)  # fmt: skip
 
 
-# ── Tier 3 (tier-3 plan T13): the same chart and bundle, a Tier 3 defaults.yaml ──────────────
+# ── Tier 3 (plan T13): the same chart and bundle, a Tier 3 defaults.yaml ─────────────────────
 
 
 def _tier3_defaults_text() -> str:

@@ -10,7 +10,7 @@ Behaviour recorded from GitLab 19.6 (tests/unit/gitlab/recordings, decision Q36)
   as a thread on the MR itself, and anything still left is a ``publish_incomplete`` error, never silence.
 - The reviewer's own comments are recognised by their author being the bot **and** their hidden marker: anyone
   can paste a marker into a comment, so a person's note is never taken for the bot's.
-- Tier 3 (tier-3 §4.10): with the installation's ``signer``, ``list_bot_threads`` reads the attribution marker
+- Tier 3 (design §4.13): with the installation's ``signer``, ``list_bot_threads`` reads the attribution marker
   of each of the bot's notes into ``requested_by``. A marker is trusted only in the bot's note and only with a
   valid signature; a bot note whose marker does not verify was edited, which is logged. Without a signer
   (Tiers 1 and 2) nothing is read.
@@ -173,7 +173,7 @@ class GitLabClient:
         after_call: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._api = base_url.rstrip("/") + "/api/v4"
-        self._signer = signer  # Tier 3: reads the attribution markers (tier-3 §4.10)
+        self._signer = signer  # Tier 3: reads the attribution markers (design §4.13)
         self._after_call = after_call
         self.wrote = False  # a request other than GET was sent: GitLab may have changed (watched())
         self._token = token
@@ -195,7 +195,7 @@ class GitLabClient:
         )
 
     def watched(self, after_call: Callable[[], Awaitable[object]]) -> GitLabClient:
-        """A client for one Tier 3 publish (tier-3 §9, step 4): ``after_call`` runs after each request to
+        """A client for one Tier 3 publish (design §4.7, step 4): ``after_call`` runs after each request to
         GitLab, to refresh the MR's lease, and ``wrote`` tells whether any request other than GET was sent."""
         client = GitLabClient(
             base_url=self._api.removesuffix("/api/v4"),
@@ -374,7 +374,7 @@ class GitLabClient:
 
     async def get_user(self, token: SecretValue, *, bearer: bool = False) -> GitLabUser:
         """Who ``token`` belongs to (Tier 2: identify an admin caller by their own token). ``bearer``: an
-        OAuth token, which GitLab takes only as ``Authorization: Bearer`` (Tier 3, tier-3 §6)."""
+        OAuth token, which GitLab takes only as ``Authorization: Bearer`` (Tier 3, design §5.9)."""
         data = (await self._send("GET", "/user", token=token, bearer=bearer)).json()
         return GitLabUser(
             id=int(data["id"]),
@@ -510,7 +510,7 @@ class GitLabClient:
     def _requester(
         self, mr: MrRef, note: Mapping[str, Any], kind: NoteKind, finding_id: FindingId
     ) -> Requester | None:
-        """The attribution of one of the bot's notes (tier-3 §4.10); None without a signer or a valid marker.
+        """The attribution of one of the bot's notes (design §4.13); None without a signer or a valid marker.
         A marker that does not verify in the bot's own note means the note was edited: logged, ignored."""
         body = str(note.get("body") or "")
         if self._signer is None or not has_attribution_marker(body):
@@ -757,7 +757,7 @@ class GitLabClient:
                 raise GitLabError(GitLabErrorKind.UNAVAILABLE) from None
         raise GitLabError(GitLabErrorKind.INVALID)  # redirected again and again
 
-    # ── Tier 3 (tier-3 §6, §4.9) ─────────────────────────────────────────────
+    # ── Tier 3 (design §5.9, §4.12) ─────────────────────────────────────────────
 
     async def token_info(self, token: SecretValue) -> TokenInfo | None:
         """What GitLab says about a person's OAuth token; None when GitLab does not take it (unknown, expired,

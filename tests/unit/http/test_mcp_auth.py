@@ -1,5 +1,5 @@
-"""U-T3-AUTH: sign-in and access of the Tier 3 service (tier-3 §6; plan T3). GitLab is the sign-in server; the
-service only checks the person's token with GitLab, never stores, logs or passes it on."""
+"""U-T3-AUTH: sign-in and access of the Tier 3 service (design §5.9; plan T3). GitLab is the sign-in server;
+the service only checks the person's token with GitLab, never stores, logs or passes it on."""
 
 import logging
 from dataclasses import dataclass, field

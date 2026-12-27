@@ -1,4 +1,4 @@
-"""U-T3-VAL: the checks of a Tier 3 result that need no code (tier-3 §1, §4.9; plan T9)."""
+"""U-T3-VAL: the checks of a Tier 3 result that need no code (design §1.2, §4.12; plan T9)."""
 
 from typing import Any
 

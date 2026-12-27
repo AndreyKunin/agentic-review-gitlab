@@ -302,7 +302,7 @@ DROP TABLE review_steps;
 ALTER TABLE review_steps_v3 RENAME TO review_steps;
 """
 
-# Version 4 (plan T7): Tier 3's version and lease of each MR (tier-3 §9). Exactly one row per MR, never deleted:
+# Version 4 (plan T7): Tier 3's version and lease of each MR (design §4.7). Exactly one row per MR, never deleted:
 # the lease is the row's two lease columns, so the row itself is the MR's mutual exclusion.
 V4_MR_VERSIONS = """
 CREATE TABLE mr_versions (

@@ -311,7 +311,7 @@ def _deploy_files(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
 def _add_agent_pack_parser(commands: Any) -> None:
     pack = commands.add_parser(
         "agent-pack",
-        help="Write the files a coding agent needs for Tier 3 reviews (tier-3 §11).",
+        help="Write the files a coding agent needs for Tier 3 reviews (design §4.14).",
         description="The agent packs of Tier 3: for each supported coding agent, the ai-review instructions "
         "in its wrapper, its MCP configuration, an optional tool approval and a README. They carry the "
         "installation's values: the service's address, the GitLab OAuth client id and the callback ports.",
@@ -363,7 +363,7 @@ def _add_agent_pack_parser(commands: Any) -> None:
 
 
 def _agent_pack(args: argparse.Namespace, environ: Mapping[str, str], out: TextIO, err: TextIO) -> int:
-    """``ai-review agent-pack``: tier-3 §11."""
+    """``ai-review agent-pack``: design §4.14."""
     manifest = agent_packs.load_manifest()
     if args.pack_command == "list":
         for line in agent_packs.list_lines(manifest):
@@ -953,7 +953,7 @@ async def _prepare(environ: Mapping[str, str], content: bytes) -> _Prepared | li
         secrets = await load_service_secrets(defaults, environ)
     except SecretsUnavailable as error:
         return [f"secrets ({error.provider}): {p}" for p in error.problems]
-    local = isinstance(defaults, LocalDefaultsFile)  # Tier 3: no model (tier-3 §8.1)
+    local = isinstance(defaults, LocalDefaultsFile)  # Tier 3: no model (design §2.1)
     try:
         env = load_environment(with_secrets(environ, secrets), Role.LOCAL_SERVE if local else Role.SERVE)
     except EnvironmentInvalid as error:
@@ -1047,7 +1047,7 @@ async def _run_local_service(
     revision: int,
     prepared: _Prepared,
 ) -> int:
-    """The Tier 3 service (tier-3 §8.1): no model, no review or question processes, no webhooks. It answers
+    """The Tier 3 service (design §2.1): no model, no review or question processes, no webhooks. It answers
     its probes, where to sign in, and the MCP endpoint (plan T5)."""
     logs.protect(value.reveal() for value in prepared.secrets.values())
     env, local = prepared.env, prepared.defaults
@@ -1069,7 +1069,7 @@ async def _run_local_service(
                     mr_state=SummaryNoteStore(gitlab),
                     defaults=defaults,
                     signer=signer,
-                    versions=store,  # the mr_versions table (tier-3 §9)
+                    versions=store,  # the mr_versions table (design §4.7)
                 ),
                 publisher=LocalApplyService(
                     gitlab=gitlab,

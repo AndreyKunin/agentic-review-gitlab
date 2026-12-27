@@ -39,7 +39,7 @@ RETRY_DELAYS_S = (3.0, 6.0)  # about 10 s in all before the service gives up
 
 
 def secret_names(defaults: Installation) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(required, optional) secret names of the service: Tier 2, or Tier 3 (tier-3 §8.1)."""
+    """(required, optional) secret names of the service: Tier 2, or Tier 3 (design §2.1)."""
     if isinstance(defaults, LocalDefaultsFile):
         return LOCAL_SECRETS_REQUIRED, ()
     required = list(GITLAB_SECRETS_REQUIRED)

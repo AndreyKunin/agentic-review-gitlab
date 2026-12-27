@@ -194,5 +194,5 @@ def builtin_local_defaults_text() -> str:
 
 
 def builtin_local_defaults() -> LoadedYaml:
-    """The Tier 3 defaults.yaml template (tier-3 §14): local_reviews without the GitLab client id."""
+    """The Tier 3 defaults.yaml template (design §9.1): local_reviews without the GitLab client id."""
     return parse_text(builtin_local_defaults_text().encode(), BUILTIN_LOCAL_DEFAULTS_SOURCE)

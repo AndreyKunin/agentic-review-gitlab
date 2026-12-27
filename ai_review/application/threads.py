@@ -61,7 +61,7 @@ ASKED_MARKER = "<!-- ai-review:asked -->"  # the reviewer asked why a thread was
 class ThreadRules:
     severity_threshold: Severity  # review.severity_threshold: below it, a summary row only
     fail_on: Severity  # gate.fail_on: at or above it, a finding blocks and always gets a thread
-    max_inline_comments: int | None  # review.max_inline_comments; None: no limit (Tier 3, tier-3 §4.7)
+    max_inline_comments: int | None  # review.max_inline_comments; None: no limit (Tier 3, design §4.11)
     focus: tuple[str, ...]  # review.focus: category order for ties
 
 

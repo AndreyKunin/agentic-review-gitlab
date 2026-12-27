@@ -387,7 +387,7 @@ async def test_the_merge_requests_description(gitlab: GitLabClient, world: World
     assert (await gitlab.get_merge_request(world.ref)).description == "Adds CSV exports. Closes #12."
 
 
-# ── Tier 3: a watched client for one publish (tier-3 §9, step 4; plan T9) ────
+# ── Tier 3: a watched client for one publish (design §4.7, step 4; plan T9) ────
 
 
 def wrote(client: GitLabClient) -> bool:

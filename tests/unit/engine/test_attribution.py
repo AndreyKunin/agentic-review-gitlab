@@ -1,4 +1,4 @@
-"""U-T3-ATTR: who asked for each Tier 3 note, kept in GitLab (tier-3 §4.10; plan T8). Publishing runs on
+"""U-T3-ATTR: who asked for each Tier 3 note, kept in GitLab (design §4.13; plan T8). Publishing runs on
 gitlab-emu, as in ``test_publish.py``; markers are read back with a client that has the signing key."""
 
 import logging

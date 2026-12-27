@@ -1,4 +1,4 @@
-r"""Agent packs (tier-3 §11): the files a coding agent needs to run an AI review of a merge request with the
+r"""Agent packs (design §4.14): the files a coding agent needs to run an AI review of a merge request with the
 Tier 3 service — the one instruction text (``instructions.md``) in each agent's wrapper, its MCP
 configuration, an optional tool approval and a README.
 
@@ -9,7 +9,7 @@ agent's own placeholder, such as Gemini CLI's ``{{args}}``. Rendering is determi
 endings.
 
 A file marked ``printed`` is not written into the project: it is the entry for the developer's own settings
-(Cline and Goose cannot read the MCP server from the project, tier-3 §11.2), and the command prints it with
+(Cline and Goose cannot read the MCP server from the project, design §4.14), and the command prints it with
 where it goes.
 
 An option (``--approval``, ``--private-network``) either adds a file of the pack or, where the agent keeps the
@@ -197,7 +197,7 @@ def redirect_uris(
     manifest: Manifest, agent_ids: Sequence[str], ports: Sequence[int], service_url: str | None = None
 ) -> list[str]:
     """The callback addresses the GitLab OAuth application must list for these agents (all agents with a
-    pack when none is named), in the manifest's order, without repeats (tier-3 §11.3). Codex's address needs
+    pack when none is named), in the manifest's order, without repeats (design §4.14). Codex's address needs
     the service's URL."""
     agents = (
         [manifest.agent(a) for a in agent_ids] if agent_ids else [a for a in manifest.agents if a.has_pack]

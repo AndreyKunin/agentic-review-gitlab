@@ -1,4 +1,4 @@
-"""U-T3-SIG: the signing key (tier-3 §4.10, §9; plan T2). One key, ``AI_REVIEW_SIGNING_KEY``, signs what the
+"""U-T3-SIG: the signing key (design §4.13, §4.7; plan T2). One key, ``AI_REVIEW_SIGNING_KEY``, signs what the
 service hands out and later trusts again; every signed text starts with its purpose, so a signature made for
 one purpose is never accepted for the other."""
 

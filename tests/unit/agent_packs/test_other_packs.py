@@ -1,4 +1,4 @@
-"""U-T3-PACK-13 to 20: the packs of the other supported agents (tier-3 §11.2, §11.3; plan T11). The formats
+"""U-T3-PACK-13 to 20: the packs of the other supported agents (design §4.14; plan T11). The formats
 were checked on 2026-12-22 in each agent's documentation and, for the open-source ones, in their code; the
 files are checked here as the agents read them."""
 
@@ -246,7 +246,7 @@ def test_the_approval_where_the_agent_has_one_is_for_the_brief_only() -> None:
     assert ".cursor/permissions.json" not in pack("cursor")
     devin = json.loads(pack("devin", "approval")[".devin/config.json"])
     assert devin == {"permissions": {"allow": ["mcp__ai-review__ai_review_brief"]}}
-    for agent_id in SUPPORTED:  # ai_review_submit is never approved in advance (tier-3 §11.1)
+    for agent_id in SUPPORTED:  # ai_review_submit is never approved in advance (design §4.14)
         files = pack(agent_id, *sorted(MANIFEST.agent(agent_id).offered_options))
         instructions = MANIFEST.agent(agent_id).files[0].path
         config = [

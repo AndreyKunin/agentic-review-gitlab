@@ -1,7 +1,7 @@
 """A person signs in to GitLab in a browser and consents, and the agent's app exchanges the code with PKCE
-S256 (tier-3 §6): the OAuth round trip a coding agent's app makes, scripted against a real GitLab. Used by the
-Tier 3 recorder and by the integration suite (test plan §5.1). Nothing it handles is printed: the password and
-the tokens stay with the caller.
+S256 (design §5.9): the OAuth round trip a coding agent's app makes, scripted against a real GitLab. Used by
+the Tier 3 recorder and by the integration suite (test plan §5.1). Nothing it handles is printed: the password
+and the tokens stay with the caller.
 """
 
 import base64

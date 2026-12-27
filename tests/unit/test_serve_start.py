@@ -101,7 +101,7 @@ async def test_a_file_that_cannot_start_stops_the_service_with_every_problem(
     assert not (tmp_path / "ai-review.db").exists()  # nothing recorded for a start that did not happen
 
 
-# ── Tier 3 (tier-3 §8.1; plan T0): no model, no review processes, no webhooks ──
+# ── Tier 3 (design §2.1; plan T0): no model, no review processes, no webhooks ──
 
 TIER3_ENVIRON = {
     "GITLAB_URL": "https://gitlab.example",
@@ -163,7 +163,7 @@ async def test_u_t3_srv_02_03_the_tier3_app_answers_its_probes_and_nothing_of_ti
         assert (await client.post("/v1/gitlab-events", json={})).status_code == 404  # no webhooks (SRV-02)
         gate_check = "/v1/projects/1/merge-requests/1/gate-checks"
         assert (await client.post(gate_check, json={})).status_code == 404  # no reviewing gate check (SRV-03)
-        assert (await client.get("/v1/openapi.json")).status_code == 404  # no REST in Tier 3 (tier-3 §5)
+        assert (await client.get("/v1/openapi.json")).status_code == 404  # no REST in Tier 3 (design §5.8)
 
 
 async def test_t5_the_tier3_service_serves_the_mcp_endpoint_behind_the_sign_in(

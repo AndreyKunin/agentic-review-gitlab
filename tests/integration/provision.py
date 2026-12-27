@@ -14,7 +14,7 @@
 - the group CI/CD variables of each tier;
 - GitLab's "allow requests to the local network from webhooks and integrations", which the webhooks to the
   cluster need (the value before is kept and restored by ``remove``);
-- Tier 3 (tier-3 test plan §5.1): ``<group>/tier3`` with the monorepo sample; a user ``review-it-out``, who is
+- Tier 3 (test plan §5.3): ``<group>/tier3`` with the monorepo sample; a user ``review-it-out``, who is
   in no group; an instance-wide, non-confidential OAuth application with the scope ``read_user`` and the
   callback ``http://127.0.0.1/callback``; the Tier 3 service's ``local-defaults.yaml`` and secrets
   (``service-local.env``). The users' passwords are kept in the state, for the scripted browser sign-in.
@@ -56,7 +56,7 @@ LOCAL_REQUESTS = "allow_local_requests_from_web_hooks_and_services"
 # GitLab reserves user names starting with "ai-" for its own AI accounts (checked 2026-12-05 on 19.6.2)
 USER_PREFIX = "review-it"
 ROLES = ("bot", "dev", "ops", "out")  # out: a member of nothing (Tier 3, I-T3-03)
-OAUTH_CALLBACK = "http://127.0.0.1/callback"  # the scripted sign-in's; any port on 127.0.0.1 (tier-3 §6)
+OAUTH_CALLBACK = "http://127.0.0.1/callback"  # the scripted sign-in's; any port on 127.0.0.1 (design §5.9)
 LOCAL_SERVICE_HOST = "ai-review-local.it"  # the Tier 3 service's host name on the cluster's ingress
 
 
@@ -365,7 +365,7 @@ def create(settings: Settings, repo: Path) -> None:
 
 
 def _tier3(gl: GitLab, settings: Settings, state: dict[str, Any]) -> None:
-    """The OAuth application and the Tier 3 service's settings and secrets (tier-3 test plan §5.1)."""
+    """The OAuth application and the Tier 3 service's settings and secrets (test plan §5.3)."""
     names = {"oauth": f"ai-review-it-{settings.group}", "oauth_other": f"other-it-{settings.group}"}
     for (
         key,
@@ -398,7 +398,7 @@ def _tier3(gl: GitLab, settings: Settings, state: dict[str, Any]) -> None:
         settings.state / "service-local.env",
         (
             f"GITLAB_API_TOKEN={state['users']['bot']['token']}\nAI_REVIEW_SIGNING_KEY={key}\n"
-            "AI_REVIEW_ALLOW_PLAIN_HTTP=1\n"  # the cluster's ingress is plain HTTP: tests only (tier-3 §6)
+            "AI_REVIEW_ALLOW_PLAIN_HTTP=1\n"  # the cluster's ingress is plain HTTP: tests only (design §5.9)
         ).encode(),
     )
     settings.save(state)

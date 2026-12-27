@@ -1,4 +1,4 @@
-"""U-T3-MCP: the MCP endpoint of the Tier 3 service (tier-3 §5; plan T5).
+"""U-T3-MCP: the MCP endpoint of the Tier 3 service (design §5.8; plan T5).
 
 Each test goes through the whole service: the SDK's own MCP client talks Streamable HTTP to the FastAPI app
 of ``create_local_app``, in process, and the service asks gitlab-emu with the real ``GitLabClient``. People

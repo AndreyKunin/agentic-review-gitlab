@@ -1,4 +1,4 @@
-"""U-T3-APPLY: applying one Tier 3 result (tier-3 §4.9, §9; plan T9). The whole application service on
+"""U-T3-APPLY: applying one Tier 3 result (design §4.12, §4.7; plan T9). The whole application service on
 gitlab-emu and a real SQLite store: a brief, then a submission built from it, as the agent sends it."""
 
 import re
@@ -170,7 +170,7 @@ async def test_u_t3_apply_01_a_complete_publish(env: Env) -> None:
         in note.body
     )
     assert read_attribution(SIGNER, note.body, NoteKind.SUMMARY, None) is not None
-    assert "**Verdict:**" not in note.body and "pipeline failed" not in note.body  # no gate (tier-3 §8.2)
+    assert "**Verdict:**" not in note.body and "pipeline failed" not in note.body  # no gate (design §3.5)
     state = (await SummaryNoteStore(env.gitlab).load(env.world.ref, [])).state
     assert state is not None and (state.gate, state.gate_sha) == (GateState.NONE, None)
 

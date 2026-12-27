@@ -9,7 +9,7 @@ The connection lives in one worker thread of its own; the async methods hand the
 the event loop never blocks on the disk. Timestamps come from the injected ``now`` (RFC 3339 UTC with
 milliseconds) and ids are prefixed ULIDs, which sort by creation time.
 
-The same file holds Tier 3's ``mr_versions`` table: one version and one lease per MR (tier-3 §9).
+The same file holds Tier 3's ``mr_versions`` table: one version and one lease per MR (design §4.7).
 """
 
 import asyncio
@@ -1120,7 +1120,7 @@ class SqliteStateStore:
 
         return await self._run(tx)
 
-    # ── Tier 3: one version and one lease per MR (tier-3 §9) ──────────────────
+    # ── Tier 3: one version and one lease per MR (design §4.7) ──────────────────
 
     async def mr_version(self, mr: MrRef) -> int:
         """The MR's version; 0 when it has no row yet."""
@@ -1135,7 +1135,7 @@ class SqliteStateStore:
         return await self._run(read)
 
     async def take_lease(self, mr: MrRef, change: str, lease_timeout: timedelta) -> LeaseAttempt:
-        """Step 2 of tier-3 §9: one upsert on the MR's row takes the lease when it is free or older than
+        """Step 2 of design §4.7: one upsert on the MR's row takes the lease when it is free or older than
         ``lease_timeout``; the MR's first lease creates the row at version 0. The row as it was before is read
         in the same transaction, only to report the previous owner of a takeover, or the holder."""
 

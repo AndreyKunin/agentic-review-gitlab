@@ -1,11 +1,11 @@
-"""Tier 3: the checks of a result that the service can make without the code (tier-3 §1, §4.9; plan T9).
+"""Tier 3: the checks of a result that the service can make without the code (design §1.2, §4.12; plan T9).
 
 The service never reads the reviewed code, so it checks only what it can see: the format (allowed values, text
 lengths, a clean repository path for every finding), and that the rechecks and judgments name labels from the
 brief, each at most once. Whether a finding is about a secret is the agent's decision (``secret``), made by
 reasoning: the service keeps no word lists or credential patterns (user decision 2026-12-25). The agent has
 checked each finding's file, line and evidence in its checkout
-(tier-3 §4.7). There is no limit on the number of findings; only the whole request has a size limit
+(design §4.11). There is no limit on the number of findings; only the whole request has a size limit
 (``http/mcp.py``). Every problem is listed at once, and no problem quotes what was sent.
 """
 
@@ -20,7 +20,7 @@ from ai_review.application.local_review import LocalResult
 
 def parse_result(data: Any) -> LocalResult | list[str]:
     """The result, or every problem of its format: where it is and what is wrong, never the value. Whether a
-    finding is about a secret is the agent's decision (``secret``; tier-3 §4.7): the service looks for no
+    finding is about a secret is the agent's decision (``secret``; design §4.11): the service looks for no
     words or shapes in its texts (user decision 2026-12-25)."""
     try:
         return LocalResult.model_validate(data)

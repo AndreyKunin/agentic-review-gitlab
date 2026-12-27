@@ -1,11 +1,11 @@
-"""Record the GitLab calls of Tier 3 (tier-3 plan T1) as test fixtures. Run by hand, never by tests.
+"""Record the GitLab calls of Tier 3 (plan T1) as test fixtures. Run by hand, never by tests.
 
     uv run --locked python -m tests.recording.record_gitlab_tier3 [--url http://localhost]
 
 It works in the scratch project of ``record_gitlab`` (``<token owner>/ai-review-recordings``) and saves
 ``tests/unit/gitlab/recordings/gitlab-19-tier3.json``; ``gitlab-19.json`` is not touched. It records:
 
-- the GitLab sign-in a Tier 3 service checks (tier-3 §6): GitLab's OAuth metadata, and
+- the GitLab sign-in a Tier 3 service checks (design §5.9): GitLab's OAuth metadata, and
   ``GET /oauth/token/info`` with an OAuth token, a personal access token and garbage; ``GET /user`` and
   ``GET /projects`` with the OAuth token. For that it creates a temporary instance-wide OAuth application
   (scope ``read_user``, no client secret) with the administrator's token, signs ``test_dev`` in with PKCE as a

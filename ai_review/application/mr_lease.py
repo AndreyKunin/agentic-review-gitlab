@@ -1,4 +1,4 @@
-"""The MR's lease for one versioned change (tier-3 §9, plan T7).
+"""The MR's lease for one versioned change (design §4.7, plan T7).
 
 ``MrLease.take`` waits for the MR's lease and returns it as a ``HeldLease``. While it holds the lease, the
 change refreshes it after each GitLab call, and a refresh that finds the lease taken over stops the change
@@ -12,7 +12,7 @@ Fixed 2026-12-25 (the review of the Tier 3 MR): the refresh's answer was thrown 
 refreshed only between requests, so a publish could lose its lease to a slow request and go on writing beside
 the new holder, with the same bot.
 
-Fixed in code (tier-3 §9 names them): the wait starts at 0.25 s and doubles at each try, and each wait is
+Fixed in code (design §4.7 names them): the wait starts at 0.25 s and doubles at each try, and each wait is
 shortened at random by up to half, so that two waiting changes do not wake together. A wait never goes past
 the moment when the holder's lease times out (``local_reviews.lease_timeout_seconds``), so the wait ends
 within the time-out: either the holder frees the lease, or this change takes it over. No "busy" answer.
@@ -119,7 +119,7 @@ class HeldLease:
 
 @dataclass
 class MrLease:
-    """Takes MRs' leases (tier-3 §9, step 2)."""
+    """Takes MRs' leases (design §4.7, step 2)."""
 
     store: MrVersionStore
     timeout: timedelta  # local_reviews.lease_timeout_seconds

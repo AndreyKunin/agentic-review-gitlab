@@ -1,5 +1,5 @@
-"""U-T3-BRIEF and U-T3-FP: the brief of a Tier 3 review and the discussion fingerprint (tier-3 §1, §4.3, §9;
-plan T4). The service is a facade over GitLab: the brief is made of GitLab's own content and the
+"""U-T3-BRIEF and U-T3-FP: the brief of a Tier 3 review and the discussion fingerprint (design §1.2, §4.10,
+§4.7; plan T4). The service is a facade over GitLab: the brief is made of GitLab's own content and the
 installation's defaults, never of the reviewed code or a file of the repository."""
 
 import itertools
@@ -159,7 +159,7 @@ class FakeGitLab:
 
 @dataclass
 class Versions:
-    """The mr_versions table's version of each MR; 0 without a row (tier-3 §9)."""
+    """The mr_versions table's version of each MR; 0 without a row (design §4.7)."""
 
     of: dict[MrRef, int] = field(default_factory=dict)
 
@@ -231,7 +231,7 @@ async def test_u_t3_brief_03_a_merged_or_closed_mr_gets_a_brief_that_may_not_be_
 
 async def test_u_t3_brief_04_05_the_brief_reads_only_gitlabs_own_content() -> None:
     """The project's switches (enabled, external_processing, publish) are in ai-review-rules.yaml: the agent
-    reads and applies them in its checkout; the service never reads a file of the repository (tier-3 §1)."""
+    reads and applies them in its checkout; the service never reads a file of the repository (design §1.2)."""
     gitlab = FakeGitLab()
     await service(gitlab).brief(MR)
     assert sorted(gitlab.read) == ["discussions", "mr", "project", "threads"]
@@ -362,7 +362,7 @@ async def test_u_t3_brief_14_the_installations_defaults_only() -> None:
         "ignore": ("**/*.lock",),
         "focus": ("security",),
         "severity_threshold": "high",
-    }  # no gate: Tier 3 has none (tier-3 §8.2)
+    }  # no gate: Tier 3 has none (design §3.5)
 
 
 def test_the_defaults_come_from_defaults_yaml() -> None:
@@ -414,7 +414,7 @@ async def test_u_t3_brief_16_unread_files_and_the_result_schema() -> None:
         "judgments",
         "unread",
         "severity_threshold",
-    }  # no gate_job, gate_mode or fail_on: Tier 3 has no gate (tier-3 §8.2)
+    }  # no gate_job, gate_mode or fail_on: Tier 3 has no gate (design §3.5)
     result = LocalResult.model_validate(
         {"schema_version": 1, "rechecks": [{"id": "O1", "status": "fixed", "reason": "Removed."}], **APPLIED}
     )

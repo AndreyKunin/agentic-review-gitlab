@@ -605,7 +605,7 @@ class DefaultsFile(_Model):
     secrets: SecretsSettings = Field(description="Where the service reads its secrets (Tier 2).")
 
 
-# ── Tier 3: local reviews (tier-3 §14) ───────────────────────────────────────
+# ── Tier 3: local reviews (design §9.1) ───────────────────────────────────────
 
 
 def _root_url(value: str) -> str:
@@ -662,7 +662,7 @@ class LocalReviewsSettings(_Model):
 
 
 class Tier3ReviewSettings(_Model):
-    """Tier 3's ``review``: what the brief carries to the developer's agent (tier-3 §4.3); Tier 2's limits of
+    """Tier 3's ``review``: what the brief carries to the developer's agent (design §4.10); Tier 2's limits of
     the review agent do not apply."""
 
     severity_threshold: SeverityName = Field(
@@ -674,7 +674,7 @@ class Tier3ReviewSettings(_Model):
 
 
 class LocalDefaultsFile(_Model):
-    """defaults.yaml of a Tier 3 installation: no model; the developers' own agents review (tier-3 §8.1). It
+    """defaults.yaml of a Tier 3 installation: no model; the developers' own agents review (design §2.1). It
     holds only what Tier 3 reads (defect 2026-12-25: it carried Tier 2's review limits and retention)."""
 
     version: Literal[1] = Field(description="Format version of the file; 1.")
@@ -691,7 +691,7 @@ class LocalDefaultsFile(_Model):
 type Installation = DefaultsFile | LocalDefaultsFile
 
 # Tier 3 has no gate: a team that wants merges blocked turns on GitLab's "All threads must be resolved"
-# (tier-3 §8.2, user decision 2026-12-21)
+# (design §3.5, user decision 2026-12-21)
 TIER2_ONLY_SECTIONS = ("budget", "concurrency", "review_process", "triggers", "gate", "retention")
 NOT_TIER3 = "does not apply to a Tier 3 installation (local_reviews)"
 BOTH_TIERS = (
@@ -808,7 +808,7 @@ class LocalReviewOverrides(_Model):
     publish: StrictBool | None = Field(
         default=None,
         description="Tier 3: false keeps every review a local file; nothing is posted. Read by the "
-        "developer's agent from its checkout, never by the service (tier-3 §1).",
+        "developer's agent from its checkout, never by the service (design §1.2).",
     )
 
 

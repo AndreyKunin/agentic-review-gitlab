@@ -1,4 +1,4 @@
-# The agents of tier-3 §11.2 and their packs. A pack is data: templates under <agent>/ and the values below.
+# The agents of design §4.14 and their packs. A pack is data: templates under <agent>/ and the values below.
 # skill_version: the version of instructions.md, sent as skill_version to ai_review_brief; raise it with the
 # text, and raise local_reviews.mcp.min_skill_version in defaults.yaml when older texts must update.
 skill_version: 2  # 2: findings carry "secret", decided by reasoning (2026-12-25)
@@ -33,7 +33,7 @@ agents:
       - http://localhost:{port}/callback
       - http://127.0.0.1:{port}/callback  # Claude Code 2.1.229 sent this address
 
-  # ── the other agents (researched 2026-12-22 in their documentation and, where open source, their code; tier-3 §11.2)
+  # ── the other agents (researched 2026-12-22 in their documentation and, where open source, their code; design §4.14)
 
   - id: openai-codex
     title: OpenAI Codex

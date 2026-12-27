@@ -237,7 +237,7 @@ class GitLabMrSettings:
 
 
 def local_review_defaults(defaults: LocalDefaultsFile) -> LocalReviewDefaults:
-    """Tier 3 (tier-3 §4.3): the installation's defaults a brief carries — from defaults.yaml only; the
+    """Tier 3 (design §4.10): the installation's defaults a brief carries — from defaults.yaml only; the
     developer's agent applies the project file over them in its own checkout."""
     return LocalReviewDefaults(
         enabled_by_default=defaults.projects.enabled_by_default,

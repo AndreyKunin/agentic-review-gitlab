@@ -1,4 +1,4 @@
-"""U-T3-GL: the GitLab calls of Tier 3 (tier-3 plan T1), against responses recorded from GitLab 19.6.2
+"""U-T3-GL: the GitLab calls of Tier 3 (plan T1), against responses recorded from GitLab 19.6.2
 (``recordings/gitlab-19-tier3.json``, made by ``tests/recording/record_gitlab_tier3.py``) and against
 gitlab-emu.
 """

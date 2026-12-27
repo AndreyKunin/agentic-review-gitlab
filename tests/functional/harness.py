@@ -435,8 +435,8 @@ class Harness:
         return str(target), environment
 
     def local_defaults(self, **changes: Any) -> tuple[str, dict[str, str]]:
-        """A Tier 3 defaults.yaml (tier-3 §14) in the shared volume, and the environment it needs: the signing
-        key, and plain HTTP, which only tests may use (tier-3 §6, step 7)."""
+        """A Tier 3 defaults.yaml (design §9.1) in the shared volume, and the environment it needs: the
+        signing key, and plain HTTP, which only tests may use (design §5.9, step 7)."""
         data = local_defaults_data()
         for path, value in changes.items():
             node = data
@@ -456,7 +456,7 @@ class Harness:
         client_id: str = TEST_CLIENT_ID,
         scopes: tuple[str, ...] = ("read_user",),
     ) -> str:
-        """A person signed in through their agent's app: gitlab-emu issues an OAuth token (tier-3 §6)."""
+        """A person signed in through their agent's app: gitlab-emu issues an OAuth token (design §5.9)."""
         answer = self.gitlab.post(
             "/_emu/oauth-tokens",
             json={"username": username, "application_uid": client_id, "scopes": list(scopes)},

@@ -212,7 +212,7 @@ class Pipeline:
 
 @dataclass
 class OAuthToken:
-    """An OAuth access token GitLab issued to a user for an application (tier-3 §6)."""
+    """An OAuth access token GitLab issued to a user for an application (design §5.9)."""
 
     token: str
     user_id: int

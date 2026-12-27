@@ -49,7 +49,7 @@ class PipelineJob:
 
 @dataclass(frozen=True)
 class TokenInfo:
-    """What GitLab says about a person's OAuth token (``GET /oauth/token/info``; tier-3 §6)."""
+    """What GitLab says about a person's OAuth token (``GET /oauth/token/info``; design §5.9)."""
 
     user_id: int  # resource_owner_id
     application_uid: str  # the client id of the OAuth application the token was issued to
@@ -67,7 +67,7 @@ class MrNote:
     author_username: str
     system: bool
     created_at: datetime | None = None  # None: GitLab did not say (never in a recorded answer)
-    updated_at: str = ""  # as GitLab writes it; an edit changes it (the discussion fingerprint, tier-3 §9)
+    updated_at: str = ""  # as GitLab writes it; an edit changes it (the discussion fingerprint, design §4.7)
     resolved: bool = False
     resolved_by_id: int | None = None
 
@@ -106,7 +106,7 @@ class MrSnapshot:
 
 @dataclass(frozen=True)
 class ProjectInfo:
-    """A project as a clone needs it (``GET /projects/:id``; tier-3 §4.3)."""
+    """A project as a clone needs it (``GET /projects/:id``; design §4.10)."""
 
     id: int
     path: str  # path_with_namespace

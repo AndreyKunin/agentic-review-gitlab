@@ -1,4 +1,4 @@
-"""Tier 3: applying one review result to an MR (tier-3 §4.9, §9; plan T9).
+"""Tier 3: applying one review result to an MR (design §4.12, §4.7; plan T9).
 
 ``ai_review_submit`` sends all changes at once. The service applies them as one versioned change:
 
@@ -10,12 +10,13 @@
    otherwise ``409 version-conflict``. The MR must be open (``409 mr-closed``) and its head the reviewed one
    (``409 head-moved``). The rechecks and judgments must name labels of the brief (``422``).
 4. It publishes with Tier 2's rules (``steps/publish.py``): every finding at or above the result's
-   ``severity_threshold`` gets a thread (no limit on their number; tier-3 Q-21), every note carries the
-   attribution (tier-3 §4.10), and every text goes through ``safe_text``. Tier 3 has no gate (tier-3 §8.2):
+   ``severity_threshold`` gets a thread (no limit on their number; design §10 Q-21), every note carries the
+   attribution (design §4.13), and every text goes through ``safe_text``. Tier 3 has no gate (design §3.5):
    the state block records none, and the summary note has no verdict line; a team that wants merges blocked
    turns on GitLab's "All threads must be resolved". The finding ids are computed from file, key and
    evidence. A finding of the category ``secret`` is masked first (``masked``): none of the agent's text is
-   posted or stored, and a signed tag stands for its evidence. No Secret Detection report is read (§4.7).
+   posted or stored, and a signed tag stands for its evidence. No Secret Detection report is read (design
+   §4.11).
 5. It commits: the version goes to ``N+1`` and the lease is freed in one statement.
 
 Every write to GitLab changes the version: once a request other than GET was sent, the change commits even
@@ -114,7 +115,7 @@ class Submission:
 
 
 class Applied(BaseModel):
-    """The answer to a complete publish (tier-3 §4.9)."""
+    """The answer to a complete publish (design §4.12)."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -137,7 +138,7 @@ class LocalApplyService:
     focus: tuple[str, ...]  # review.focus of defaults.yaml: the order of ties (the result does not carry it)
 
     async def apply(self, mr: MrRef, user_id: int, username: str, submission: Submission) -> Applied:
-        """Apply ``submission`` for the signed-in person, or ``LocalReviewRefused`` with tier-3 §5's
+        """Apply ``submission`` for the signed-in person, or ``LocalReviewRefused`` with design §5.8's
         status."""
         if not self.signer.verify(
             submission.fingerprint_signature,
@@ -174,7 +175,7 @@ class LocalApplyService:
                 if isinstance(error, GitLabError):
                     raise _gitlab_refusal(error) from None
                 raise
-            version = await held.commit()  # every write changes the version (tier-3 §4.9)
+            version = await held.commit()  # every write changes the version (design §4.12)
             log.warning(
                 "the publish of MR %s!%s for %s was broken off; the MR is at version %d",
                 mr.project_id, mr.mr_iid, username, version,
@@ -241,7 +242,7 @@ class LocalApplyService:
             store=store,
             mr=snapshot,
             result=engine,
-            # every finding at or above the threshold gets a thread, and nothing else does (tier-3 §4.7)
+            # every finding at or above the threshold gets a thread, and nothing else does (design §4.11)
             rules=ThreadRules(
                 severity_threshold=threshold, fail_on=threshold, max_inline_comments=None, focus=self.focus
             ),
@@ -280,11 +281,11 @@ def engine_result(
             base_sha=refs.base_sha,
             merge_base=refs.base_sha,
             target_sha=refs.start_sha,
-            changed_files=(),  # the service reads no diff (tier-3 §1)
+            changed_files=(),  # the service reads no diff (design §1.2)
             ignored_files=(),
             open_findings=(),
             secrets=(),
-            secret_detection_ran=True,  # the agent checks the range for secrets itself (tier-3 §4.7)
+            secret_detection_ran=True,  # the agent checks the range for secrets itself (design §4.11)
             repository_map="",
         ),
         scope=None,
@@ -297,7 +298,7 @@ def engine_result(
 
 def masked(submitted: LocalFinding, signer: Signer) -> CandidateSubmission:
     """A finding the agent marked as a secret (``secret: true``, decided by its reasoning; user decision
-    2026-12-25: no word lists or patterns in the service) with nothing the agent wrote (tier-3 §4.7, rule
+    2026-12-25: no word lists or patterns in the service) with nothing the agent wrote (design §4.11, rule
     SEC-3): its value may be in any text, and a note keeps it and goes out in GitLab's emails. Its category
     becomes ``secret`` (``SECRET_KEY``), by which its thread's judgments get a fixed text. The evidence
     becomes a tag signed with the installation's key, so the same secret keeps its finding and no one without

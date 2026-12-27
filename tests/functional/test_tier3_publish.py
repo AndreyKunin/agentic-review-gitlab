@@ -1,4 +1,4 @@
-"""F-T3-PUB: publishing a review through the real Tier 3 service (tier-3 §4.9, §7, §9; plan T9).
+"""F-T3-PUB: publishing a review through the real Tier 3 service (design §4.12, §3.6, §4.7; plan T9).
 
 The MCP client plays the developer's agent: it gets the brief, then submits a result built from it. The
 tests check what the emulator holds afterwards. The service never reads the code: a finding's file, line and
