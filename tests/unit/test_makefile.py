@@ -28,6 +28,9 @@ FULL = {
     "DEPLOY_IMAGE": "",
     "SETUP": "compose",
     "SETUP_ARGS": "--gitlab-url https://gitlab.test --port 8090",
+    "AGENT": "claude-code",
+    "PACK_PROJECT": "/home/me/project",
+    "PACK_ARGS": "--approval",
 }
 
 EXPECTED = {
@@ -49,6 +52,10 @@ EXPECTED = {
         "--port 8090"
     ],
     "service-uninstall": ["sh deploy/setup/setup-compose.sh --uninstall"],
+    "service-verify": ["sh deploy/setup/setup-compose.sh --verify"],
+    "agent-pack": [
+        "sh deploy/setup/setup-compose.sh --agent-pack claude-code --project /home/me/project --approval"
+    ],
 }
 
 # what each target cannot do without
@@ -60,6 +67,8 @@ REQUIRED = {
     "service-install": ["SETUP", "IMAGE_NAME", "IMAGE_TAG"],
     "service-upgrade": ["SETUP", "IMAGE_NAME", "IMAGE_TAG"],
     "service-uninstall": ["SETUP"],
+    "service-verify": ["SETUP"],
+    "agent-pack": ["SETUP", "AGENT"],
 }
 
 
@@ -152,6 +161,25 @@ def test_a_deployment_runs_the_pinned_image_else_the_registry_s_else_the_local_o
 ) -> None:
     (line,) = _lines(_make("service-install", env_file=_env_file(tmp_path, {**FULL, **extra})))
     assert f"--install --image {image} " in line, line
+
+
+@needs_make
+@pytest.mark.parametrize("target", ["service-install", "service-upgrade"])
+def test_tier_is_passed_to_the_setup_script_only_when_set(tmp_path: Path, target: str) -> None:
+    # unset: the script keeps the installed tier, 2 at a first install (user decision 2026-12-24)
+    action = target.removeprefix("service-")
+    (without,) = _lines(_make(target, env_file=_env_file(tmp_path, FULL)))
+    assert f"--{action} --image " in without and "--tier" not in without, without
+    (tier3,) = _lines(_make(target, env_file=_env_file(tmp_path, {**FULL, "TIER": "3"})))
+    assert f"--{action} --tier 3 --image " in tier3, tier3
+
+
+@needs_make
+def test_the_agent_pack_list_needs_no_project_folder(tmp_path: Path) -> None:
+    values = {**FULL, "AGENT": "list", "PACK_PROJECT": "", "PACK_ARGS": ""}
+    assert _lines(_make("agent-pack", env_file=_env_file(tmp_path, values))) == [
+        "sh deploy/setup/setup-compose.sh --agent-pack list"
+    ]
 
 
 @needs_make

@@ -5,16 +5,15 @@ service (``concurrency.max_reviews``), 2 jobs at once on the runner (``limit``).
 import concurrent.futures
 import functools
 import json
-import threading
-import time
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from tests.integration.events import Peak
 from tests.integration.harness import FINISHED, It, Mr
 from tests.integration.provision import defaults_file
-from tests.unit.engine.test_engine_with_emu import SCENARIO, rule, tool
+from tests.unit.engine.test_engine_with_emu import SCENARIO, SCENARIO_AGAIN, rule, tool
 
 MAX_REVIEWS = 2  # provision.defaults_file()'s concurrency.max_reviews: the small profile
 RUNNER_LIMIT = 2  # runner-values.yaml: limit
@@ -25,25 +24,6 @@ SQL = "SQL built by concatenation"
 def llm(it: It) -> Iterator[It]:
     yield it
     it.llm_reset()
-
-
-class Peak:
-    """Samples a count in the background; the highest value seen."""
-
-    def __init__(self, count: Any) -> None:
-        self.count, self.peak, self._stop = count, 0, threading.Event()
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            self.peak = max(self.peak, self.count())
-            time.sleep(1)
-
-    def stop(self) -> int:
-        self._stop.set()
-        self._thread.join()
-        return self.peak
 
 
 def _reviewed(it: It, mr: Mr) -> bool:
@@ -59,33 +39,34 @@ def test_i_race_01_seven_mrs_at_once_stay_within_the_limits(it: It, llm: It) -> 
     # the service: seven comments at once (no runner in the way)
     # the MRs one after another: seven branches made at once overload the local GitLab's Gitaly ("Deadline
     # Exceeded", seen 2026-12-06); what races is the reviews, below
-    mrs = [it.mr("tier2", labels=["ai-review::skip"]) for _ in range(7)]
-    for mr in mrs:
-        it.wait_pipeline(mr)
-    peak = Peak(lambda: len(it.running_reviews()))
+    mrs = [
+        it.mr("tier2", labels=["ai-review::skip"]) for _ in range(7)
+    ]  # no pipelines: the label leaves no job
+    peak = Peak(it.events, lambda: len(it.running_reviews()))
     try:
         with concurrent.futures.ThreadPoolExecutor(7) as pool:
             list(pool.map(lambda mr: it.comment(mr, "/ai-review"), mrs))
         for mr in mrs:
-            it.until(functools.partial(_reviewed, it, mr), 900, f"!{mr.iid} was never reviewed")
+            it.until(functools.partial(_reviewed, it, mr))
     finally:
         most = peak.stop()
     assert 1 <= most <= MAX_REVIEWS, most
     for mr in mrs:
-        (review,) = it.reviews(mr)
-        assert review["status"] == "succeeded", review
+        review = it.review_done(mr)  # its threads come before its status: the service logs the end after
+        assert review["status"] == "succeeded" and len(it.reviews(mr)) == 1, review
 
     # the runner: seven Tier 1 pipelines at once
     project = it.projects["tier1"]["sample-monorepo"]
     running = Peak(
+        it.events,
         lambda: len(
             it._ok(it.dev.get(f"/projects/{project}/jobs", params={"scope[]": "running", "per_page": 100}))
-        )
+        ),
     )
     try:
         tier1 = [it.mr("tier1") for _ in range(7)]  # seven pipelines within seconds
         for mr in tier1:
-            job = it.jobs(mr, it.wait_pipeline(mr, timeout_s=1800))["ai-review"]
+            job = it.jobs(mr, it.wait_pipeline(mr))["ai-review"]
             assert job["status"] == "failed", it.job_log(mr, job)[-3000:]  # blocked: each was reviewed
             assert len(it.threads(mr)) == 2
     finally:
@@ -97,7 +78,7 @@ def test_i_race_01_seven_mrs_at_once_stay_within_the_limits(it: It, llm: It) -> 
 def test_i_race_02_an_older_pipeline_is_superseded_by_a_push(it: It, llm: It) -> None:
     it.scenario({"rules": SCENARIO["rules"] * 2})
     mr = it.mr("tier2")
-    first = it.until(lambda: it.pipelines(mr), 60, "no pipeline for the new MR")[0]
+    first = it.until(lambda: it.pipelines(mr))[0]
     newer = it.commit(mr, {"services/pipeline/later.txt": "later\n"}, "a push seconds later")
     older = it.wait_pipeline(mr, first["sha"])
     old_job = it.jobs(mr, older)["ai-review"]
@@ -115,48 +96,49 @@ def test_i_race_02_an_older_pipeline_is_superseded_by_a_push(it: It, llm: It) ->
 
 
 def test_i_race_03_a_thread_resolved_while_a_review_runs_stays_resolved(it: It, llm: It) -> None:
-    it.scenario(SCENARIO)
+    it.scenario(SCENARIO_AGAIN)
     mr = it.mr("tier2")
     assert it.jobs(mr, it.wait_pipeline(mr))["ai-review"]["status"] == "failed"
     sql = next(t for t in it.threads(mr) if SQL in t["notes"][0]["body"])
-    it.scenario(SCENARIO)
-    it.llm_faults(
-        {"kind": "slow", "delay_s": 20, "match": {"system_contains": "Review step: verify"}, "times": 1}
+    it.scenario(SCENARIO_AGAIN)
+    it.llm_faults(  # the review is held in its verify step while the person acts
+        {"kind": "hang", "match": {"system_contains": "Review step: verify"}, "times": 1}
     )
     it.comment(mr, "/ai-review full")
-    it.until(lambda: any(r["kind"] == "on_demand_full" for r in it.running_reviews()), 300, "no review ran")
+    it.wait_for_step("verify")
     thread = f"/projects/{mr.project_id}/merge_requests/{mr.iid}/discussions/{sql['id']}"
     # a person disputes the blocker while the review runs: a reason, then resolved
     it._ok(it.dev.post(f"{thread}/notes", json={"body": "The id is validated as an integer by the router."}))
     it._ok(it.dev.put(thread, params={"resolved": True}))
-    it.until(lambda: not it.running_reviews(), 600, "the review never finished")
+    it.llm_release()
+    it.until(lambda: not it.running_reviews())
     sql = next(t for t in it.threads(mr) if SQL in t["notes"][0]["body"])
     assert sql["notes"][0]["resolved"], sql  # left resolved, and nothing said: that review did not judge it
     assert sql["notes"][-1]["body"] == "The id is validated as an integer by the router."
     assert len(it.threads(mr)) == 2
     judged = tool("submit_judgments", judgments=[{"id": "R1", "verdict": "valid", "reason": "Validated."}])
-    it.scenario({"rules": [rule("replies", judged)]})
+    # a new pipeline reviews the MR again (since 2026-12-13) and judges the disputed thread
+    it.scenario({"rules": [rule("replies", judged), *SCENARIO_AGAIN["rules"]]})
     calls = len(it.llm_requests())
     pipeline = it.new_pipeline(mr)
     job = it.jobs(mr, it.wait_pipeline(mr, pipeline["sha"]))["ai-review"]
     assert job["status"] == "success", it.job_log(mr, job)[-3000:]  # the next review accepted the reason
-    assert len(it.llm_requests()) == calls + 1  # the one judgment (since 2026-12-09)
+    asked = it.llm_requests()[calls:]
+    assert sum("Review step: replies" in json.dumps(r) for r in asked) == 1  # the one judgment
 
 
 def test_i_race_04_an_on_demand_review_and_a_gate_check_run_one_after_the_other(it: It, llm: It) -> None:
-    it.scenario({"rules": SCENARIO["rules"] * 2})
+    it.scenario(SCENARIO_AGAIN)  # the second review of the MR reviews again
     mr = it.mr("tier2")
     it.comment(mr, "/ai-review")  # while the MR's first pipeline asks for its gate
-    peak = Peak(lambda: sum(r["merge_request_iid"] == mr.iid for r in it.running_reviews()))
+    peak = Peak(it.events, lambda: sum(r["merge_request_iid"] == mr.iid for r in it.running_reviews()))
     try:
         it.wait_pipeline(mr)
         it.until(
             lambda: (
                 len(it.reviews(mr)) >= 1
                 and all(r["status"] not in ("queued", "running") for r in it.reviews(mr))
-            ),
-            600,
-            "the reviews never finished",
+            )
         )
     finally:
         most = peak.stop()
@@ -166,11 +148,10 @@ def test_i_race_04_an_on_demand_review_and_a_gate_check_run_one_after_the_other(
 
 def test_i_race_05_a_delivery_replayed_with_its_uuid_is_processed_once(it: It, llm: It) -> None:
     it.scenario({"rules": SCENARIO["rules"] * 2})
-    mr = it.mr("tier2", labels=["ai-review::skip"])
-    it.wait_pipeline(mr)
+    mr = it.mr("tier2", labels=["ai-review::skip"])  # no pipeline: the label leaves it no job
     asked = it.comment(mr, "/ai-review")
-    it.until(lambda: len(it.threads(mr)) == 2, 600, "the comment was not handled")
-    (hook,) = it._ok(it.ops.get(f"/projects/{mr.project_id}/hooks"))
+    it.until(lambda: len(it.threads(mr)) == 2)
+    hook = it.service_hook(mr.project_id)
     events = it._ok(
         it.ops.get(f"/projects/{mr.project_id}/hooks/{hook['id']}/events", params={"per_page": 20})
     )
@@ -185,15 +166,17 @@ def test_i_race_05_a_delivery_replayed_with_its_uuid_is_processed_once(it: It, l
         "/v1/gitlab-events", content=json.dumps(event["request_data"]), headers=headers
     )
     assert replayed.status_code == 202, replayed.text  # a repeat is acknowledged and does nothing
-    time.sleep(30)
-    (review,) = it.reviews(mr)
+    # the service records a delivery before it answers: one record, handled, is the repeat refused
+    (delivery,) = it.comment_deliveries(asked["notes"][0]["id"])
+    assert delivery["outcome"] == "queued", delivery
+    (review,) = [it.review_done(mr)]
     assert review["status"] == "succeeded" and len(it.threads(mr)) == 2
 
 
 def test_i_race_06_two_tier_1_pipelines_of_one_mr_run_one_after_the_other(it: It, llm: It) -> None:
-    it.scenario({"rules": SCENARIO["rules"] * 2})
+    it.scenario(SCENARIO_AGAIN)  # the second pipeline reviews again
     mr = it.mr("tier1")
-    first = it.until(lambda: it.pipelines(mr), 60, "no pipeline for the new MR")[0]
+    first = it.until(lambda: it.pipelines(mr))[0]
     second = it.new_pipeline(mr)
     jobs = []
     for pipeline in (first, second):
@@ -202,7 +185,7 @@ def test_i_race_06_two_tier_1_pipelines_of_one_mr_run_one_after_the_other(it: It
             found = it._ok(it.dev.get(f"/projects/{mr.project_id}/pipelines/{pipeline['id']}"))
             return found if found["status"] in FINISHED else None
 
-        it.until(done, 900, f"pipeline {pipeline['id']} never finished")
+        it.until(done)
         jobs.append(it.jobs(mr, pipeline)["ai-review"])
     a, b = sorted(jobs, key=lambda j: j["started_at"])
     assert a["finished_at"] <= b["started_at"], (a, b)  # resource_group: one after the other

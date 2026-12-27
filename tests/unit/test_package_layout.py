@@ -23,6 +23,10 @@ DESIGN_MODULES = [
     "ai_review.http.gitlab_events",
     "ai_review.http.problem",
     "ai_review.http.auth",
+    "ai_review.http.mcp_auth",  # Tier 3 (design §5.9; plan T3)
+    "ai_review.http.mcp",  # Tier 3 (design §5.8; plan T5)
+    "ai_review.http.in_flight",  # Tier 3: the running publishes a stop waits for (design §2.1, Serving)
+    "ai_review.agent_packs",  # Tier 3 (design §4.14; plan T6)
     "ai_review.ci_client",
     "ai_review.sandbox",
     "ai_review.logs",
@@ -41,6 +45,10 @@ DESIGN_MODULES = [
     "ai_review.application.retention",
     "ai_review.application.service",
     "ai_review.application.analyser_reports",
+    "ai_review.application.local_apply",  # Tier 3: applying a result (design §4.12; plan T9)
+    "ai_review.application.local_review",  # Tier 3 (design §4.10; plan T4)
+    "ai_review.application.local_validation",  # Tier 3: the result's checks (design §4.12; plan T9)
+    "ai_review.application.mr_lease",  # Tier 3: the MR's lease (design §4.7; plan T7)
     "ai_review.application.steps",
     "ai_review.application.steps.prepare",
     "ai_review.application.steps.filter",
@@ -62,10 +70,10 @@ DESIGN_MODULES = [
     "ai_review.domain.scope",
     "ai_review.domain.failures",
     "ai_review.domain.secrets",
-    "ai_review.domain.placeholders",
     "ai_review.domain.diff",
     "ai_review.domain.code",
     "ai_review.domain.reports",
+    "ai_review.domain.signing",  # Tier 3 (design §4.13, §4.7; plan T2)
     "ai_review.ports",
     "ai_review.ports.llm",
     "ai_review.ports.gitlab",
@@ -138,7 +146,7 @@ def test_the_version_is_the_one_pyproject_declares() -> None:
 
 
 def test_the_release_version() -> None:
-    assert Version(ai_review.__version__) == Version("1.0.0")  # the first release (was 1.0.0-rc.1)
+    assert Version(ai_review.__version__) == Version("1.1.0")  # Tier 3 (1.0.0: the first release)
 
 
 @pytest.mark.parametrize("module_name", DESIGN_MODULES)

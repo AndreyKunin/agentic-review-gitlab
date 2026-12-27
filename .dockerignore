@@ -27,6 +27,7 @@ CLAUDE.md
 .aws/
 .gcloud/
 .secrets/
+defaults.bak.yaml
 
 # the Compose bundle as shipped: never a service.env or defaults.yaml someone put next to it
 deploy/compose/*

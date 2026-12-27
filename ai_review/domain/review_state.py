@@ -18,6 +18,7 @@ from typing import Any
 from ai_review.domain.findings import BRIEF_CHARS, FindingState, Severity, require_line, require_text
 from ai_review.domain.fingerprints import FINGERPRINT_HEX_LENGTH, FindingId, check_evidence, fingerprint
 from ai_review.domain.scope import is_clean_repository_path
+from ai_review.domain.signing import Purpose, Signer
 
 
 class GateState(StrEnum):
@@ -104,6 +105,10 @@ class TrackedFinding:
     # the commit whose code it was raised on — the review's head, or the commit a scanner names — so a recheck
     # reads that code even when the head has not changed (UAT 2026-12-13); None for findings from before
     found_sha: str | None = None
+    # Tier 3 (design §4.13): the GitLab user ids of who raised the finding and who last changed its state;
+    # None in Tiers 1 and 2, and in blocks written before
+    raised_by: int | None = None
+    changed_by: int | None = None
 
     def __post_init__(self) -> None:
         if not is_clean_repository_path(self.file):
@@ -116,6 +121,9 @@ class TrackedFinding:
         check_evidence(self.evidence)
         _require_sha(self.state_changed_sha, "state_changed_sha")
         _require_sha(self.found_sha, "found_sha")
+        for user_id in (self.raised_by, self.changed_by):
+            if user_id is not None and (type(user_id) is not int or user_id < 1):
+                raise ValueError("raised_by and changed_by are GitLab user ids")
         if self.state is FindingState.ACCEPTED and not self.has_thread:
             raise ValueError("only a finding with a thread can be accepted (by resolving or deleting it)")
 
@@ -175,6 +183,8 @@ _FINDING_KEYS = frozenset(
 )
 # written only when there is one (state block and details)
 _OPTIONAL_FINDING_KEYS = frozenset({"brief", "found_sha"})
+# Tier 3 only (design §4.13); never in a thread's details
+_OPTIONAL_BLOCK_FINDING_KEYS = frozenset({"raised_by", "changed_by"})
 
 
 @dataclass(frozen=True)
@@ -216,6 +226,8 @@ def encode_state_block(state: ReviewState) -> str:
             }
             | ({"brief": f.brief} if f.brief else {})
             | ({"found_sha": f.found_sha} if f.found_sha else {})
+            | ({"raised_by": f.raised_by} if f.raised_by is not None else {})
+            | ({"changed_by": f.changed_by} if f.changed_by is not None else {})
             for finding_id, f in sorted(state.findings.items())
         },
     }
@@ -290,11 +302,15 @@ def _parse_id(text: str) -> FindingId:
 
 def _parse_finding(item: Any, finding_id: str) -> TrackedFinding:
     where = f"findings.{finding_id}"
-    if not isinstance(item, dict) or not _FINDING_KEYS <= set(item) <= _FINDING_KEYS | _OPTIONAL_FINDING_KEYS:
+    optional = _OPTIONAL_FINDING_KEYS | _OPTIONAL_BLOCK_FINDING_KEYS
+    if not isinstance(item, dict) or not _FINDING_KEYS <= set(item) <= _FINDING_KEYS | optional:
         raise _Invalid(f"{where}: not an object with the expected keys")
     line = item["line"]
     if line is not None and type(line) is not int:
         raise _Invalid(f"{where}.line: not an integer")
+    for name in ("raised_by", "changed_by"):
+        if name in item and type(item[name]) is not int:
+            raise _Invalid(f"{where}.{name}: not an integer")
     if type(item["thread"]) is not bool:
         raise _Invalid(f"{where}.thread: not a boolean")
     try:
@@ -310,6 +326,8 @@ def _parse_finding(item: Any, finding_id: str) -> TrackedFinding:
             state_changed_sha=_optional_str(item["state_changed_sha"], f"{where}.state_changed_sha"),
             brief=_str(item.get("brief", ""), f"{where}.brief"),
             found_sha=_optional_str(item.get("found_sha"), f"{where}.found_sha"),
+            raised_by=item.get("raised_by"),
+            changed_by=item.get("changed_by"),
         )
     except ValueError as error:
         raise _Invalid(f"{where}: {_field_of(error)}") from None
@@ -447,3 +465,68 @@ def rebuild_state(threads: Iterable[ThreadFacts]) -> ReviewState:
         if tracked is not None and thread.finding_id not in findings:
             findings[thread.finding_id] = tracked
     return ReviewState(gate=GateState.NONE, gate_sha=None, last_reviewed_sha=None, findings=findings)
+
+
+# ── attribution: who asked for a Tier 3 note (design §4.13) ──────────────────
+
+
+class NoteKind(StrEnum):
+    """The kinds of note the service writes; the signature covers the kind, so a marker cannot move to a
+    note of another kind."""
+
+    THREAD = "thread"  # a finding's new thread
+    REPLY = "reply"  # every reply kind: fixed, obsolete, reappeared, accepted, disputed, asked, ...
+    SUMMARY = "summary"
+
+
+_USERNAME = re.compile(r"[A-Za-z0-9_.][A-Za-z0-9_.-]{0,254}")  # GitLab's username characters
+_BY = re.compile(r"<!-- ai-review:by (\d{1,19}) (\S{1,255}) (\d{1,19}) ([0-9a-f]{64}) -->")
+
+
+@dataclass(frozen=True)
+class Requester:
+    """The person a Tier 3 change was made for, and the MR's version that change produced."""
+
+    user_id: int
+    username: str
+    version: int
+
+    def __post_init__(self) -> None:
+        if type(self.user_id) is not int or self.user_id < 1:
+            raise ValueError("user_id is a GitLab user id")
+        if not _USERNAME.fullmatch(self.username):
+            raise ValueError("username is not a GitLab username")
+        if type(self.version) is not int or self.version < 1:
+            raise ValueError("version is the version the change produced, 1 or more")
+
+
+def _signed_parts(kind: NoteKind, finding_id: FindingId | None, by: Requester) -> tuple[str | int, ...]:
+    return (kind.value, finding_id or "", by.user_id, by.username, by.version)
+
+
+def attribution_marker(signer: Signer, kind: NoteKind, finding_id: FindingId | None, by: Requester) -> str:
+    """``<!-- ai-review:by <user id> <username> <version> <signature> -->``. The signature, with the label
+    ``attribution``, covers the note's kind, the finding's id (none for the summary note), the user's id, the
+    username and the version."""
+    signature = signer.sign(Purpose.ATTRIBUTION, *_signed_parts(kind, finding_id, by))
+    return f"<!-- ai-review:by {by.user_id} {by.username} {by.version} {signature} -->"
+
+
+def has_attribution_marker(body: str) -> bool:
+    return "<!-- ai-review:by " in body
+
+
+def read_attribution(
+    signer: Signer, body: str, kind: NoteKind, finding_id: FindingId | None
+) -> Requester | None:
+    """The requester of a note with exactly one marker whose signature holds; None otherwise. Trust it only in
+    a note that the bot wrote: checking the author is the caller's job."""
+    found = _BY.findall(body)
+    if len(found) != 1:
+        return None
+    user_id, username, version, signature = found[0]
+    try:
+        by = Requester(int(user_id), username, int(version))
+    except ValueError:
+        return None
+    return by if signer.verify(signature, Purpose.ATTRIBUTION, *_signed_parts(kind, finding_id, by)) else None

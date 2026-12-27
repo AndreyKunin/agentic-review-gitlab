@@ -124,8 +124,18 @@ _PERSONAL_KEYS = re.compile(
 )
 
 
-def _scrub(text: str, username: str) -> str:
-    text = _PERSONAL_KEYS.sub(lambda m: f'"{m.group(1)}": "[scrubbed]"', text)
+# credentials GitLab puts into answers: a project's runner registration token, OAuth tokens (test plan §7)
+_CREDENTIAL_KEYS = re.compile(r'"(runners_token|access_token|refresh_token|id_token|secret)": "[^"]*"')
+_RUNNER_TOKEN = re.compile(r"GR1348941[A-Za-z0-9_-]+")
+
+
+def _scrub(text: str, username: str, *, personal_keys: bool = True) -> str:
+    """Personal data and credentials out of a recording; ``personal_keys=False`` when the caller has already
+    scrubbed the personal keys by structure."""
+    if personal_keys:
+        text = _PERSONAL_KEYS.sub(lambda m: f'"{m.group(1)}": "[scrubbed]"', text)
+    text = _CREDENTIAL_KEYS.sub(lambda m: f'"{m.group(1)}": "[scrubbed]"', text)
+    text = _RUNNER_TOKEN.sub("[scrubbed]", text)
     if username:
         text = text.replace(username, BOT)
     text = text.replace("test_dev", "developer-user")

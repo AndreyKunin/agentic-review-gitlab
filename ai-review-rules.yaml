@@ -12,9 +12,11 @@ components:
   - name: adapters
     paths: ["ai_review/adapters/**"]
     depends_on: [domain]
+  - name: shims
+    paths: ["ai_review/agent_packs/**"]
   - name: service
     paths: ["ai_review/http/**", "ai_review/*.py"]
-    depends_on: [application, adapters]
+    depends_on: [application, adapters, shims]
   - name: deployment
     paths: ["Dockerfile", "deploy/**", "ai_review/ci_jobs.yml", "ci/**", "Makefile", ".gitlab-ci.yml"]
     depends_on: [service]

@@ -6,7 +6,13 @@ from typing import Any
 
 import yaml
 
-from ai_review.adapters.config.loader import FieldPath, LoadedYaml, builtin_defaults, parse_yaml
+from ai_review.adapters.config.loader import (
+    FieldPath,
+    LoadedYaml,
+    builtin_defaults,
+    builtin_local_defaults,
+    parse_yaml,
+)
 
 REPO = Path(__file__).resolve().parents[3]
 
@@ -35,6 +41,17 @@ def defaults_data() -> dict[str, Any]:
     template = template_data()
     data = {"version": template.pop("version"), "model": copy.deepcopy(TEST_MODEL), **template}
     data["network"]["allowed_hosts"] = [TEST_MODEL_HOST]
+    return data
+
+
+# A GitLab OAuth application's client id: 64 hexadecimal characters, public (design §5.9)
+TEST_CLIENT_ID = "3f6b0c2d" * 8
+
+
+def local_defaults_data() -> dict[str, Any]:
+    """A complete Tier 3 installation file: the built-in Tier 3 template with the test client id."""
+    data = copy.deepcopy(builtin_local_defaults().data)
+    data["local_reviews"]["mcp"]["gitlab_client_id"] = TEST_CLIENT_ID
     return data
 
 

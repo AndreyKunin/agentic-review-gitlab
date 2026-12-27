@@ -102,9 +102,18 @@ async def test_a_reporter_cannot_ask(api: Api) -> None:
 
 async def test_every_reply_names_the_comment_it_answers(api: Api) -> None:
     await api.comment("/ai-review ask")
-    note = api.world.mr.discussions[-1].notes[0]
+    note = next(d.notes[0] for d in api.world.mr.discussions if d.notes[0].author.username == "dev")
     (reply,) = api.raw_replies()
     assert reply.endswith(reply_marker(note.id))
+
+
+async def test_the_reply_is_a_note_of_its_own_not_a_reply_in_the_persons_discussion(api: Api) -> None:
+    """User decision 2026-12-20: the reviewer never writes into a discussion a person started."""
+    await api.comment("/ai-review what?")
+    asked = next(d for d in api.world.mr.discussions if d.notes[0].author.username == "dev")
+    answered = next(d for d in api.world.mr.discussions if d.notes[0].author.username == "ai-review-bot")
+    assert len(asked.notes) == 1 and asked.individual and not asked.notes[0].resolved
+    assert answered.individual and f"#note_{asked.notes[0].id}" in answered.notes[0].body
 
 
 async def test_the_same_comment_is_one_question_however_it_arrives(api: Api) -> None:

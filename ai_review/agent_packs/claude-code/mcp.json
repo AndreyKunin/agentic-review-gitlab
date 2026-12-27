@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "{{server}}": {
+      "type": "http",
+      "url": "{{service_url}}",
+      "oauth": {
+        "clientId": "{{client_id}}",
+        "callbackPort": {{callback_port}},
+        "scopes": "{{scope}}"
+      }
+    }
+  }
+}

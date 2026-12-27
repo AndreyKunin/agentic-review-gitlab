@@ -1,15 +1,27 @@
 #!/bin/sh
-## The AI review service (Tier 2) on Kubernetes with Helm. Run it where kubectl and helm reach the cluster.
+## The AI review service (Tier 2 or Tier 3) on Kubernetes with Helm. Run it where kubectl and helm reach the
+## cluster.
 ##
-##   ./setup-k8s.sh --install   --image REF --gitlab-url URL --host NAME --adapter NAME --model ID [options]
-##   ./setup-k8s.sh --upgrade   [--image REF] [options]    apply a changed defaults.yaml, image, env, secrets
+##   ./setup-k8s.sh --install   --image REF --gitlab-url URL --host NAME --adapter NAME --model ID [options]   Tier 2
+##   ./setup-k8s.sh --install   --tier 3 --image REF --gitlab-url URL --host NAME --oauth-group GROUP --agents IDS [options]
+##   ./setup-k8s.sh --upgrade   [--image REF] [--tier N] [options]   apply a changed defaults.yaml, image, env,
+##                                                         secrets; with --tier, move to that tier
 ##   ./setup-k8s.sh --uninstall                            remove the release; its volume and defaults.yaml kept
+##   ./setup-k8s.sh --verify                               the service answers at its address (Tier 3: and
+##                                                         where the agents sign in)
+##   ./setup-k8s.sh --agent-pack AGENT --project DIR [--approval] [--private-network]
+##                                                         Tier 3: write AGENT's pack into the project DIR
+##                                                         (--agent-pack list: the agents)
 ##
 ## /opt/ai-review on this machine holds defaults.yaml (the settings: edit it, then --upgrade), values.yaml (what
 ## the options give the chart) and setup.env (the options given). The secrets go into the Secret ai-review-env.
 ##
 ## Options (--upgrade keeps what --install was given unless given again):
-##   --image REF              the reviewer image, e.g. registry.example.com/platform/ai-review@sha256:...
+##   --tier 2 | 3             Tier 2 (default at install) reviews in the service; Tier 3 publishes the developers'
+##                            own agents' reviews. Another tier on --upgrade writes a new defaults.yaml (the old
+##                            one kept as defaults.yaml.bak) and removes the old tier's secrets and webhooks
+##   --image REF              the reviewer image in your registry and its image tag, e.g.
+##                            registry.example.com/platform/ai-review:1.1.0; it runs pinned by the registry's digest
 ##   --gitlab-url URL         where the service reaches GitLab
 ##   --host NAME              the service's host name for the ingress, e.g. ai-review.example.com
 ##   --tls-secret NAME        a TLS Secret for that host (or let cert-manager make one)
@@ -17,14 +29,21 @@
 ##   --values FILE            your own values file on top, e.g. the network policy's CIDRs (deploy/helm/ai-review/values.yaml)
 ##   --namespace NAME         default ai-review;  --release NAME  default ai-review
 ##   --adapter, --model, --verifier-model, --region, --endpoint-host, --context-window
-##                            write a new defaults.yaml (install; asked before replacing an existing one)
+##                            Tier 2: write a new defaults.yaml (install, or a move to Tier 2; at install asked
+##                            before replacing an existing one)
+##   --oauth-group GROUP      Tier 3: the GitLab group that owns the OAuth application the developers sign in
+##                            with; the script makes it (and remakes or removes it) with GITLAB_OWNER_TOKEN
+##   --agents IDS             Tier 3: the coding agents your developers use, comma-separated, e.g.
+##                            claude-code,cursor (asked when not given, with the list)
 ##   --env NAME=value         a plain variable of the service, e.g. AI_REVIEW_MODEL_BASE_URL=..., repeatable
-##   --service-url URL        the service's address for GitLab (default https://HOST)
-##   --webhook-group GROUP    create the /ai-review comment webhooks in GROUP's projects
+##   --service-url URL        the service's address for GitLab and the agents (default https://HOST)
+##   --webhook-group GROUP    Tier 2: create the /ai-review comment webhooks in GROUP's projects
 ##
-## Secrets come from the environment, else they are asked for (--install): GITLAB_API_TOKEN, AI_REVIEW_MODEL_API_KEY,
-## GITLAB_READ_TOKEN (optional), GITLAB_WEBHOOK_SECRET (generated when not set), GITLAB_MAINTAINER_TOKEN (webhooks
-## only, never stored). --upgrade changes a secret only when it is set in the environment.
+## Secrets come from the environment, else they are asked for (--install, or a move to the tier): GITLAB_API_TOKEN;
+## Tier 2: AI_REVIEW_MODEL_API_KEY, GITLAB_READ_TOKEN (optional), GITLAB_WEBHOOK_SECRET (generated when not set),
+## GITLAB_MAINTAINER_TOKEN (webhooks only, never stored); Tier 3: AI_REVIEW_SIGNING_KEY (generated when not set),
+## GITLAB_OWNER_TOKEN (the group's OAuth application only, never stored).
+## --upgrade changes a secret only when it is set in the environment.
 . "$(dirname "$0")/common.sh"
 
 PLATFORM=${AI_REVIEW_PLATFORM:-k8s}  # aws: setup-aws.sh
@@ -55,7 +74,7 @@ platform_option() {
 }
 
 k() { kubectl -n "$NAMESPACE" "$@"; }
-work() { [ -n "${WORK-}" ] || { WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; }; }
+work() { [ -n "${WORK-}" ] || { WORK=$(mktemp -d); CLEANUP='rm -rf "$WORK"'; }; }  # removed by finish
 
 # AWS: the service reads its secrets from Secrets Manager itself
 platform_defaults() {
@@ -86,8 +105,13 @@ values() {
         printf 'ingress: {host: %s, className: %s, tlsSecret: %s}\n' "$(json "$HOST")" "$(json "$INGRESS_CLASS")" "$(json "$TLS_SECRET")"
         [ -z "$STORAGE_CLASS" ] || printf 'persistence: {storageClass: %s}\n' "$(json "$STORAGE_CLASS")"
         [ -z "$ROLE_ARN" ] || printf 'serviceAccount: {annotations: {eks.amazonaws.com/role-arn: %s}}\n' "$(json "$ROLE_ARN")"
+        # Tier 3 reviews nothing in the service: small requests, a small /work (Tier 2: the chart's own)
+        [ "$TIER" = 2 ] || printf '%s\n' 'resources:' \
+            '  requests: {cpu: 200m, memory: 256Mi, ephemeral-storage: 256Mi}' \
+            '  limits: {cpu: "1", memory: 1Gi, ephemeral-storage: 2Gi}' 'workVolume: {sizeLimit: 1Gi}'
+
         printf 'extraEnv:\n'
-        printf '%s' "$ENVS" | while IFS= read -r line; do
+        printf '%s\n' "$ENVS" | while IFS= read -r line; do
             [ -z "$line" ] || printf '  - {name: %s, value: %s}\n' "$(json "${line%%=*}")" "$(json "${line#*=}")"
         done
     } >"$CONFIG_DIR/values.yaml"
@@ -107,6 +131,7 @@ store_secrets() {
             >"$WORK/secrets.env"
     fi
     merge_lines "$WORK/secrets.env" "$SECRETS"
+    drop_lines "$WORK/secrets.env" "$DROPPED"
     if [ "$PLATFORM" = aws ]; then
         as_json <"$WORK/secrets.env" >"$WORK/secrets.json"
         if [ -n "$current" ]; then
@@ -150,8 +175,8 @@ platform_install() {
     started
 }
 
-platform_upgrade() {  # a restart in every case: a review that runs resumes at its next start
-    [ -z "$SECRETS" ] || store_secrets
+platform_upgrade() {  # a restart in every case: a Tier 2 review that runs resumes at its next start
+    [ -z "$SECRETS$DROPPED" ] || store_secrets
     deploy
     k rollout restart "deployment/$RELEASE" >&2
     started

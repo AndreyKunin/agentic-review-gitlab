@@ -5,6 +5,8 @@ import dataclasses
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from ai_review.adapters.tools import read_only_tools
 from ai_review.adapters.tools.submit_tools import SubmitTool
 from ai_review.application.budget_guard import ReviewLimitReached
@@ -16,13 +18,15 @@ from ai_review.application.steps.model import (
     PreparedReview,
     ScopeResult,
 )
-from ai_review.application.steps.prepare import prepare
+from ai_review.application.steps.prepare import SECRET_SOURCE, prepare
 from ai_review.application.steps.verify import Item, groups, merge_duplicates, verify
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
 from ai_review.domain.fingerprints import FindingId
 from ai_review.domain.review_state import GateState, ReviewState, TrackedFinding
 from ai_review.domain.scope import ToolScope
+from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
 from ai_review.ports.llm import TextPart
+from ai_review.ports.tools import AnalyserReport
 from tests.support import git_commits
 from tests.support.fakes import FakeClock
 from tests.support.scripted import ScriptedAdapter, result, submitting
@@ -96,15 +100,8 @@ def test_duplicates_keep_the_highest_severity_and_first_source() -> None:
 
 
 async def _verify(context: Any, prepared: PreparedReview, candidates: list[FindingData], **options: Any):  # type: ignore[no-untyped-def]
-    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set(), "placeholders": None} | options
-    return await verify(
-        context,
-        prepared,
-        candidates,
-        values["secret_findings"],
-        values["tracked_ids"],
-        values["placeholders"],
-    )
+    values: dict[str, Any] = {"secret_findings": [], "tracked_ids": set()} | options
+    return await verify(context, prepared, candidates, values["secret_findings"], values["tracked_ids"])
 
 
 def verdicts(*items: tuple[str, str, str, str], rechecks: list[dict[str, Any]] | None = None) -> Any:
@@ -260,24 +257,136 @@ async def test_a_group_over_the_review_limit_leaves_its_findings_unverified(
     assert outcome.confirmed == () and outcome.rejected == ()
 
 
-async def test_secret_findings_skip_the_verifier(make_context: MakeContext, repo: Path) -> None:
+def _match(file: str, evidence: str) -> FindingData:
+    """A Secret Detection match, as prepare makes it."""
+    return data(file=file, line=2, category="secret", title="Secret in the code: AWS", evidence=evidence,
+                severity="critical", source=SECRET_SOURCE)  # fmt: skip
+
+
+async def test_the_verifier_judges_each_secret_detection_match_by_reasoning(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """User decision 2026-12-25: no word lists or patterns decide whether a match is a placeholder; the
+    verifier judges each one from the code around it, its value hidden. A real one is confirmed as
+    critical, one judged no real secret is not raised and counted; a match tracked and not open is not
+    judged."""
     prepared = await _prepared(repo)
-    secret = data(
-        file="services/pipeline/config.py",
-        line=None,
-        category="secret",
-        title="Secret",
-        evidence="AWS in config",
+    real = _match("services/pipeline/db.py", "AWS in services/pipeline/db.py line 2")
+    fake = _match("services/pipeline/routes/exports.py", "AWS in services/pipeline/routes/exports.py line 2")
+    known = _match("services/pipeline/other.py", "known")
+    adapter = ScriptedAdapter(
+        verdicts(
+            ("S1", "confirmed", "low", "a live key"), ("S2", "rejected", "low", "a test fixture's value")
+        )
     )
-    known = data(
-        file="services/pipeline/other.py", line=None, category="secret", title="Known", evidence="known"
+    outcome = await _verify(
+        _with_scope(make_context(adapter), prepared), prepared, [],
+        secret_findings=[real, fake, known], tracked_ids={known.id},
+    )  # fmt: skip
+    assert [(f.id, f.severity) for f in outcome.confirmed] == [(real.id, "critical")]  # its own severity
+    assert outcome.placeholders == 1
+    assert [(r.id, r.reason) for r in outcome.rejected] == [
+        (fake.id, "no real secret: a test fixture's value")
+    ]
+    (request,) = adapter.requests
+    text = request.messages[0].text
+    assert (
+        "## Secret Detection's matches to judge\n### S1" in text and "### S2" in text and "known" not in text
+    )
+    assert "judge it from the code around it" in request.system
+
+
+async def test_a_match_without_a_verdict_is_a_real_secret(make_context: MakeContext, repo: Path) -> None:
+    """A doubt never hides a secret: no answer from the verifier confirms the match."""
+    prepared = await _prepared(repo)
+    real = _match("services/pipeline/db.py", "AWS in services/pipeline/db.py line 2")
+    adapter = ScriptedAdapter(result(TextPart("..."), stop="refused"))
+    outcome = await _verify(
+        _with_scope(make_context(adapter), prepared), prepared, [], secret_findings=[real]
+    )
+    assert [f.id for f in outcome.confirmed] == [real.id] and outcome.placeholders == 0
+
+
+async def test_a_match_on_a_very_long_line_sends_the_verifier_only_a_window_around_it(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: a match in a minified file sent its whole line to the
+    verifier, too long for the model, and the review failed on every rerun. A long line is cut to a window
+    around the hidden value, after the value is redacted, so no part of it is ever cut free of its
+    redaction."""
+    value = "AKIAQX4RZ7TW2YB3NM5K"
+    git_commits.branch_from(repo, "minified", "refs/heads/planted")
+    sha = git_commits.commit(
+        repo, "minified", {"web/app.min.js": "a" * 300_000 + f'key="{value}"' + "b" * 300_000 + "\n"}
+    )
+    prepared = await _prepared(repo, "minified")
+    match = _match("web/app.min.js", "AWS in web/app.min.js line 1").model_copy(
+        update={"line": 1, "commit": sha}
+    )
+    adapter = ScriptedAdapter(verdicts(("S1", "confirmed", "low", "a live key")))
+    redact = Redactor([FoundSecret("AWS", "web/app.min.js", 1, sha, SecretValue(value))])
+    outcome = await _verify(
+        _with_scope(make_context(adapter, redact=redact), prepared), prepared, [], secret_findings=[match]
+    )
+    assert [f.id for f in outcome.confirmed] == [match.id]
+    text = adapter.requests[0].messages[0].text
+    assert len(text) < 20_000 and "[REDACTED: AWS]" in text and value not in text
+
+
+async def test_on_a_long_line_each_item_is_shown_the_code_it_is_about(
+    make_context: MakeContext, repo: Path
+) -> None:
+    """The next review of the Tier 3 MR, 2026-12-26: the window of a long line was around its first hidden
+    value, whatever the item. A second secret on the line and a finding's evidence far into it were never
+    shown, so the verifier judged the wrong value or code it could not see. Each item's window is around
+    its own secret, or around its evidence."""
+    first, second = "AKIAQX4RZ7TW2YB3NM5K", "Zq8vLm3TfR2wXy9PkD4s"
+    git_commits.branch_from(repo, "minified", "refs/heads/planted")
+    line = f'a="{first}";' + "b" * 200_000 + f'c="{second}";' + "d" * 200_000 + "eval(input_text);" + "e" * 9
+    sha = git_commits.commit(repo, "minified", {"web/app.min.js": line + "\n"})
+    prepared = await _prepared(
+        repo, "minified",
+        secret_report=AnalyserReport(
+            kind="secret_detection", format="gitlab-secret-detection",
+            content={"vulnerabilities": [
+                {"name": rule, "raw_source_code_extract": value,
+                 "location": {"file": "web/app.min.js", "start_line": 1, "commit": {"sha": sha}}}
+                for rule, value in (("AWS", first), ("Generic", second))
+            ]},
+        ),
+    )  # fmt: skip
+    matches = [
+        _match("web/app.min.js", f"{rule} in web/app.min.js line 1").model_copy(
+            update={"line": 1, "commit": sha, "title": f"Secret in the code: {rule}"}
+        )
+        for rule in ("AWS", "Generic")
+    ]
+    found = data(file="web/app.min.js", line=1, title="eval of input", evidence="eval(input_text);")
+    pairs = (("AWS", first), ("Generic", second))
+    redact = Redactor([FoundSecret(r, "web/app.min.js", 1, sha, SecretValue(v)) for r, v in pairs])
+    adapter = ScriptedAdapter(verdicts(("C1", "confirmed", "high", "r"), ("S1", "confirmed", "low", "r"),
+                                       ("S2", "confirmed", "low", "r")))  # fmt: skip
+    context = _with_scope(make_context(adapter, redact=redact), prepared)
+    await _verify(context, prepared, [found], secret_findings=matches)
+    text = adapter.requests[0].messages[0].text
+    c1, s1, s2 = (text.split(f"### {label}")[1].split("### ")[0] for label in ("C1", "S1", "S2"))
+    assert c1.split("Code (")[1].count("eval(input_text);") == 1, c1[-600:]
+    code_1, code_2 = s1.split("Code (")[1], s2.split("Code (")[1]
+    assert "[REDACTED: AWS]" in code_1 and "[REDACTED: Generic]" not in code_1
+    assert "[REDACTED: Generic]" in code_2 and "[REDACTED: AWS]" not in code_2
+    assert len(text) < 30_000 and first not in text and second not in text
+
+
+async def test_binary_findings_skip_the_verifier(make_context: MakeContext, repo: Path) -> None:
+    prepared = await _prepared(repo)
+    binary = data(
+        file="assets/logo.png", line=None, category="binary", title="Binary", evidence="binary file"
     )
     adapter = ScriptedAdapter(verdicts())
     outcome = await _verify(
-        _with_scope(make_context(adapter), prepared), prepared, [], secret_findings=[secret, known],
-        tracked_ids={known.id},
-    )  # fmt: skip
-    assert [f.id for f in outcome.confirmed] == [secret.id] and adapter.requests == []
+        _with_scope(make_context(adapter), prepared), prepared, [], secret_findings=[binary]
+    )
+    assert [f.id for f in outcome.confirmed] == [binary.id] and adapter.requests == []
 
 
 def _open(file: str, evidence: str, line: int | None = 2) -> OpenFinding:
@@ -377,29 +486,23 @@ async def test_a_recheck_on_the_commit_it_was_raised_on_shows_the_code_once(
     assert sent.count("\nCode ") == 1 and "Code (head):\n" in sent
 
 
-async def test_an_open_secret_that_now_looks_like_a_placeholder_is_resolved_by_code(
-    make_context: MakeContext, repo: Path
+@pytest.mark.parametrize(("verdict", "status"), [("rejected", "placeholder"), ("confirmed", "still_present")])
+async def test_an_open_secret_is_rechecked_by_the_verifiers_judgment_of_its_match(
+    make_context: MakeContext, repo: Path, verdict: str, status: str
 ) -> None:
+    """An open secret finding whose match Secret Detection still reports is judged with it (S1): judged no
+    real secret, it is resolved as ``placeholder`` with the verifier's reason; otherwise it stays open."""
     prepared = await _prepared(repo)
-    secret = _open(
-        "services/pipeline/db.py", "AWS access token in services/pipeline/db.py line 2, commit abc"
-    )
-    other = _open("services/pipeline/db.py", "still another secret").model_copy(update={"id": "F-0000000d"})
-    prepared = prepared.model_copy(update={"open_findings": (secret, other)})
-    adapter = ScriptedAdapter(verdicts(rechecks=[{"id": "O1", "status": "still_present", "reason": "r"}]))
+    match = _match("services/pipeline/db.py", "AWS in services/pipeline/db.py line 2")
+    earlier = _open("services/pipeline/db.py", match.evidence).model_copy(update={"id": match.id})
+    prepared = prepared.model_copy(update={"open_findings": (earlier,)})
+    adapter = ScriptedAdapter(verdicts(("S1", verdict, "low", "the reason")))
     outcome = await _verify(
         _with_scope(make_context(adapter), prepared), prepared, [],
-        placeholders={secret.id: "the value contains 'EXAMPLE'"},
+        secret_findings=[match], tracked_ids={match.id},
     )  # fmt: skip
-    assert {r.id: (r.status, r.reason) for r in outcome.rechecked} == {
-        secret.id: ("placeholder", "the value looks like a placeholder: the value contains 'EXAMPLE'"),
-        other.id: ("still_present", "r"),
-    }
-    (request,) = adapter.requests  # only the other finding went to the model
-    assert (
-        "still another secret" in request.messages[0].text
-        and "AWS access token" not in request.messages[0].text
-    )
+    assert [(r.id, r.status, r.reason) for r in outcome.rechecked] == [(match.id, status, "the reason")]
+    assert outcome.confirmed == () and "### O1" not in adapter.requests[0].messages[0].text
 
 
 async def test_a_failed_recheck_keeps_the_finding_open(make_context: MakeContext, repo: Path) -> None:
@@ -572,3 +675,20 @@ async def test_a_re_review_sends_the_new_commits_and_the_open_findings_code(repo
     assert "### open finding " in sent and "[critical] SQL — services/pipeline/db.py:2" in sent
     assert "services/pipeline/later.py" in sent.split("## Every change since the last review")[1]
     assert "routes/exports.py" not in sent  # the MR's earlier, already reviewed change is not sent
+
+
+def test_a_short_line_is_shown_whole_and_a_long_one_as_a_window() -> None:
+    from ai_review.application.steps.verify import LINE_CHARS, short_line
+
+    assert short_line("x = 1") == "x = 1"
+    plain = "a" * (LINE_CHARS * 3)
+    assert short_line(plain) == "a" * LINE_CHARS + "…"  # no hidden value: its start
+    at_end = "b" * (LINE_CHARS * 3) + "[REDACTED: AWS]"
+    shown = short_line(at_end)
+    assert shown.startswith("…") and shown.endswith("[REDACTED: AWS]") and len(shown) <= LINE_CHARS + 2
+    marked = "c" * 5_000 + "first()" + "c" * 5_000 + "second()" + "c" * 5_000
+    windows = short_line(marked, ["second()", "first()", ""])
+    assert windows.count("…") == 3 and "first()" in windows and "second()" in windows  # one window each
+    assert short_line(marked, ["absent()"]) == "c" * LINE_CHARS + "…"  # no mark found: as without marks
+    near = "c" * 5_000 + "x()" + "c" * 10 + "y()" + "c" * 5_000
+    assert short_line(near, ["x()", "y()"]).count("…") == 2  # windows that overlap become one

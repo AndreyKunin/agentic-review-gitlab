@@ -207,6 +207,46 @@ async def test_hooks_need_a_maintainer(world: World) -> None:
     }
 
 
+async def test_group_applications_as_gitlab_19_6_answers_them(world: World) -> None:
+    """Recorded on GitLab 19.6.2 (2026-12-25): only the group's Owners; the secret once, at creation; a PUT
+    answers 200 and changes nothing; a second DELETE is 404."""
+    path = "/api/v4/groups/grp/applications"
+    owner = {"PRIVATE-TOKEN": TOKENS["maintainer"]}
+    body = {"name": "AI Review", "redirect_uri": "http://localhost:1/callback", "scopes": "read_user",
+            "confidential": False}  # fmt: skip
+    async with _api(world) as api:
+        denied = await api.post(path, headers=owner, json=body)  # a Maintainer of its project is no Owner
+        async with _ctl(world) as ctl:
+            await ctl.post("/_emu/group-owners", json={"group": "grp", "username": "maintainer"})
+        incomplete = await api.post(path, headers=owner, json={})
+        created = await api.post(path, headers=owner, json=body)
+        app = created.json()
+        changed = await api.put(
+            f"{path}/{app['id']}", headers=owner, json={"redirect_uri": "http://x/callback"}
+        )
+        listed = await api.get(path, headers=owner)
+        removed = await api.delete(f"{path}/{app['id']}", headers=owner)
+        again = await api.delete(f"{path}/{app['id']}", headers=owner)
+        unknown = await api.get("/api/v4/groups/nowhere/applications", headers=owner)
+    assert denied.status_code == 403 and incomplete.status_code == 400 and created.status_code == 201
+    assert set(app) == {
+        "id",
+        "application_id",
+        "application_name",
+        "callback_url",
+        "confidential",
+        "scopes",
+        "secret",
+    }
+    assert (
+        len(app["application_id"]) == 64 and app["scopes"] == ["read_user"] and app["confidential"] is False
+    )
+    assert changed.status_code == 200 and changed.json()["callback_url"] == "http://localhost:1/callback"
+    assert [a["id"] for a in listed.json()] == [app["id"]] and "secret" not in listed.json()[0]
+    assert removed.status_code == 204 and again.json() == {"message": "404 Application Not Found"}
+    assert unknown.status_code == 404
+
+
 async def test_merge_request_versions_and_version(world: World) -> None:
     async with _api(world) as api:
         versions = (await api.get(_mr_path(world, "/versions"), headers=BOT)).json()

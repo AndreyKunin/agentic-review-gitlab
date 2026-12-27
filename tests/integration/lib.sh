@@ -15,6 +15,7 @@ K3D_IMAGE=ghcr.io/k3d-io/k3d:5.9.0
 HELM_IMAGE=alpine/helm:3.22.1
 RUNNER_CHART_VERSION=0.95.2         # GitLab Runner 19.6.2, the local GitLab's version
 SERVICE_PORT=8088                   # host port of the cluster's ingress (Traefik): webhooks, Tier 2 jobs, tests
+LOCAL_SERVICE_HOST=ai-review-local.it   # the Tier 3 service on that ingress, by host name (provision.py)
 PRODUCT_IMAGE=ai-review:it          # the runtime image: service and CI jobs
 DEV_IMAGE=ai-review:it-dev          # llm-emu, provisioning, the test runner
 
@@ -53,7 +54,7 @@ helm() {
 # A container of the dev image on the cluster's network, with the run's state (tokens) and the Docker socket
 # (kubectl through the k3s node). Used for provisioning and for the test runner.
 dev() {
-    docker run --rm -i --network "$NETWORK" \
+    docker run --rm -i --network "$NETWORK" --add-host "$LOCAL_SERVICE_HOST:$(host_address)" \
         -v "$STATE:/state" -v /var/run/docker.sock:/var/run/docker.sock \
         -e IT_STATE=/state -e IT_HOST="$(host_address)" -e IT_GROUP="$GROUP" -e IT_SERVER="$SERVER" \
         -e IT_SERVICE_PORT="$SERVICE_PORT" -e IT_PRODUCT_IMAGE="$PRODUCT_IMAGE" \

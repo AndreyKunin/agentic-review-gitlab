@@ -1,11 +1,19 @@
 """The GitLab client against gitlab-emu: one batch review; threads updated, not repeated (§3.6)."""
 
+import re
+
 import httpx
 import pytest
 
 from ai_review.adapters.gitlab.client import GitLabClient
 from ai_review.domain.fingerprints import FindingId
-from ai_review.domain.review_state import GateState, ReviewState, StateBlockFound, finding_marker
+from ai_review.domain.review_state import (
+    SUMMARY_MARKER,
+    GateState,
+    ReviewState,
+    StateBlockFound,
+    finding_marker,
+)
 from ai_review.ports.gitlab import (
     DEVELOPER,
     MAINTAINER,
@@ -16,7 +24,8 @@ from ai_review.ports.gitlab import (
     NewThread,
     Reply,
 )
-from tests.support.gitlab_world import World, client_for
+from tests.emulators.gitlab_emu.state import Fault
+from tests.support.gitlab_world import BASE, World, client_for
 
 A, B, C = FindingId("F-aaaaaaaa"), FindingId("F-bbbbbbbb"), FindingId("F-cccccccc")
 
@@ -181,14 +190,142 @@ async def test_nothing_to_publish_makes_no_review(gitlab: GitLabClient, world: W
 # ── summary note, threads of people ──────────────────────────────────────────
 
 
-async def test_summary_note_is_created_then_edited_in_place(gitlab: GitLabClient, world: World) -> None:
+async def test_summary_note_is_posted_anew_at_the_end_of_the_mr(gitlab: GitLabClient, world: World) -> None:
+    """Every save posts the note again and deletes the old one, so it is the MR's newest comment and GitLab's
+    pagination does not hide it among many threads (user decision 2026-12-25; it was edited in place)."""
     state = ReviewState(gate=GateState.BLOCKED, gate_sha="a" * 7, last_reviewed_sha="a" * 7, findings={})
     first = await gitlab.upsert_summary_note(world.ref, "### 🤖 AI review — first", state)
+    dev = next(u for u in world.emu.state.users.values() if u.username == "dev")
+    world.emu.state.add_note(world.mr, "a person's comment after the review", dev, individual=True)
     second = await gitlab.upsert_summary_note(world.ref, "### 🤖 AI review — second", ReviewState.empty())
-    assert first.note_id == second.note_id
+    assert first.note_id != second.note_id
+    bodies = [n.body for d in world.mr.discussions for n in d.notes if not n.system]
+    assert bodies[-1].endswith("second") and not [b for b in bodies if b.endswith("first")]
     note = await gitlab.find_summary_note(world.ref)
-    assert note is not None and note.body.endswith("second")
+    assert note is not None and note.note_id == second.note_id
     assert note.state == StateBlockFound(state=ReviewState.empty())
+
+
+async def _replied_summary(http: httpx.AsyncClient, gitlab: GitLabClient, world: World) -> tuple[int, str]:
+    """A summary note a person replied under: its note id and discussion id."""
+    first = await gitlab.upsert_summary_note(world.ref, "### 🤖 AI review — first", ReviewState.empty())
+    (discussion,) = [
+        d
+        for d in await gitlab.list_discussions(world.ref)
+        if any(n.note_id == first.note_id for n in d.notes)
+    ]
+    await client_for(http, "dev").reply_in_discussion(
+        world.ref, discussion.discussion_id, "why is this high?"
+    )
+    return first.note_id, discussion.discussion_id
+
+
+@pytest.mark.parametrize("shown", [True, False])
+async def test_a_summary_note_with_replies_becomes_a_resolved_stub(
+    http: httpx.AsyncClient, gitlab: GitLabClient, world: World, shown: bool
+) -> None:
+    """GitLab 19.6.2 keeps the replies when the note they answer is deleted, as an unresolved thread that
+    holds the merge back (probed 2026-12-25). So a note with replies is not deleted: it becomes one line
+    pointing at the new note, without the summary's marker and state, and its thread is resolved."""
+    old_id, discussion_id = await _replied_summary(http, gitlab, world)
+    new = await gitlab.upsert_summary_note(
+        world.ref, "### 🤖 AI review — second", ReviewState.empty(), shown=shown
+    )
+    (discussion,) = [d for d in world.mr.discussions if d.id == discussion_id]
+    stub, reply = discussion.notes
+    assert stub.id == old_id and SUMMARY_MARKER not in stub.body and "ai-review:state" not in stub.body
+    assert reply.body == "why is this high?" and all(n.resolved for n in discussion.notes)
+    if shown:
+        assert f"#note_{new.note_id}" in stub.body
+        found = await gitlab.find_summary_note(world.ref)
+        assert found is not None and found.note_id == new.note_id and found.body.endswith("second")
+    else:
+        assert "nothing is open" in stub.body.lower()
+    summaries = [n for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == (1 if shown else 0)
+
+
+async def test_a_summary_note_left_by_an_interrupted_save_newest_wins_then_one_is_left(
+    gitlab: GitLabClient, world: World
+) -> None:
+    """A save that stopped after posting the new note and before deleting the old one leaves two: the newest
+    holds the newest state, and the next save leaves one."""
+    await gitlab.upsert_summary_note(world.ref, "old", ReviewState.empty())
+    old = await gitlab.find_summary_note(world.ref)
+    assert old is not None
+    bot = next(u for u in world.emu.state.users.values() if u.username == "ai-review-bot")
+    world.emu.state.add_note(world.mr, old.body.replace("\nold", "\nnew"), bot, individual=True)
+    found = await gitlab.find_summary_note(world.ref)
+    assert found is not None and found.body.endswith("new")
+    await gitlab.upsert_summary_note(world.ref, "third", ReviewState.empty())
+    summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == 1 and summaries[0].endswith("third")
+
+
+async def test_a_stub_whose_resolve_failed_is_resolved_by_the_next_save(
+    http: httpx.AsyncClient, gitlab: GitLabClient, world: World
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the note was rewritten before its thread was resolved, so
+    when resolving failed no later save found the note again and its thread stayed open for good."""
+    _, discussion_id = await _replied_summary(http, gitlab, world)
+    world.emu.state.faults.append(Fault("PUT", re.compile(r"/discussions/"), 500, 3))
+    await gitlab.upsert_summary_note(world.ref, "second", ReviewState.empty())
+    await gitlab.upsert_summary_note(world.ref, "third", ReviewState.empty())
+    (discussion,) = [d for d in world.mr.discussions if d.id == discussion_id]
+    assert all(n.resolved for n in discussion.notes) and SUMMARY_MARKER not in discussion.notes[0].body
+    summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == 1 and summaries[0].endswith("third")
+
+
+async def test_posting_the_summary_note_is_retried_after_a_short_error(
+    gitlab: GitLabClient, world: World
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the note was edited in place with retries; posted anew, it
+    had one attempt, so one 500 failed a review whose threads were posted."""
+    await gitlab.upsert_summary_note(world.ref, "first", ReviewState.empty())
+    world.emu.state.faults.append(Fault("POST", re.compile(r"/notes$"), 500, 1))
+    await gitlab.upsert_summary_note(world.ref, "second", ReviewState.empty())
+    summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == 1 and summaries[0].endswith("second")
+
+
+class _LosesFirstNoteAnswer(httpx.AsyncBaseTransport):
+    """GitLab posts the note, but its answer is lost on the way: a 502 instead."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self.inner, self.lost = inner, False
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await self.inner.handle_async_request(request)
+        if not self.lost and request.method == "POST" and request.url.path.endswith("/notes"):
+            self.lost = True
+            await response.aread()
+            return httpx.Response(502, json={"message": "502 Bad Gateway"})
+        return response
+
+
+async def test_a_summary_note_posted_but_unanswered_is_not_posted_twice(world: World) -> None:
+    transport = _LosesFirstNoteAnswer(httpx.ASGITransport(app=world.emu.api))
+    async with httpx.AsyncClient(transport=transport, base_url=BASE) as http:
+        gitlab = client_for(http)
+        note = await gitlab.upsert_summary_note(world.ref, "first", ReviewState.empty())
+    summaries = [n for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert transport.lost and [n.id for n in summaries] == [note.note_id]
+
+
+async def test_a_failed_cleanup_of_the_old_note_does_not_fail_the_save(
+    gitlab: GitLabClient, world: World
+) -> None:
+    """The review of the Tier 3 MR, 2026-12-25: the new note was posted, but a failed delete of the old one
+    failed the whole review. The next save takes the old note away."""
+    await gitlab.upsert_summary_note(world.ref, "first", ReviewState.empty())
+    world.emu.state.faults.append(Fault("DELETE", re.compile(r"/notes/\d+$"), 500, 3))
+    second = await gitlab.upsert_summary_note(world.ref, "second", ReviewState.empty())
+    found = await gitlab.find_summary_note(world.ref)
+    assert found is not None and found.note_id == second.note_id
+    await gitlab.upsert_summary_note(world.ref, "third", ReviewState.empty())
+    summaries = [n.body for d in world.mr.discussions for n in d.notes if SUMMARY_MARKER in n.body]
+    assert len(summaries) == 1 and summaries[0].endswith("third")
 
 
 async def test_a_persons_comment_with_a_pasted_marker_is_ignored(
@@ -248,3 +385,40 @@ async def test_the_merge_requests_description(gitlab: GitLabClient, world: World
     assert (await gitlab.get_merge_request(world.ref)).description == ""  # none: GitLab sends null
     world.mr.description = "Adds CSV exports. Closes #12."
     assert (await gitlab.get_merge_request(world.ref)).description == "Adds CSV exports. Closes #12."
+
+
+# ── Tier 3: a watched client for one publish (design §4.7, step 4; plan T9) ────
+
+
+def wrote(client: GitLabClient) -> bool:
+    return client.wrote
+
+
+async def test_a_watched_client_calls_back_after_each_request_and_tells_whether_it_wrote(
+    gitlab: GitLabClient, world: World
+) -> None:
+    calls: list[str] = []
+
+    async def refresh() -> None:
+        calls.append("refresh")
+
+    watched = gitlab.watched(refresh)
+    await watched.get_merge_request(world.ref)
+    await watched.list_discussions(world.ref)
+    assert not wrote(watched) and len(calls) == 2
+    await watched.create_note(world.ref, "a note")
+    assert wrote(watched) and len(calls) == 3
+    assert not gitlab.wrote  # the original client is not watched
+
+
+async def test_a_watched_client_counts_a_failed_write_as_written(gitlab: GitLabClient, world: World) -> None:
+    world.emu.state.faults.append(Fault("POST", re.compile(r"/notes$"), 500, 1))
+    calls: list[str] = []
+
+    async def refresh() -> None:
+        calls.append("refresh")
+
+    watched = gitlab.watched(refresh)
+    with pytest.raises(GitLabError):
+        await watched.create_note(world.ref, "a note")
+    assert watched.wrote and calls == ["refresh"]  # GitLab may have written before it failed

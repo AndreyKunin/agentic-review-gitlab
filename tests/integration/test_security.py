@@ -2,7 +2,6 @@
 admission, the NetworkPolicy as k3s enforces it, and no secret anywhere it could leak to."""
 
 import json
-from typing import Any
 
 from tests.integration.harness import It, Mr
 from tests.integration.provision import LLM_HOST
@@ -43,47 +42,50 @@ def test_i_sec_02_a_privileged_pod_is_refused_in_the_services_namespace(it: It) 
 
 
 def test_i_sec_03_the_policy_lets_the_service_reach_only_what_it_needs(it: It) -> None:
+    # k3s's policy controller refuses a blocked connection at once (seen 2026-12-23): no probe needs a time
+    # limit. It programs a new pod's rules only after it sees the pod: the probe tries again on each answer
+    # until the rules are there, and counts the tries.
+    host, port = it.settings.host, int(it.settings.service_port)
     probe = (
-        "import socket, time\n"
+        "import socket\n"
         "def reach(host, port):\n"
         "    try:\n"
-        "        socket.create_connection((host, port), 3).close()\n"
+        "        socket.create_connection((host, port)).close()\n"
         "        return 'open'\n"
         "    except OSError:\n"
         "        return 'closed'\n"
-        # k3s's policy controller programs a new pod's rules only after it sees the pod: how long that takes
-        "started = time.monotonic()\n"
-        f"while reach({it.settings.host!r}, {int(it.settings.service_port)}) == 'open' and "
-        "time.monotonic() - started < 60:\n"
-        "    time.sleep(1)\n"
-        "print('unrestricted-for', round(time.monotonic() - started))\n"
-        f"print('gitlab', reach({it.settings.host!r}, 80))\n"
+        "tries = 1\n"
+        f"while reach({host!r}, {port}) == 'open':\n"
+        "    tries += 1\n"
+        "print('unrestricted-tries', tries)\n"
+        f"print('gitlab', reach({host!r}, 80))\n"
         f"print('model', reach({LLM_HOST!r}, 8080))\n"
         "print('elsewhere', reach('1.1.1.1', 443))\n"
         # the host's port 8088 (the cluster's load balancer) answers every pod but this one
-        f"print('host-8088', reach({it.settings.host!r}, {int(it.settings.service_port)}))\n"
+        f"print('host-8088', reach({host!r}, {port}))\n"
     )
-    overrides: dict[str, Any] = {
+    pod = {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {"name": "it-policy-probe", "namespace": "ai-review", "labels": SELECTOR},
         "spec": {
+            "restartPolicy": "Never",
             "automountServiceAccountToken": False,
             "containers": [{"name": "probe", "image": it.settings.image, "imagePullPolicy": "Never",
                             "command": ["python", "-c", probe], "securityContext": RESTRICTED}],
-        }
+        },
     }  # fmt: skip
-    labels = ",".join(f"{k}={v}" for k, v in SELECTOR.items())
-    done = it.kubectl_run(
-        "-n", "ai-review", "run", "it-policy-probe", "--rm", "-i", "--restart=Never",
-        f"--image={it.settings.image}", f"--labels={labels}", f"--overrides={json.dumps(overrides)}",
-        "--pod-running-timeout=2m",
-    )  # fmt: skip
-    seen = dict(line.split() for line in done.stdout.splitlines() if line.count(" ") == 1)
-    window = int(seen.pop("unrestricted-for", "-1"))
-    print(f"I-SEC-03: a new pod with the service's labels was unrestricted for {window} s")
-    assert 0 <= window < 60, done.stdout
-    assert seen == {"gitlab": "open", "model": "open", "elsewhere": "closed", "host-8088": "closed"}, (
-        done.stdout,
-        done.stderr[-1000:],
-    )
+    it.kubectl("apply", "-f", "-", stdin=json.dumps(pod))
+    try:
+        phase = it.pod_end("ai-review", "it-policy-probe")  # the pod's end, not a clock, decides
+        out = it.kubectl("-n", "ai-review", "logs", "pod/it-policy-probe")
+        assert phase == "Succeeded", out
+    finally:
+        it.kubectl("-n", "ai-review", "delete", "pod", "it-policy-probe", "--wait=false", check=False)
+    seen = dict(line.split() for line in out.splitlines() if line.count(" ") == 1)
+    tries = seen.pop("unrestricted-tries")
+    print(f"I-SEC-03: a new pod with the service's labels was unrestricted for {tries} tries")
+    assert seen == {"gitlab": "open", "model": "open", "elsewhere": "closed", "host-8088": "closed"}, out
 
 
 def test_i_sec_04_no_secret_in_logs_notes_model_requests_or_the_database(it: It) -> None:

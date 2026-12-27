@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "{{server}}": {
+      "url": "{{service_url}}",
+      "oauthScopes": ["{{scope}}"],
+      "oauth": {
+        "clientId": "{{client_id}}",
+        "redirectUri": "http://127.0.0.1:{{callback_port}}/oauth/callback"
+      }{{approval_entry}}
+    }
+  }
+}

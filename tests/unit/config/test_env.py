@@ -27,6 +27,7 @@ FULL = {
     "AI_REVIEW_DEFAULTS_FILE": "/etc/ai-review/defaults.yaml",
     "AI_REVIEW_MODEL_ADAPTER": "openai",
     "AI_REVIEW_MODEL": "gpt-x",
+    "AI_REVIEW_SIGNING_KEY": "signing-key-marker-of-32-characters",
 }
 
 
@@ -47,6 +48,11 @@ def _missing(environ: dict[str, str], role: Role) -> set[str]:
         # Tier 2's review and question processes: the service passes its settings file
         (Role.CHILD, {"GITLAB_URL", "GITLAB_API_TOKEN", "AI_REVIEW_DEFAULTS_FILE"}),
         (Role.READ, {"GITLAB_URL", "GITLAB_API_TOKEN"}),
+        # Tier 3's service: no model and no webhooks; it signs what it hands out (U-T3-CFG-04)
+        (
+            Role.LOCAL_SERVE,
+            {"GITLAB_URL", "GITLAB_API_TOKEN", "AI_REVIEW_SIGNING_KEY", "AI_REVIEW_DEFAULTS_FILE"},
+        ),
         (
             Role.SERVE,
             {

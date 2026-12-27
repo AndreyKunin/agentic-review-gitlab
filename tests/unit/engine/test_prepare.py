@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from ai_review.application.steps.prepare import (
+    SECRET_SOURCE,
     found_secrets,
     is_ignored,
     open_findings,
@@ -272,8 +273,12 @@ def _item(value: str, file: str, line: int, commit: str) -> dict[str, Any]:
     }
 
 
-async def test_a_placeholder_secret_is_listed_not_raised(repo: Path) -> None:
-    """User decision 2026-12-09: test data such as AWS's example key is no critical finding."""
+async def test_prepare_decides_nothing_about_a_secrets_value_every_match_goes_to_the_verifier(
+    repo: Path,
+) -> None:
+    """User decision 2026-12-25: no word list or pattern (EXAMPLE, "a fake token") decides that a match is a
+    placeholder; each one becomes a finding for the verifier to judge by reasoning (``verify``), and every
+    value is redacted from what the model reads."""
     git_commits.branch_from(repo, "keys", "refs/heads/planted")
     sha = git_commits.commit(
         repo,
@@ -289,30 +294,15 @@ async def test_a_placeholder_secret_is_listed_not_raised(repo: Path) -> None:
     report = _report(
         _item("AKIAIOSFODNN7EXAMPLE", "app/keys.py", 1, sha),
         _item("AKIAQX4RZ7TW2YB3NM5K", "app/keys.py", 2, sha),
-        _item("AKIAQX4RZ7TW2YB3NM5K", "app/keys.py", 3, sha),  # the same value, but its line says it is fake
+        _item("AKIAQX4RZ7TW2YB3NM5K", "app/keys.py", 3, sha),
     )
     prepared = await _prepare(repo, "keys", secret_report=report)
-    reasons = [(s.line, s.placeholder) for s in prepared.review.secrets]
-    assert reasons == [(1, "the value contains 'EXAMPLE'"), (2, None), (3, "its line says 'fake'")]
-    assert [(f.line, f.severity) for f in prepared.secret_findings] == [(2, "critical")]  # only the real one
-    raised = {f.id for f in prepared.secret_findings}
-    assert set(prepared.placeholders) == {
-        secret_finding(s).id for s in found_secrets(report) if s.line in (1, 3)
-    } and not raised & set(prepared.placeholders)
-    assert prepared.redact("AKIAIOSFODNN7EXAMPLE") != "AKIAIOSFODNN7EXAMPLE"  # placeholders are redacted too
+    assert [s.line for s in prepared.review.secrets] == [1, 2, 3]
+    assert [(f.line, f.severity, f.source) for f in prepared.secret_findings] == [
+        (1, "critical", SECRET_SOURCE), (2, "critical", SECRET_SOURCE), (3, "critical", SECRET_SOURCE)
+    ]  # fmt: skip
+    assert prepared.redact("AKIAIOSFODNN7EXAMPLE") != "AKIAIOSFODNN7EXAMPLE"
     assert "AKIA" not in prepared.review.model_dump_json()
-
-
-async def test_a_secret_line_falls_back_to_the_head_and_to_nothing(repo: Path) -> None:
-    head = git_commits.sha_of(repo, "refs/heads/planted")
-    report = _report(
-        _item("AKIAQX4RZ7TW2YB3NM5K", "services/pipeline/db.py", 1, "0" * 40),  # a commit the repo lacks
-        _item("AKIAQX4RZ7TW2YB3NM5K", "no/such/file.py", 1, head),
-        _item("AKIAQX4RZ7TW2YB3NM5K", "services/pipeline/db.py", 10_000, head),  # past the end
-    )
-    prepared = await _prepare(repo, secret_report=report)
-    assert [s.placeholder for s in prepared.review.secrets] == [None, None, None]
-    assert len(prepared.secret_findings) == 3
 
 
 # ── repository map ───────────────────────────────────────────────────────────

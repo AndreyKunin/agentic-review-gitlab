@@ -191,8 +191,9 @@ class Api:
         return response
 
     def replies(self, mr: MergeRequest | None = None) -> list[str]:
-        """The bot's notes as people see them (without the hidden reply marker)."""
-        return [re.sub(r"\n\n<!-- ai-review:reply \d+ -->$", "", body) for body in self.raw_replies(mr)]
+        """The bot's notes as people see them, without the link to the comment and the hidden reply marker."""
+        link = r"(\n\n<sub>↩ In reply to \[this comment\]\([^)]*\)\.</sub>)?"
+        return [re.sub(link + r"\n\n<!-- ai-review:reply \d+ -->$", "", b) for b in self.raw_replies(mr)]
 
     def raw_replies(self, mr: MergeRequest | None = None) -> list[str]:
         target = mr or self.world.mr

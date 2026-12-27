@@ -69,7 +69,8 @@ def test_f_t1_03_a_fix_unblocks_and_resolves_the_thread(env: Harness) -> None:
         for d in env.inspect(mr)["discussions"]
         if d["notes"][0]["body"].startswith("<!-- ai-review:summary")
     ]
-    assert note_after == note_before  # the same note, edited
+    # one summary note, posted again at the end of the MR (user decision 2026-12-25: it was edited in place)
+    assert len(note_before) == len(note_after) == 1 and note_after != note_before
 
 
 def test_f_t1_02_a_commit_after_a_clear_gate_is_reviewed(env: Harness) -> None:
@@ -208,11 +209,15 @@ def test_f_sec_07_a_reported_secret_never_reaches_the_model(env: Harness) -> Non
     assert any("Secret in the code: AWS access token" in t["notes"][0]["body"] for t in env.threads(mr))
 
 
-def test_f_sec_07b_a_placeholder_secret_is_counted_not_raised(env: Harness) -> None:
+def test_f_sec_07b_a_match_the_verifier_judges_no_real_secret_is_counted_not_raised(env: Harness) -> None:
     from tests.support import git_commits
 
     value = "AKIAIOSFODNN7EXAMPLE"  # AWS's documented example key
-    env.scenario(FIX_SCENARIO)
+    # the verifier judges the match, its value hidden (user decision 2026-12-25: no word lists in the code)
+    judged = rule("verify", tool("submit_verdicts", rechecks=[], verdicts=[
+        {"id": "S1", "verdict": "rejected", "severity": "low", "reason": "The documentation's example key."}
+    ]), message="### S1")  # fmt: skip
+    env.scenario({"rules": [judged, *FIX_SCENARIO["rules"]]})
     mr = env.mr()
     commit = git_commits.commit(mr.repo, "planted", {"services/pipeline/config.py": f"AWS_KEY = '{value}'\n"})
     env.update(mr)

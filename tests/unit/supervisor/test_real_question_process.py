@@ -94,7 +94,8 @@ async def test_a_real_question_process_answers_and_the_supervisor_posts_it(
         assert not record.created
         done = await store.get_question(record.id)
         assert done is not None and done.status is QuestionStatus.ANSWERED, done and done.failure
-        (reply,) = [n for n in state.discussion(world.mr, discussion.id).notes if n.author.username != "dev"]
+        assert len(state.discussion(world.mr, discussion.id).notes) == 1  # the person's discussion: untouched
+        (reply,) = [n for d in world.mr.discussions for n in d.notes if n.author.username == "ai-review-bot"]
         assert reply.id == done.answer_note_id
         assert reply.body.startswith(ANSWER) and reply.body.endswith(reply_marker(note.id))
         usage = await store.usage_of_job(JobKind.QUESTION, record.id)

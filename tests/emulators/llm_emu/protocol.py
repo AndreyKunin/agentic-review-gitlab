@@ -2,17 +2,17 @@
 
 import asyncio
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 
 from tests.emulators.llm_emu.engine import EmulatorState, EmuRequest, Fault, Reply
 
 # Faults the shared handler implements itself; every other kind is an error the protocol renders.
-_HANDLED_HERE = frozenset({"slow", "hang", "malformed_json", "invalid_tool_arguments"})
+_HANDLED_HERE = frozenset({"slow", "hang", "hang_body", "malformed_json", "invalid_tool_arguments"})
 
 ERROR_KINDS = (
     "rate_limited",
@@ -78,7 +78,7 @@ async def handle(http_request: Request, state: EmulatorState, protocol: Protocol
         if fault is not None and fault.kind not in _HANDLED_HERE:
             return protocol.error(fault.kind, fault)
         if fault is not None and fault.kind == "hang":
-            await asyncio.Event().wait()  # never answers; the client's timeout ends it
+            await state.held.wait()  # answers once released (``/_emu/release``, a reset), else never
         if fault is not None and fault.kind == "malformed_json":
             return Response('{"broken": [', media_type="application/json")
         if fault is not None and fault.kind == "slow":
@@ -88,6 +88,26 @@ async def handle(http_request: Request, state: EmulatorState, protocol: Protocol
             return generic_error(
                 409, "llm_emu_unmatched", f"llm-emu: no scenario rule matched request {request.index}"
             )
-        return protocol.render(reply, request, fault is not None and fault.kind == "invalid_tool_arguments")
+        response = protocol.render(
+            reply, request, fault is not None and fault.kind == "invalid_tool_arguments"
+        )
+        if fault is not None and fault.kind == "hang_body":
+            return _held_tail(response, state.held)
+        return response
     finally:
         state.leave()
+
+
+def _held_tail(response: Response, held: asyncio.Event) -> StreamingResponse:
+    """``response`` with its body sent but for the last byte, which waits for ``held`` (``/_emu/release``, a
+    reset). The client then holds the received part in its memory for as long as a test needs (F-FAIL-11).
+    The request counts as finished once the first part is sent."""
+    body = bytes(response.body)
+
+    async def parts() -> AsyncIterator[bytes]:
+        yield body[:-1]
+        await held.wait()
+        yield body[-1:]
+
+    headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+    return StreamingResponse(parts(), status_code=response.status_code, headers=headers)

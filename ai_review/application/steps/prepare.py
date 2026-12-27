@@ -9,7 +9,7 @@ scope step.
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -21,7 +21,6 @@ from ai_review.application.steps.model import (
     SecretLocation,
 )
 from ai_review.domain.findings import Finding, FindingState, Severity, Side
-from ai_review.domain.placeholders import placeholder_reason
 from ai_review.domain.review_state import ReviewState, is_sha
 from ai_review.domain.scope import is_clean_repository_path
 from ai_review.domain.secrets import FoundSecret, Redactor, SecretValue
@@ -41,7 +40,8 @@ MANIFESTS = frozenset(
 )  # fmt: skip
 SECRET_FORMAT = "gitlab-secret-detection"
 BINARY_KEY = "binary"  # the category (and state-block key) of a binary file's finding
-SECRET_LINE_BYTES = 2_000_000  # the file a secret was found in, read for its line
+SECRET_SOURCE = "secret detection"  # the source of a finding made from Secret Detection's report
+SECRET_TITLE = "Secret in the code: "  # a match's finding title, before its rule
 
 
 @dataclass(frozen=True)
@@ -51,9 +51,6 @@ class Prepared:
     secret_findings: tuple[FindingData, ...]
     # binary files the reviewed range adds or changes: critical, blocking (user decision 2026-12-09)
     binary_findings: tuple[FindingData, ...] = ()
-    # the finding id a placeholder would have had → why it looks like one: an open finding of an earlier
-    # review with that id is no longer raised (verify)
-    placeholders: dict[str, str] = field(default_factory=dict)
 
 
 def is_ignored(path: str, patterns: Sequence[str]) -> bool:
@@ -150,7 +147,7 @@ def secret_finding(secret: FoundSecret) -> FindingData:
         file=secret.file,
         line=secret.line,
         side=Side.NEW,
-        title=f"Secret in the code: {secret.rule}",
+        title=f"{SECRET_TITLE}{secret.rule}",
         explanation_md=(
             f"GitLab Secret Detection found a secret ({secret.rule}) in {where}{commit}. It is in the Git "
             "history "
@@ -160,26 +157,9 @@ def secret_finding(secret: FoundSecret) -> FindingData:
         suggestion="Remove the secret from the code and rotate it: treat it as leaked.",
         rule_id=None,
     )
-    data = FindingData.of(finding, "secret detection")
+    data = FindingData.of(finding, SECRET_SOURCE)
     added_in = secret.commit.lower() if secret.commit and is_sha(secret.commit.lower()) else None
     return data.model_copy(update={"commit": added_in})  # the code is the commit's that added it
-
-
-async def secret_line(workspace: Workspace, secret: FoundSecret) -> str:
-    """The line a secret was found on, at the commit it was found in (else the head); "" when unknown."""
-    if secret.line is None:
-        return ""
-    for ref in dict.fromkeys(r for r in (secret.commit, workspace.head_sha) if r):
-        try:
-            entry = await workspace.entry(ref, secret.file)
-            if entry is None or entry.kind != "file":
-                continue
-            content, _ = await workspace.read_blob(entry.object_id, SECRET_LINE_BYTES)
-        except Exception:  # a commit the workspace does not have: try the head
-            continue
-        lines = content.decode("utf-8", errors="replace").splitlines()
-        return lines[secret.line - 1] if secret.line <= len(lines) else ""
-    return ""
 
 
 async def range_diff(
@@ -284,7 +264,6 @@ async def prepare(
     kept = [f for f in changed if not is_ignored(f.path, ignore)]
     paths, truncated = await workspace.list_paths(head, PATHS_BYTES)
     secrets = found_secrets(secret_report)
-    placeholders = [placeholder_reason(s.value.reveal(), await secret_line(workspace, s)) for s in secrets]
     review = PreparedReview(
         kind=kind,
         head_sha=head,
@@ -307,8 +286,7 @@ async def prepare(
         carried=tuple(carried),
         open_findings=tuple(open_findings(state, threads)),
         secrets=tuple(
-            SecretLocation(rule=s.rule, file=s.file, line=s.line, commit=s.commit, placeholder=reason)
-            for s, reason in zip(secrets, placeholders, strict=True)
+            SecretLocation(rule=s.rule, file=s.file, line=s.line, commit=s.commit) for s in secrets
         ),
         secret_detection_ran=secret_report is not None,
         repository_map=repository_map(paths, truncated),
@@ -318,13 +296,7 @@ async def prepare(
         binary_findings=tuple(binary_finding(path) for path in binaries),
         review=review,
         redact=Redactor(secrets),
-        # a placeholder is never raised (domain/placeholders.py); the job log counts it
-        secret_findings=tuple(
-            dict.fromkeys(
-                secret_finding(s) for s, reason in zip(secrets, placeholders, strict=True) if not reason
-            )
-        ),
-        placeholders={
-            secret_finding(s).id: reason for s, reason in zip(secrets, placeholders, strict=True) if reason
-        },
+        # each one goes to the verifier, which judges by reasoning, the value hidden, whether it is a real
+        # secret (user decision 2026-12-25: no word lists or patterns)
+        secret_findings=tuple(dict.fromkeys(secret_finding(s) for s in secrets)),
     )

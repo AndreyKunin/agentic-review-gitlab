@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "{{server}}": {
+      "url": "{{service_url}}",
+      "auth": {"CLIENT_ID": "{{client_id}}", "scopes": ["{{scope}}"]}
+    }
+  }
+}

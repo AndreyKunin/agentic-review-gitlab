@@ -8,6 +8,8 @@ check and the write — not even two connections to the same file.
 The connection lives in one worker thread of its own; the async methods hand their transaction to it, so
 the event loop never blocks on the disk. Timestamps come from the injected ``now`` (RFC 3339 UTC with
 milliseconds) and ids are prefixed ULIDs, which sort by creation time.
+
+The same file holds Tier 3's ``mr_versions`` table: one version and one lease per MR (design §4.7).
 """
 
 import asyncio
@@ -48,6 +50,7 @@ from ai_review.ports.state import (
     JobKind,
     JobRef,
     JsonObject,
+    LeaseAttempt,
     NewGateCheck,
     NewQuestion,
     NewReview,
@@ -1116,6 +1119,93 @@ class SqliteStateStore:
                 return _request(row)
 
         return await self._run(tx)
+
+    # ── Tier 3: one version and one lease per MR (design §4.7) ──────────────────
+
+    async def mr_version(self, mr: MrRef) -> int:
+        """The MR's version; 0 when it has no row yet."""
+
+        def read() -> int:
+            row = self._db.execute(
+                "SELECT version FROM mr_versions WHERE project_id = ? AND mr_iid = ?",
+                (mr.project_id, mr.mr_iid),
+            ).fetchone()
+            return int(row["version"]) if row else 0
+
+        return await self._run(read)
+
+    async def take_lease(self, mr: MrRef, change: str, lease_timeout: timedelta) -> LeaseAttempt:
+        """Step 2 of design §4.7: one upsert on the MR's row takes the lease when it is free or older than
+        ``lease_timeout``; the MR's first lease creates the row at version 0. The row as it was before is read
+        in the same transaction, only to report the previous owner of a takeover, or the holder."""
+
+        def tx() -> LeaseAttempt:
+            now = self._now()
+            expired = now - lease_timeout
+            key = {"p": mr.project_id, "m": mr.mr_iid}
+            with self._transaction(immediate=True) as db:
+                before = db.execute(
+                    "SELECT version, lease_owner, lease_taken_at FROM mr_versions "
+                    "WHERE project_id = :p AND mr_iid = :m",
+                    key,
+                ).fetchone()
+                taken = db.execute(
+                    "INSERT INTO mr_versions (project_id, mr_iid, lease_owner, lease_taken_at) "
+                    "VALUES (:p, :m, :change, :now) "
+                    "ON CONFLICT (project_id, mr_iid) DO UPDATE "
+                    "SET lease_owner = :change, lease_taken_at = :now "
+                    "WHERE lease_owner IS NULL OR lease_taken_at <= :expired",
+                    {**key, "change": change, "now": timestamp(now), "expired": timestamp(expired)},
+                ).rowcount
+            version = int(before["version"]) if before else 0
+            owner = before["lease_owner"] if before else None
+            if taken:
+                return LeaseAttempt(taken=True, version=version, previous_owner=owner)
+            held_since = _must(parse_timestamp(before["lease_taken_at"]))
+            return LeaseAttempt(
+                taken=False, version=version, previous_owner=owner, expires_in=held_since - expired
+            )
+
+        return await self._run(tx)
+
+    async def refresh_lease(self, mr: MrRef, change: str) -> bool:
+        """Step 4: the holder moves ``lease_taken_at`` to now; False when the lease is no longer ours."""
+        return await self._lease_statement(
+            "UPDATE mr_versions SET lease_taken_at = :now "
+            "WHERE project_id = :p AND mr_iid = :m AND lease_owner = :change",
+            mr,
+            change,
+        )
+
+    async def commit_lease(self, mr: MrRef, change: str) -> int | None:
+        """Step 5, the fence: raises the version by one and frees the lease in one statement, only while the
+        lease is ours. The new version, or None when another change took the lease over."""
+
+        def run() -> int | None:
+            row = self._db.execute(
+                "UPDATE mr_versions SET version = version + 1, lease_owner = NULL, lease_taken_at = NULL "
+                "WHERE project_id = ? AND mr_iid = ? AND lease_owner = ? RETURNING version",
+                (mr.project_id, mr.mr_iid, change),
+            ).fetchone()
+            return int(row["version"]) if row else None
+
+        return await self._run(run)
+
+    async def free_lease(self, mr: MrRef, change: str) -> bool:
+        """Step 6: frees the lease and leaves the version; False when the lease is no longer ours."""
+        return await self._lease_statement(
+            "UPDATE mr_versions SET lease_owner = NULL, lease_taken_at = NULL "
+            "WHERE project_id = :p AND mr_iid = :m AND lease_owner = :change",
+            mr,
+            change,
+        )
+
+    async def _lease_statement(self, sql: str, mr: MrRef, change: str) -> bool:
+        def run() -> bool:
+            values = {"p": mr.project_id, "m": mr.mr_iid, "change": change, "now": self._stamp()}
+            return self._db.execute(sql, values).rowcount == 1
+
+        return await self._run(run)
 
     # ── the admin report ─────────────────────────────────────────────────────
 

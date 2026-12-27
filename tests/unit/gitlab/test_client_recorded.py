@@ -96,6 +96,25 @@ async def test_diff_refs_are_none_until_gitlab_fills_them() -> None:
     assert (await client.get_merge_request(MR)).diff_refs is None
 
 
+async def test_diff_refs_are_none_while_gitlab_still_prepares_the_diff() -> None:
+    # Seen on GitLab 19.6 (2026-12-23, plan T12): a new MR has diff_refs while detailed_merge_status is still
+    # "preparing" ("Merge request diff is being created"), and a position on them is refused ("line_code can't
+    # be blank"). The diff_refs are usable once GitLab has left "preparing".
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = dict(recorded("get_merge_request")["response"]["body"])
+        assert body["diff_refs"]
+        body["detailed_merge_status"] = "preparing"
+        return httpx.Response(200, json=body)
+
+    client = GitLabClient(
+        base_url="http://localhost",
+        token=SecretValue("t"),
+        http=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        clock=FakeClock(),
+    )
+    assert (await client.get_merge_request(MR)).diff_refs is None
+
+
 async def test_file_on_a_branch_and_a_missing_file() -> None:
     client = _replay(file_raw_on_source="", file_raw_missing="").client()
     content = await client.read_repository_file(PROJECT, "services/pipeline/routes/exports.py", "review")
@@ -356,6 +375,7 @@ async def test_read_only_client_refuses_every_write() -> None:
         client.upsert_summary_note(MR, "x", ReviewState.empty()),
         client.publish_review(MR, refs, []),
         client.reply_in_discussion(MR, "d", "x"),
+        client.create_note(MR, "x"),
     ):
         with pytest.raises(GitLabError) as caught:
             await call
@@ -460,6 +480,17 @@ def test_an_unreadable_time_is_none(value: object) -> None:
 
 async def test_the_bot_is_the_tokens_owner() -> None:
     assert (await _replay().client().bot()).username == BOT
+
+
+async def test_a_note_of_its_own_is_posted_on_the_mr() -> None:
+    """The reviewer's answer to a comment outside its own threads (user decision 2026-12-20)."""
+    replay = _replay(note_create_summary="")
+    posted = await replay.client().create_note(MR, "Answer")
+    raw = recorded("note_create_summary")["response"]["body"]
+    assert posted.note_id == raw["id"]
+    request = replay.seen[-1]
+    assert request.method == "POST" and request.url.raw_path.decode() == path("note_create_summary")
+    assert json.loads(request.content) == {"body": "Answer"}
 
 
 async def test_a_thread_is_resolved_by_setting_its_state() -> None:

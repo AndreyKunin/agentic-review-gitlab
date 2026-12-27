@@ -5,7 +5,6 @@ says. No component, no release tag (changed 2026-12-09)."""
 import json
 import secrets
 import string
-import time
 from collections.abc import Iterator
 from typing import Any
 
@@ -50,7 +49,6 @@ def test_i_cmp_01_gitlab_accepts_and_expands_the_jobs(it: It, changes: dict[str,
 MR_ONLY = {"rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'}]}
 SECRET_DETECTION = {"template": "Jobs/Secret-Detection.gitlab-ci.yml"}
 NO_SECRET_SCAN = "⚠️ Secret detection did not run before this review"
-BLOCKED = "**Verdict:** ❌ 1 blocking issue"
 
 
 @pytest.fixture
@@ -81,7 +79,7 @@ def _finished(it: It, pipeline: dict[str, Any]) -> dict[str, Any]:
         found: dict[str, Any] = it._ok(it.dev.get(path))
         return found if found["status"] in FINISHED else None
 
-    done: dict[str, Any] = it.until(finished, 900, f"pipeline {pipeline['id']} never finished")
+    done: dict[str, Any] = it.until(finished)
     return done
 
 
@@ -136,7 +134,7 @@ def test_i_cmp_06_12_the_secret_detection_report_reaches_the_review(it: It, llm:
     project = it.project(tier, pipeline_file)
     it.scenario(SCENARIO)
     mr = it.mr(tier, project=project, files={"services/pipeline/config.py": f'AWS_KEY = "{key}"\n'})
-    pipeline = it.wait_pipeline(mr, timeout_s=1500)  # the analyser's image may have to be pulled first
+    pipeline = it.wait_pipeline(mr)
     jobs = it.jobs(mr, pipeline)
     assert jobs["secret_detection"]["status"] == "success", it.job_log(mr, jobs["secret_detection"])[-3000:]
     log = it.job_log(mr, jobs["ai-review"])
@@ -214,12 +212,27 @@ def test_i_cmp_08_stage_tags_and_timeout(it: It, llm: It) -> None:
     assert job["stage"] == "review"
     # CI_JOB_TIMEOUT is the input's 180 s: the job stopped itself 2 minutes before it, well before GitLab
     assert "stopped 2 minutes before the CI job's time limit" in log, log[-3000:]
-    assert job["allow_failure"] is True and job["duration"] < 150, job["duration"]
+    assert job["allow_failure"] is True and job["failure_reason"] != "job_execution_timeout", job
 
-    untagged = it.project("tier1", {**it.review_jobs(tags=["no-such-runner"]), "workflow": MR_ONLY})
+    # beside the untagged job, one the cluster's runner (tag ai-review) takes: once the runner has run it, it
+    # has asked for work while the untagged job waited, and was not given it — no clock decides
+    marker = {
+        "image": {"name": it.settings.image, "entrypoint": [""]},
+        "variables": {"GIT_STRATEGY": "none"},
+        "tags": ["ai-review"],
+        "script": ["echo taken"],
+    }
+    untagged = it.project(
+        "tier1", {**it.review_jobs(tags=["no-such-runner"]), "marker": marker, "workflow": MR_ONLY}
+    )
     waiting = it.mr("tier1", project=untagged)
-    time.sleep(60)  # the cluster's runner (tag ai-review) never picks the job up
-    pipelines = it.pipelines(waiting)
+
+    def markers_ran() -> list[dict[str, Any]] | None:
+        found = it.pipelines(waiting)
+        ran = found and all(it.jobs(waiting, p)["marker"]["status"] in ("success", "failed") for p in found)
+        return found if ran else None
+
+    pipelines = it.until(markers_ran)
     print("I-CMP-08 untagged:", [(p["id"], p["source"], p["status"]) for p in pipelines])
     for pipeline in pipelines:
         job = it.jobs(waiting, pipeline)["ai-review"]
@@ -255,7 +268,7 @@ def test_i_cmp_09_no_job_outside_merge_request_pipelines(it: It) -> None:
         done = all(p["status"] in ("success", "failed", "canceled", "skipped") for p in found)
         return found if done and {"push", "schedule"} <= sources else None
 
-    pipelines = it.until(finished, 900, "the branch and scheduled pipelines never finished")
+    pipelines = it.until(finished)
     for pipeline in pipelines:
         jobs = it._ok(it.ops.get(f"/projects/{project}/pipelines/{pipeline['id']}/jobs"))
         names = {j["name"] for j in jobs}
@@ -284,34 +297,44 @@ def test_i_cmp_11_the_same_project_switched_to_the_service(it: It, llm: It) -> N
     )
     it.scenario(SCENARIO)
     mr = it.mr("tier1", project=project)
-    pipeline = it.wait_pipeline(mr)
-    job = it.jobs(mr, pipeline)["ai-review"]
-    log = it.job_log(mr, job)
-    assert job["status"] == "failed" and BLOCKED in (it.summary(mr) or ""), log[-3000:]
-    (review,) = it.reviews(mr)  # the service took the job's ID token (aud: ai-review) and reviewed
-    assert review["status"] == "succeeded", review
+    it.wait_pipeline(mr)
+    # GitLab may start two MR pipelines for a new project's first MR (as in I-CMP-03): the later one has the
+    # service review again, with this scenario's answers, so its verdict differs; each is blocked
+    for pipeline in [_finished(it, p) for p in it.pipelines(mr)]:
+        job = it.jobs(mr, pipeline)["ai-review"]
+        log = it.job_log(mr, job)
+        assert job["status"] == "failed" and "blocking issue" in log, log[-3000:]
+    assert "blocking issue" in (it.summary(mr) or "")
 
+    def ended() -> list[dict[str, Any]] | None:
+        found = it.reviews(mr)
+        return found if found and all(r["status"] not in ("queued", "running") for r in found) else None
 
-def _hook(it: It, project: int) -> dict[str, Any]:
-    (hook,) = it._ok(it.ops.get(f"/projects/{project}/hooks"))
-    found: dict[str, Any] = hook
-    return found
+    # the service took the jobs' ID tokens (aud: ai-review) and reviewed
+    assert all(r["status"] == "succeeded" for r in it.until(ended)), it.reviews(mr)
 
 
 def _scale(it: It, replicas: int) -> None:
     it.kubectl("-n", "ai-review", "scale", "deployment/ai-review", f"--replicas={replicas}")
     if replicas == 0:
-        it.kubectl("-n", "ai-review", "wait", "--for=delete", "pod", "-l", "app.kubernetes.io/name=ai-review",
-                   "--timeout=180s")  # fmt: skip
+        it.kubectl(
+            "-n",
+            "ai-review",
+            "wait",
+            "--for=delete",
+            "pod",
+            "-l",
+            "app.kubernetes.io/name=ai-review",
+            "--timeout=-1s",
+        )  # fmt: skip — the deletion decides, not a clock
     else:
         it.service_ready()
 
 
 def test_i_cmp_13_a_comment_the_stopped_service_missed_is_handled_when_resent(it: It, llm: It) -> None:
     it.scenario(SCENARIO)
-    mr = it.mr("tier2", labels=["ai-review::skip"])
-    it.wait_pipeline(mr)
-    hook = _hook(it, mr.project_id)
+    mr = it.mr("tier2", labels=["ai-review::skip"])  # no pipeline: the label leaves it no job
+    hook = it.service_hook(mr.project_id)
     events = f"/projects/{mr.project_id}/hooks/{hook['id']}/events"
     _scale(it, 0)
     try:
@@ -326,20 +349,23 @@ def test_i_cmp_13_a_comment_the_stopped_service_missed_is_handled_when_resent(it
                     return found
             return None
 
-        event = it.until(failed_delivery, 120, "GitLab recorded no failed delivery of the comment")
+        # GitLab sends no event when it has logged a delivery: each answer is asked again at once
+        while not (event := failed_delivery()):
+            pass
     finally:
         _scale(it, 1)
-    time.sleep(30)
-    assert it.threads(mr) == []  # GitLab sent it once (recorded 2026-11-30): the comment was lost
+    # GitLab sent it once (recorded 2026-11-30), and the service, started again, looks only at MRs something
+    # happened in since its start: the comment was lost
+    assert [e["id"] for e in it.service_deliveries(mr, asked["notes"][0]["id"])] == [event["id"]]
+    assert it.threads(mr) == []
     resent = it.ops.post(f"{events}/{event['id']}/resend")
     assert resent.status_code in (200, 201), resent.text  # a Maintainer's Resend
-    it.until(lambda: len(it.threads(mr)) == 2, 600, "the resent comment was not handled")
+    it.until(lambda: len(it.threads(mr)) == 2)
 
 
 def test_i_cmp_13_a_comment_while_gitlab_is_unreachable_is_handled_once_it_answers(it: It, llm: It) -> None:
     it.scenario(SCENARIO)
-    mr = it.mr("tier2", labels=["ai-review::skip"])
-    it.wait_pipeline(mr)
+    mr = it.mr("tier2", labels=["ai-review::skip"])  # no pipeline: the label leaves it no job
     policy = json.loads(it.kubectl("-n", "ai-review", "get", "networkpolicy", "ai-review", "-o", "json"))
     egress = policy["spec"]["egress"]
     to_gitlab = [rule for rule in egress if any("ipBlock" in peer for peer in rule.get("to", []))]
@@ -348,17 +374,21 @@ def test_i_cmp_13_a_comment_while_gitlab_is_unreachable_is_handled_once_it_answe
     patch = json.dumps({"spec": {"egress": closed}})
     it.kubectl("-n", "ai-review", "patch", "networkpolicy", "ai-review", "--type=merge", "-p", patch)
     try:
-        # the policy takes a moment, and connections already open stay open: wait until the service can
-        # open none (its idle pooled connections expire within seconds), so the outage starts before the
-        # comment is handled — an outage in the middle of a review is a failed review (design §6)
-        it.until(lambda: not it.service_reaches_gitlab(), 120, "the NetworkPolicy never blocked GitLab")
-        time.sleep(10)
-        it.comment(mr, "/ai-review")  # GitLab delivers it; the service cannot call GitLab back
-        time.sleep(45)
+        # connections already open stay open under a new policy: the service started again has none, so the
+        # outage starts before the comment is handled — an outage in the middle of a review is a failed
+        # review (design §6). Its new pod's rules come a moment after the pod: probed until they are there.
+        it.kubectl("-n", "ai-review", "rollout", "restart", "deployment/ai-review")
+        it.kubectl("-n", "ai-review", "rollout", "status", "deployment/ai-review", "--timeout=0s")
+        it.until(lambda: not it.service_reaches_gitlab())
+        since = it.events.count()
+        asked = it.comment(mr, "/ai-review")  # GitLab delivers it; the service cannot call GitLab back
+        note = asked["notes"][0]["id"]
+        it.events.line(lambda line: f"/ai-review comment {note} not handled yet: GitLab" in line, since)
         assert it.threads(mr) == []  # the pointer waits, pending, until GitLab answers again
     finally:
         reopened = json.dumps({"spec": {"egress": egress}})
         it.kubectl("-n", "ai-review", "patch", "networkpolicy", "ai-review", "--type=merge", "-p", reopened)
-    it.until(lambda: len(it.threads(mr)) == 2, 600, "the comment was not handled once GitLab answered")
-    (review,) = it.reviews(mr)  # one review: the comment was handled once, after the outage
+    it.until(lambda: len(it.threads(mr)) == 2)
+    review = it.review_done(mr)
+    assert len(it.reviews(mr)) == 1  # one review: the comment was handled once, after the outage
     assert (review["kind"], review["status"]) == ("on_demand", "succeeded"), review

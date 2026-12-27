@@ -5,7 +5,8 @@
 #   sh tests/integration/setup.sh
 #
 # Steps: prerequisites → images → k3d cluster → namespaces and llm-emu → GitLab (provision.py) → secrets →
-# the ai-review chart → the runner chart → webhooks → /readyz. teardown.sh removes all of it.
+# the ai-review chart, as Tier 2 and as Tier 3 → the runner chart → webhooks → /readyz. teardown.sh removes all
+# of it.
 set -eu
 . "$(dirname "$0")/lib.sh"
 
@@ -82,6 +83,15 @@ helm upgrade --install ai-review /charts/ai-review -n ai-review -f /it/service-v
 kubectl -n ai-review rollout restart deployment/ai-review >/dev/null    # a rebuilt image is picked up
 kubectl -n ai-review rollout status deployment/ai-review --timeout=300s >/dev/null
 
+say "the ai-review chart as a Tier 3 service"
+kubectl -n ai-review-local create secret generic ai-review-local-secrets --from-env-file=/dev/stdin \
+    --dry-run=client -o yaml <"$STATE/service-local.env" | kubectl apply -f - >/dev/null
+helm upgrade --install ai-review-local /charts/ai-review -n ai-review-local -f /it/tier3-values.yaml \
+    --set gitlabUrl="$GITLAB" --set "networkPolicy.egress.gitlab.cidrs[0]=$HOST/32" \
+    --set-file defaults=/state/local-defaults.yaml --wait --timeout 5m >/dev/null
+kubectl -n ai-review-local rollout restart deployment/ai-review-local >/dev/null
+kubectl -n ai-review-local rollout status deployment/ai-review-local --timeout=300s >/dev/null
+
 say "the runner chart"
 helm upgrade --install gitlab-runner gitlab-runner --repo https://charts.gitlab.io \
     --version "$RUNNER_CHART_VERSION" -n gitlab-runner -f /it/runner-values.yaml \
@@ -94,7 +104,13 @@ until [ "$(curl -s -o /dev/null -w '%{http_code}' "http://$HOST:$SERVICE_PORT/re
     sleep 2
 done
 
+tries=0
+until [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $LOCAL_SERVICE_HOST" "http://$HOST:$SERVICE_PORT/readyz")" = 200 ]; do
+    tries=$((tries + 1)); [ $tries -lt 60 ] || fail "the Tier 3 service's /readyz is not 200 at $LOCAL_SERVICE_HOST"
+    sleep 2
+done
+
 say "webhooks (deploy/setup/webhooks.py, as the setup scripts make them)"
 dev python -m tests.integration.provision webhooks
 
-say "ready: GitLab $GITLAB group $GROUP, service http://$HOST:$SERVICE_PORT"
+say "ready: GitLab $GITLAB group $GROUP, service http://$HOST:$SERVICE_PORT, Tier 3 http://$LOCAL_SERVICE_HOST:$SERVICE_PORT"

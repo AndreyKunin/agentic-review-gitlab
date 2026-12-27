@@ -9,11 +9,14 @@ This document is part of the [AI Code Review for GitLab](README.md) documentatio
   - [Build the reviewer image](#build-the-reviewer-image)
   - [Install Tier 1](#install-tier-1)
   - [Install Tier 2](#install-tier-2)
+  - [Install Tier 3](#install-tier-3)
+  - [Move between Tier 2 and Tier 3](#move-between-tier-2-and-tier-3)
   - [Migrate from Tier 1 to Tier 2](#migrate-from-tier-1-to-tier-2)
   - [Upgrade, reconfigure, and uninstall](#upgrade-reconfigure-and-uninstall)
 - [Configuration](#configuration)
   - [Tier 1: CI/CD variables](#tier-1-cicd-variables)
   - [Tier 2: Review Service configuration](#tier-2-review-service-configuration)
+  - [Tier 3: Review Service configuration](#tier-3-review-service-configuration)
   - [Project settings: `ai-review-rules.yaml`](#project-settings-ai-review-rulesyaml)
 - [Building and deploying from the source with make](#building-and-deploying-from-the-source-with-make)
   - [Repository layout](#repository-layout)
@@ -27,13 +30,16 @@ The reviewer is distributed as **source code only**: there is no prebuilt image 
 
 1. Check the [Prerequisites](#prerequisites).
 2. [Build the reviewer image](#build-the-reviewer-image) and push it to your registry.
-3. Install your chosen tier: [Install Tier 1](#install-tier-1) (GitLab and a dedicated runner only) or [Tier 2](#install-tier-2) (adds the Review Service). Both guides include full GitLab preparation instructions.
+3. Install your chosen tier: [Install Tier 1](#install-tier-1) (GitLab and a dedicated runner only), [Tier 2](#install-tier-2) (adds the Review Service) or Tier 3 (the Review Service publishes the reviews of your developers' own coding agents). Each guide includes full GitLab preparation instructions.
 
 ### Prerequisites
 
-**Required for both tiers:**
+**Required for every tier:**
 
 - **GitLab 19.4 or later**, (Free or any paid tier). The reviewer fetches pipeline analyzer reports through an API added in GitLab 19.4.
+
+**Required for Tiers 1 and 2:**
+
 - **An account with one model provider**, used through a company contract (see [Licensing](README.md#licensing)).
 - **GitLab runners** capable of running Docker containers (Docker or Kubernetes executor) for the `ai-review` job. Privileged mode is not needed.
 - **A build machine**, with Docker (on Windows, Docker inside a WSL distribution) and a container registry reachable by your runners (and in Tier 2 by the service's platform).
@@ -54,6 +60,15 @@ Tier 2 also requires:
 - **A Linux administration host** to run the setup script, with Docker installed and one-time `sudo` access to create `/opt/ai-review`. For Docker Compose, this is the service machine itself; for Kubernetes, a machine where `kubectl` and `helm` reach the cluster; for EKS, also the aws CLI with access to the account.
 - **A hostname with a TLS certificate** for the Review Service, for example `ai-review.example.com`.
 - **Network reachability:** HTTPS from GitLab runners to the service (CI jobs), HTTPS from GitLab to the service (comment webhooks), and outbound HTTPS from the service to GitLab and the model endpoint.
+
+**Additional prerequisites for Tier 3:**
+
+- **One supported hosting platform** for the Review Service: a single Linux host with Docker Engine and the Compose plugin, Kubernetes with Helm 3 or 4, or Amazon EKS. Tier 3 needs no runner and no model provider account for the installation.
+- **A Linux administration host** to run the setup script, with Docker installed and one-time `sudo` access to create `/opt/ai-review`.
+- **A hostname with a TLS certificate** for the Review Service, for example `ai-review.example.com`.
+- **A group Owner's token** (scope `api`) for the GitLab group that owns the OAuth application your developers sign in with—usually the top-level group of your projects. The setup script creates the application in that group; the token is never stored.
+- **Coding agents** for your developers that Tier 3 supports (the setup script's `--agent-pack list` names them), used under your company's rules for AI tools.
+- **Network reachability:** HTTPS from the developers' machines to the Review Service and to GitLab, and outbound HTTPS from the service to GitLab. GitLab never calls the service.
 
 #### Sizing
 
@@ -81,6 +96,8 @@ Tier 2 Service Needs 5–6.5 GiB RAM for 5 Concurrent Reviews vs. 0.7–1 GiB pe
 
 ![Sizing](./static/sizing.png)
 
+Tier 3 reviews nothing in the service: the setup scripts give it 1 GiB of memory and 1 CPU at most (Kubernetes: requests of 256 MiB and 0.2 CPU), and `/data` grows by the MRs' version numbers only.
+
 In Tier 2, each additional concurrent review adds roughly **0.7 GiB** of memory and **1.2 GiB** in `/work`. For repositories substantially larger than 400 MB, increase both the workspace cap (`AI_REVIEW_MAX_WORKSPACE_MB` / `review_process.max_workspace_mb`) and `/work`. Retaining review records longer than 90 days adds approximately **100 MB per month** to `/data` at 10 reviews per day.
 
 #### Network
@@ -106,6 +123,8 @@ A Tier 2 service with a secret store also calls the store: Vault's host, or
 | Runners | Review Service (HTTPS) | AI review job requests a review and checks status | 2 |
 | GitLab | Review Service (HTTPS) | Comment webhooks | 2 |
 | The service | GitLab, the model endpoint, secret store | Reviews, answers, secret retrieval | 2 |
+| Developers' machines | Review Service (HTTPS), GitLab (HTTPS) | The agent asks for the brief and submits the review; sign-in with GitLab in the browser | 3 |
+| The service | GitLab, secret store | MRs, discussions, a developer's role, posting the review | 3 |
 
 ### Build the reviewer image
 
@@ -117,7 +136,7 @@ docker push <reviewer image>:<image tag>
 ```
 
 - `<reviewer image>`: the image's name in your registry, for example `registry.example.com/platform/ai-review`.
-- `<image tag>`: Reviewer version tag, for example `1.0.0`.
+- `<image tag>`: Reviewer version tag, for example `1.1.0`.
 - `--pull` fetches a fresh base image so the latest security fixes are included; `--target runtime` builds the minimal runtime image without build tools.
 
 Log in to the registry first (`docker login <your registry's host>`). Scan the image before you use it, for
@@ -128,14 +147,7 @@ Scan the built image before deploying—for example with Trivy (`trivy image <re
 
 The remainder of this document refers to the pushed image as `<reviewer image>:<image tag>`.
 
-**For Tier 2, record the image digest.** The Review Service deploys images **pinned by SHA-256 digest** so the exact scanned build runs. Print the digest after pushing:
-
-```sh
-docker inspect --format '{{index .RepoDigests 0}}' <reviewer image>:<image tag>
-```
-
-It prints one line, `<reviewer image>@sha256:<digest>`, for example
-`registry.example.com/platform/ai-review@sha256:3e74…4c21` which you pass to `--image` in the Tier 2 setup script. Inspecting the registry-qualified name ensures the output starts with your registry host; a bare name (`ai-review@sha256:…`) exists only on the local machine and works solely for Docker Compose on that same host.
+**The setup scripts pin the image.** In Tiers 2 and 3 you give the setup script `<reviewer image>:<image tag>`. The script pulls it from your registry and runs it pinned by its SHA-256 digest, so the exact build you scanned runs, and an image tag pushed again changes nothing until the next `--upgrade`. With Docker Compose, an image built on the same host and never pushed runs by its image tag.
 
 ### Install Tier 1
 
@@ -280,7 +292,7 @@ Tier 2 adds the centralized **Review Service**. After preparing GitLab and a ded
 
 #### Tier 2, Step 1: Check prerequisites
 
-Verify both shared and Tier 2 [Prerequisites](#prerequisites), build and push `<reviewer image>:<image tag>`, and note its SHA-256 digest ([Build the reviewer image](#build-the-reviewer-image)).
+Verify both shared and Tier 2 [Prerequisites](#prerequisites), build and push `<reviewer image>:<image tag>` ([Build the reviewer image](#build-the-reviewer-image)).
 
 #### Tier 2, Step 2: Create the bot user and access tokens
 
@@ -320,8 +332,8 @@ Always use a separate runner dedicated to `ai-review` jobs—these hardening rul
 The setup scripts are packaged inside the reviewer image. On your Linux administration host, extract them into a new folder:
 
 ```sh
-docker run --rm -v "$PWD:/out" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
-  ai-review deploy-files --output /out/ai-review-setup
+docker run --rm -v "$PWD:$PWD" -w "$PWD" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
+  ai-review deploy-files --output ai-review-setup
 cd ai-review-setup/setup
 ```
 
@@ -335,7 +347,7 @@ With `--install`, the setup script performs six actions
 2. Writes and validates `/opt/ai-review/defaults.yaml` from the image template for your chosen adapter and model. If the file already exists, it asks before overwriting (keeping it untouched when non-interactive). The scripts never delete `defaults.yaml`.
 3. Stores secrets in your platform's store: `/opt/ai-review/service.env` (mode `0600`) for Docker Compose, Kubernetes Secret `ai-review-env` for Helm, or AWS Secrets Manager on EKS.
 4. Starts the service, waits for readiness, and checks that every secret loads properly.
-5. With `--webhook-group`, creates per-project webhooks for comment commands (Step 9).
+5. With `--webhook-group`, creates per-project webhooks for comment commands (Step 9). When `--service-url` or `--webhook-group` is not given, `--install` asks for it: the address is required (Kubernetes: `https://<host>`), and an empty group means no webhooks.
 6. Saves non-secret flags to `/opt/ai-review/setup.env` so later `--upgrade` and `--uninstall` runs reuse them automatically.
 
 **Secrets input:** Export secrets as environment variables rather than passing them on the command line (where other users on the host could read them); any unset required secret is prompted interactively without echoing input:
@@ -348,7 +360,7 @@ With `--install`, the setup script performs six actions
 | `GITLAB_WEBHOOK_SECRET` | no | Shared secret sent with GitLab comment webhooks (auto-generated if omitted) |
 | `GITLAB_MAINTAINER_TOKEN` | with `--webhook-group` | Your own api-scoped token with Maintainer role on the projects; used only to create webhooks and **never stored** |
 
-**Options for generating** `defaults.yaml` (used only at `--install`; afterward, edit `/opt/ai-review/defaults.yaml` directly):
+**Options for generating** `defaults.yaml` (used only at `--install`, or on a move to Tier 2; afterward, edit `/opt/ai-review/defaults.yaml` directly):
 
 | Option | Required for| Value |
 |---|---|---|
@@ -358,6 +370,12 @@ With `--install`, the setup script performs six actions
 | `--region` | `bedrock`, `vertex` | AWS region (Bedrock) or Google Cloud location, e.g., `europe-west4` or `global` (Vertex AI)|
 | `--endpoint-host` | `azure_openai`, `openai_compatible` | Endpoint hostname, e.g. `myresource.openai.azure.com` |
 | `--context-window` | `openai_compatible` | Context window of the hosted model in tokens |
+
+**The service's address** (asked by `--install` when not given):
+
+| Option | Required for | Value |
+|---|---|---|
+| `--service-url` | Docker Compose (Kubernetes: default `https://<host>`) | The service's address as GitLab and the CI jobs reach it: `https://` and the host name from the [Prerequisites](#prerequisites), for example `https://ai-review.example.com`. Use the same value for `AI_REVIEW_SERVICE_URL` in Step 7. For local testing without HTTPS: `http://<WSL IP>:<port>` |
 
 Pass plain service environment variables using repeatable `--env NAME=value` options—for example
 `--env AI_REVIEW_MODEL_BASE_URL=https://myresource.openai.azure.com` (`azure_openai`, `openai_compatible`) or
@@ -370,7 +388,7 @@ Run on the service's Linux host:
 ```sh
 export GITLAB_API_TOKEN=<the bot's api token>          # or leave these out and type them when asked
 export AI_REVIEW_MODEL_API_KEY=<the provider's key>
-./setup-compose.sh --install --image <reviewer image>@sha256:<digest> \
+./setup-compose.sh --install --image <reviewer image>:<image tag> \
   --gitlab-url https://gitlab.example.com --adapter <adapter> --model <model id> \
   --service-url https://ai-review.example.com --webhook-group <group>
 ```
@@ -430,7 +448,7 @@ Run from a machine where `kubectl` and `helm` reach the cluster:
 ```sh
 export GITLAB_API_TOKEN=<the bot's api token>
 export AI_REVIEW_MODEL_API_KEY=<the provider's key>
-./setup-k8s.sh --install --image <reviewer image>@sha256:<digest> \
+./setup-k8s.sh --install --image <reviewer image>:<image tag> \
   --gitlab-url https://gitlab.example.com --adapter <adapter> --model <model id> \
   --host ai-review.example.com --ingress-class nginx --tls-secret ai-review-tls \
   --values my-values.yaml --webhook-group <group>
@@ -458,7 +476,7 @@ On an existing EKS cluster, `setup-aws.sh` extends `setup-k8s.sh` with AWS integ
 
 ```sh
 export GITLAB_API_TOKEN=<the bot's api token>
-./setup-aws.sh --install --image <reviewer image>@sha256:<digest> \
+./setup-aws.sh --install --image <reviewer image>:<image tag> \
   --gitlab-url https://gitlab.example.com --adapter bedrock --model <model id> --region eu-central-1 \
   --host ai-review.example.com --aws-region eu-central-1 --role-arn <role ARN> \
   --values my-values.yaml --webhook-group <group>
@@ -476,10 +494,10 @@ On EC2 without Kubernetes, use `setup-compose.sh` directly on the instance; keyl
 #### Tier 2, Step 6: Verify the service
 
 ```sh
-curl -fsS https://<the service's host name>/readyz        # {"status":"ready"}
+./setup-compose.sh --verify          # or setup-k8s.sh / setup-aws.sh; make service-verify
 ```
 
-If `/readyz` does not return `{"status":"ready"}`, inspect the logs (`cd /opt/ai-review && docker compose logs ai-review` or `kubectl -n ai-review logs deploy/ai-review`) and see [Installation and service issues](README.md#installation-and-service-issues).
+The script checks the service at `--service-url`, through your proxy, and prints `https://<the service's host name>/readyz: ready`. If it reports the service as not ready, inspect the logs (`cd /opt/ai-review && docker compose logs ai-review` or `kubectl -n ai-review logs deploy/ai-review`) and see [Installation and service issues](README.md#installation-and-service-issues).
 
 #### Tier 2, Step 7: Point CI jobs to the Review Service
 
@@ -553,10 +571,251 @@ Outbound requests → Allow requests to the local network from webhooks and inte
 
 #### Tier 2, Step 10: Verify end-to-end operation
 
-- [ ] `curl -fsS https://<the service's host name>/readyz` answers `{"status":"ready"}`.
-- [ ] The script ended with `secrets (…): … ok` for every secret.
+- [ ] `--verify` ends with `done: the service answers as it should`.
+- [ ] The install printed `secrets (…): … ok` for every secret and ended with `done: Tier 2 installed; the service runs`.
 - [ ] An MR in an enabled project runs the `ai-review` job; its log ends with the verdict, and the MR gets threads and the **AI review** comment if anything is open.
 - [ ] The comment `/ai-review` on that MR reviews it again.
+
+### Install Tier 3
+
+Tier 3 keeps the centralized **Review Service**, but the review itself runs in each developer's own coding agent (Claude Code, OpenAI Codex, GitHub Copilot, Cursor, Gemini CLI and others). The service calls no model and reads no code: it gives the agent what GitLab knows about the MR, checks the agent's result, and posts it as the bot user's threads and summary note. There is no CI job, no runner, and no comment webhook. The same **setup scripts** as in Tier 2 install it with `--tier 3`: they write `defaults.yaml`, store the secrets, launch the service, print what the GitLab OAuth application needs, check the service, and write the agent packs into your projects. Follow Steps 1–8 in order because each builds on the previous steps.
+
+#### Tier 3, Step 1: Check prerequisites
+
+Verify the shared and Tier 3 prerequisites, and build, scan, and push `<reviewer image>:<image tag>`. Tier 3 needs no model provider account for the installation: each developer's agent uses the model its own app is set up with, under your company's rules for AI tools.
+
+#### Tier 3, Step 2: Create the bot user and access token
+
+1. Create a GitLab user for the reviewer, for example `ai-review-bot`.
+2. Give it the **Developer** role in the groups or projects to review.
+3. Create a personal access token with scope **`api`** (`GITLAB_API_TOKEN`). The service reads MRs and their discussions with it, checks each developer's role, and posts, updates, and resolves only its own comments. It reads no file, diff, or commit of your projects—the agent reads the code in its own checkout.
+
+Record the token securely for Step 4—GitLab displays it only once. Tier 3 needs no `GITLAB_READ_TOKEN`.
+
+#### Tier 3, Step 3: Extract the setup scripts
+
+The setup scripts are packaged inside the reviewer image. On your Linux administration host (for Docker Compose, the service's host), extract them into a new folder:
+
+```sh
+docker run --rm -v "$PWD:$PWD" -w "$PWD" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
+  ai-review deploy-files --output ai-review-setup
+cd ai-review-setup/setup
+```
+
+The extracted folder contains `setup/` (the scripts `setup-compose.sh`, `setup-k8s.sh`, and `setup-aws.sh`), `compose/` (Docker Compose bundle), and `helm/ai-review/` (Helm chart). Run every command of the following steps in `ai-review-setup/setup`. `./setup-compose.sh --help` (or `setup-k8s.sh` / `setup-aws.sh`) lists every option.
+
+From the source repository, `make service-install`, `make service-verify`, and `make agent-pack` run the same script actions, with `SETUP`, `TIER=3`, and `SETUP_ARGS` in `.env.local`.
+
+#### Tier 3, Step 4: Run the setup script
+
+With `--install --tier 3`, the setup script performs seven actions:
+
+1. Creates `/opt/ai-review` (requesting `sudo` once)—the standard host directory holding the service's operator files.
+2. Creates the GitLab OAuth application your developers sign in with, in the group you name with `--oauth-group`, for the coding agents you name with `--agents`. It prints one line, for example `configured the GitLab OAuth application "AI Review (ai-review.example.com)" in the group my-group, for Claude Code, Cursor`. The application asks only for the scope `read_user` (who the developer is) and has no secret that the service uses.
+3. Writes and validates `/opt/ai-review/defaults.yaml` from the image's Tier 3 template: it holds `local_reviews` with the application's ID and has no `model` section. If the file already exists, it asks before overwriting (keeping it untouched when non-interactive).
+4. Stores secrets in your platform's store: `/opt/ai-review/service.env` (mode `0600`) for Docker Compose, Kubernetes Secret `ai-review-env` for Helm, or AWS Secrets Manager on EKS.
+5. Starts the service with a small share of the machine (Docker Compose: 1 GiB of memory and 1 CPU at most; Kubernetes: requests of 256 MiB and 0.2 CPU), waits for readiness, and checks that every secret loads properly.
+6. Saves non-secret flags to `/opt/ai-review/setup.env` so later `--upgrade`, `--verify`, `--agent-pack`, and `--uninstall` runs reuse them automatically.
+7. Ends with `done: Tier 3 installed; the service runs`, or with `stopped: --install did not finish` after the error that stopped it.
+
+Later, `--upgrade` creates the application again when its sign-in addresses change—another list of `--agents`, or a changed `local_reviews.mcp.callback_ports`—because GitLab cannot change them in place, and when you give another `--oauth-group`, which moves it to that group. The new application has a new ID: the script writes it into `defaults.yaml` and tells you to write the agent packs again. The old application is removed only after the upgrade has finished. If the upgrade stops before the service is restarted, the script removes the new application again and the old one keeps working. If it stops later, the restarted service may already use the new one: the script keeps it and says so; run `--upgrade` again to finish, which removes the old one, and finishes a move between the tiers that stopped this way. To go back instead, run `--upgrade --tier <tier>` with the tier you came from: the script puts your settings of that tier back from `defaults.yaml.bak` and moves the installation back. If that stops too, run the same command again. A move to Tier 2 needs `GITLAB_OWNER_TOKEN` to remove the OAuth applications; without it the script stops before it changes anything, and so does `--uninstall` when there are applications to remove. `--uninstall` removes the replaced applications first and the one the service uses last, once the service is gone. If GitLab refuses to remove one, `--uninstall` stops and keeps `setup.env`, which remembers it: run `--uninstall` again once it can be removed. Until the move is finished, `--verify`, `--agent-pack`, and `--uninstall` work on the tier the move installed and warn that it is not finished. An upgrade without `GITLAB_OWNER_TOKEN` still finishes, also when you leave the token empty at its question; it only warns that old applications are left for an upgrade with the token.
+
+**Secrets input:** Export secrets as environment variables rather than passing them on the command line; any unset required secret is prompted interactively without echoing input:
+
+| Variable | Required | Value |
+|---|---|---|
+| `GITLAB_API_TOKEN` | yes | Bot user's `api`-scoped token from Step 2 |
+| `AI_REVIEW_SIGNING_KEY` | no | Signs the marks the service writes into GitLab (who asked for a review, the brief it answered) so nobody can forge them. Auto-generated if omitted (64 hexadecimal characters); at least 32 characters if you set it. Re-running `--install` or `--upgrade` keeps the stored key. Keep it: a new key no longer verifies the marks of earlier reviews |
+| `GITLAB_OWNER_TOKEN` | yes, when the application is created or removed | Your own `api`-scoped token with the **Owner** role in the `--oauth-group` group; used only to create and remove the OAuth application and **never stored** |
+
+**Options:**
+
+| Option | Required for | Value |
+|---|---|---|
+| `--tier 3` | All Tier 3 installs | Without it, `--install` installs Tier 2 |
+| `--image` | All installs | `<reviewer image>:<image tag>`; the script runs it pinned by its digest |
+| `--gitlab-url` | All installs | Your GitLab's address as the service reaches it |
+| `--oauth-group` | All Tier 3 installs | The GitLab group that owns the OAuth application, by its path, for example `my-group`. Asked by `--install` when not given |
+| `--agents` | All Tier 3 installs | The coding agents your developers use, comma-separated, for example `claude-code,cursor` (the values are listed below). When not given, the script lists them and asks |
+| `--service-url` | Docker Compose (Kubernetes: default `https://<host>`) | The service's address as the developers' agents reach it, for example `https://ai-review.example.com`. Asked by `--install` when not given |
+| `--env NAME=value` | Optional, repeatable | A plain environment variable of the service, for example `--env LOG_LEVEL=DEBUG` |
+
+`--webhook-group` is refused: Tier 3 has no comment webhooks.
+
+**The coding agents (`--agents`):**
+
+| Value | Agent |
+|---|---|
+| `claude-code` | Claude Code |
+| `openai-codex` | OpenAI Codex |
+| `copilot` | GitHub Copilot (VS Code and Copilot CLI) |
+| `cursor` | Cursor (Grok Build desktop app) |
+| `gemini-cli` | Gemini CLI |
+| `kiro` | Kiro |
+| `devin` | Devin Desktop and Devin CLI |
+| `junie` | JetBrains Junie |
+| `opencode` | OpenCode |
+| `kilo-code` | Kilo Code |
+| `cline` | Cline |
+| `goose` | Goose |
+
+Name only the agents your developers use: each one adds its sign-in addresses to the GitLab OAuth application. To add an agent later, run `--upgrade --agents` with the whole new list.
+
+**On a single host with Docker Compose**, run on the service's Linux host:
+
+```sh
+export GITLAB_API_TOKEN=<the bot's api token>          # or leave these out and type them when asked
+export GITLAB_OWNER_TOKEN=<your own api token, Owner of the group>
+./setup-compose.sh --install --tier 3 --image <reviewer image>:<image tag> \
+  --gitlab-url https://gitlab.example.com --service-url https://ai-review.example.com \
+  --oauth-group <group> --agents claude-code
+```
+
+The service binds to `127.0.0.1:8080` by default (override with `--listen` and `--port`); `/opt/ai-review` also holds `Caddyfile.example` for the TLS reverse proxy.
+
+**On Kubernetes with Helm**, run from a machine where `kubectl` and `helm` reach the cluster:
+
+```sh
+export GITLAB_API_TOKEN=<the bot's api token>
+export GITLAB_OWNER_TOKEN=<your own api token, Owner of the group>
+./setup-k8s.sh --install --tier 3 --image <reviewer image>:<image tag> \
+  --gitlab-url https://gitlab.example.com --oauth-group <group> --agents claude-code \
+  --host ai-review.example.com --ingress-class nginx --tls-secret ai-review-tls --values my-values.yaml
+```
+
+The chart's `NetworkPolicy` needs only GitLab's addresses (`networkPolicy.egress.gitlab` in `my-values.yaml`) and the namespace of your ingress controller (`networkPolicy.ingressFrom`): Tier 3 calls no model, and GitLab never calls the service.
+
+**On AWS (Amazon EKS)**, run where `kubectl`, `helm`, and the aws CLI reach the cluster and the account; `setup-aws.sh` takes the same options plus `--aws-region` and `--role-arn`; the secrets go to AWS Secrets Manager:
+
+```sh
+export GITLAB_API_TOKEN=<the bot's api token>
+export GITLAB_OWNER_TOKEN=<your own api token, Owner of the group>
+./setup-aws.sh --install --tier 3 --image <reviewer image>:<image tag> \
+  --gitlab-url https://gitlab.example.com --oauth-group <group> --agents claude-code --host ai-review.example.com \
+  --aws-region eu-central-1 --role-arn <role ARN> --values my-values.yaml
+```
+
+**GitLab at two addresses (`gitlab_public_url`).** The service tells each developer's agent where to sign in: by default at `--gitlab-url`, the address the service itself reaches GitLab at. The agent's app then opens that address in the developer's browser, where it must work, and the OAuth standard (RFC 8414) asks the app to refuse a GitLab that names another address as its own. GitLab names its `external_url`, the address you see in the browser when you use GitLab. So the agents' sign-in works only when it goes to that address.
+
+Set `local_reviews.mcp.gitlab_public_url` when the service reaches GitLab at any other address:
+
+| Your situation | `--gitlab-url` (the service) | `gitlab_public_url` (the developers) |
+|---|---|---|
+| The service and the developers use the same GitLab address | `https://gitlab.example.com` | not set |
+| The service reaches GitLab inside your network, by an internal name or address | `http://gitlab.internal:8080` | `https://gitlab.example.com` |
+| The service runs in the same Kubernetes cluster as GitLab and uses its service name | `http://gitlab-webservice-default.gitlab:8181` | `https://gitlab.example.com` |
+| GitLab and the service on one machine, the service in a container (`localhost` in a container is the container itself) | `http://<the machine's IP address>` | `http://localhost`, or the address the developers use |
+
+Set it to GitLab's `external_url` exactly as developers type it, with no path. Then run `./setup-compose.sh --upgrade` (or `setup-k8s.sh` / `setup-aws.sh`). `--verify` prints the address the agents sign in at: `the agents sign in with GitLab at <address>`. If that is not the address your developers use, set or correct `gitlab_public_url`.
+
+#### Tier 3, Step 5: Put HTTPS in front of the service
+
+Tier 3 accepts only HTTPS: every request that arrives over plain HTTP gets `403 https-required`, except the health probes `/healthz` and `/readyz`. Terminate TLS in front of the service:
+
+- **Docker Compose:** a TLS reverse proxy on the same host, for example Caddy with `/opt/ai-review/Caddyfile.example`, forwarding the service's host name to `127.0.0.1:8080` (or your `--port`).
+- **Kubernetes and EKS:** the ingress controller, with the TLS Secret you passed (`--tls-secret`) or your ALB certificate.
+
+The service trusts the proxy's `X-Forwarded-Proto` header (`FORWARDED_ALLOW_IPS` in the bundles): the Compose port is published on `127.0.0.1` only, and on Kubernetes the chart's network policy admits only the ingress controller. If you switch the network policy off, set the chart value `forwardedAllowIps` to the addresses of your ingress controller's pods.
+
+#### Tier 3, Step 6: Verify the service
+
+```sh
+./setup-compose.sh --verify          # or setup-k8s.sh / setup-aws.sh; make service-verify
+```
+
+The script checks the service at its address, through your proxy, the way the developers' agents reach it:
+
+```text
+https://ai-review.example.com/readyz: ready
+https://ai-review.example.com/.well-known/oauth-protected-resource/mcp: the agents sign in with GitLab at https://gitlab.example.com
+done: the service answers as it should
+```
+
+Otherwise it names what is wrong and ends with `stopped: --verify did not finish`—for example `the resource is http://…/mcp … the TLS proxy does not send X-Forwarded-Proto: https`, or `the agents sign in at <address>, not at <address>` when the running service does not yet use the `gitlab_public_url` you set (run `--upgrade`).
+
+#### Tier 3, Step 7: Give your developers the agent packs
+
+An agent pack holds, for one coding agent, the `ai-review` instructions in that agent's format, its MCP configuration (the service's address and the Application ID—no secret), and a short README for the developer. Write the pack of each agent your team uses into the project, then commit it:
+
+```sh
+./setup-compose.sh --agent-pack <agent> --project <your project's folder>
+```
+
+- `--agent-pack list` prints the agents of this installation (`--agents`), one per line: the value to give `--agent-pack`, then the agent's name.
+- `--approval` also lets the agent call `ai_review_brief`, which only reads, without asking, where the agent allows it in a project file. `ai_review_submit`, which posts, is always shown to the developer first.
+- `--private-network` (Gemini CLI only) allows sign-in with a GitLab on a private address.
+- Cline and Goose read MCP servers only from the developer's own settings: for them the script prints the entry and where it goes.
+- The script replaces only files it wrote itself and that nobody has changed since (`.ai-review/agent-packs.json` records them). A new reviewer image may bring new instructions: write the packs again after each `--upgrade --image`.
+
+#### Tier 3, Step 8: Stop merges on open findings (optional)
+
+Tier 3 has no pipeline gate. To stop merges while a finding at or above the project's severity threshold is open, switch on GitLab's merge check **All threads must be resolved**. Every such finding has an open thread, so the MR cannot merge until each thread is fixed and resolved, or answered. The check also counts people's own threads, and it does not prove that the latest commit was reviewed; teams that need that proof use Tier 1 or Tier 2.
+
+- **One project:** **Settings → Merge requests → Merge checks → All threads must be resolved**. Off by default.
+- **A whole group** (GitLab Premium or Ultimate): a group Owner sets it under the group's **Settings → General → Merge requests → Merge checks**; its subgroups and projects cannot switch it off.
+
+**Verify end-to-end operation:**
+
+- [ ] The install printed `secrets (…): … ok` for every secret and ended with `done: Tier 3 installed; the service runs`.
+- [ ] `--verify` ends with `done: the service answers as it should`.
+- [ ] A developer with the Developer role starts `ai-review` in their agent on an MR, signs in with GitLab in the browser, and gets threads and the **AI review** comment, which names them as the one who asked for the review.
+
+### Move between Tier 2 and Tier 3
+
+Moving between Tier 2 and Tier 3 changes only the Review Service: the bot user, its token, the data volume, and your projects' `ai-review-rules.yaml` files stay. Because the threads, their findings, and the state in the summary note are the same in both tiers, open MRs keep their findings, and the next review in the other tier continues from them. Your setup script moves the installation with `--upgrade --tier <tier>`; without `--tier`, `--upgrade` keeps the installed tier, and `--install` refuses to change the tier of an existing installation. The script never changes your GitLab CI/CD variables.
+
+#### Move Step 1: Run the setup script with Tier 3
+
+Use the setup scripts of the reviewer image you move to: the scripts of an earlier image have no `--tier`. On your Linux administration host (for Docker Compose, the service's host), extract them into a new folder and run the script there:
+
+```sh
+docker run --rm -v "$PWD:$PWD" -w "$PWD" --user "$(id -u):$(id -g)" <reviewer image>:<image tag> \
+  ai-review deploy-files --output ai-review-setup-<image tag>
+cd ai-review-setup-<image tag>/setup
+./setup-compose.sh --upgrade --tier 3 --image <reviewer image>:<image tag> \
+  --oauth-group <group> --agents claude-code                                    # or setup-k8s.sh / setup-aws.sh
+```
+
+Run the later Move steps in the same folder.
+
+`--oauth-group` and `--agents` are the options of Tier 3, Step 4, with the same values; the script asks for them when not given, and for `GITLAB_OWNER_TOKEN` when it is not exported. The script performs five actions:
+
+1. Keeps your Tier 2 settings as `/opt/ai-review/defaults.yaml.bak`.
+2. Creates the GitLab OAuth application in the `--oauth-group` group for the `--agents`, and writes a new `defaults.yaml` from the image's Tier 3 template with the application's ID.
+3. Generates `AI_REVIEW_SIGNING_KEY` and removes the secrets only Tier 2 used: `AI_REVIEW_MODEL_API_KEY`, `GITLAB_WEBHOOK_SECRET`, and `GITLAB_READ_TOKEN`.
+4. Restarts the service as Tier 3, with Tier 3's small share of the machine.
+5. Removes the comment webhooks it created; it asks for `GITLAB_MAINTAINER_TOKEN` (your own `api`-scoped token with the Maintainer role on the projects; **never stored**).
+
+#### Move Step 2: Carry over your settings
+
+Tier 3 uses these Tier 2 settings with the same meaning: `projects`, `review.severity_threshold`, `review.focus`, `ignore`, `network`, and `secrets`. Copy the lines you changed from `/opt/ai-review/defaults.yaml.bak` into `/opt/ai-review/defaults.yaml`—only these: the script refuses Tier 2's other settings in a Tier 3 file—then run `./setup-compose.sh --upgrade` again.
+
+#### Move Step 3: Verify the service
+
+Run `./setup-compose.sh --verify`: it must end with `done: the service answers as it should`, after the line naming your GitLab. The TLS reverse proxy of your Tier 2 installation serves Tier 3 unchanged.
+
+#### Move Step 4: Switch off the AI review jobs
+
+Remove the `ai-review` job from your projects' `.gitlab-ci.yml` and delete the group CI/CD variable `AI_REVIEW_SERVICE_URL`. Tier 3 has no CI job. To stop merges on open findings, switch on the merge check **All threads must be resolved** (**Settings → Merge requests → Merge checks**).
+
+#### Move Step 5: Give your developers the agent packs
+
+Write the pack of each agent your team uses into each project and commit it:
+
+```sh
+./setup-compose.sh --agent-pack <agent> --project <your project's folder>
+```
+
+`--agent-pack list` prints the agents of this installation, one per line: the value to give `--agent-pack`, then the agent's name.
+
+#### Move back to Tier 2
+
+```sh
+export AI_REVIEW_MODEL_API_KEY=<the provider's key>     # not needed for Bedrock, Vertex AI or Entra ID
+./setup-compose.sh --upgrade --tier 2 --adapter <adapter> --model <model id> --webhook-group <group>
+```
+
+The script keeps the Tier 3 settings as `defaults.yaml.bak`, writes a new Tier 2 `defaults.yaml` for your adapter and model, removes `AI_REVIEW_SIGNING_KEY` and the GitLab OAuth application (with `GITLAB_OWNER_TOKEN`), generates a new `GITLAB_WEBHOOK_SECRET`, and creates the comment webhooks again for the group you give (with `GITLAB_MAINTAINER_TOKEN`). Copy your settings back from `defaults.yaml.bak` as in Move Step 2. Then add the `ai-review` job to your projects' `.gitlab-ci.yml` and the group CI/CD variable `AI_REVIEW_SERVICE_URL = https://<the service's host name>` again, and remove the agent packs from your projects. Findings and threads stay. A later move back to Tier 3 generates a new signing key, which no longer verifies the marks of earlier Tier 3 reviews: the service then no longer knows who asked for them.
 
 ### Migrate from Tier 1 to Tier 2
 
@@ -581,8 +840,7 @@ Open your GitLab group's **Settings → CI/CD → Variables** (retrieve masked s
 
 #### Migration Step 3: Install the Review Service
 
-Do Tier 2, step 4 and step 5 using the values recorded in Migration Step 2, pinning the same reviewer image by digest (`docker inspect --format '{{index .RepoDigests 0}}' <reviewer
-image>:<image tag>`), and passing `--webhook-group` to enable comment commands.
+Do Tier 2, step 4 and step 5 using the values recorded in Migration Step 2, the same `<reviewer image>:<image tag>` as your Tier 1 jobs, and passing `--webhook-group` to enable comment commands.
 
 #### Migration Step 4: Align defaults.yaml with Tier 1 settings
 
@@ -618,19 +876,20 @@ Delete `AI_REVIEW_SERVICE_URL` and restore the variables from Migration Step 2. 
 - **Reconfigure:** Edit group CI/CD variables ([Tier 1: CI/CD variables](#tier-1-cicd-variables)) or a project's `ai-review-rules.yaml`; the next pipeline picks up the change.
 - **Uninstall:** Remove the `ai-review` job from your projects and delete the CI/CD variables.
 
-**Tier 2.** 
+**Tiers 2 and 3.**
 
-All operator-managed files live in `/opt/ai-review` on the setup machine and in your secret store. Apply any change by running your setup script with `--upgrade`, which validates `defaults.yaml`, applies updates, and restarts the service (in-flight reviews resume from their last completed step):
+All operator-managed files live in `/opt/ai-review` on the setup machine and in your secret store. Apply any change by running your setup script with `--upgrade`, which validates `defaults.yaml`, applies updates, and restarts the service (in Tier 2, in-flight reviews resume from their last completed step). `--upgrade` keeps the installed tier; `--tier <tier>` moves the installation to the other one:
 
 | To change | Do, then `--upgrade` |
 |---|---|
-| The settings (model, budgets, project defaults) | Edit `/opt/ai-review/defaults.yaml` then run `--upgrade`|
-| Reviewer image | `--image <reviewer image>@sha256:<new digest>` |
+| The settings (model, budgets, project defaults; in Tier 3 `local_reviews`) | Edit `/opt/ai-review/defaults.yaml` then run `--upgrade`|
+| The tier | `--tier 2` or `--tier 3`, with the options that write the new tier's file |
+| Reviewer image | `--image <reviewer image>:<new image tag>` |
 | A secret | Export the updated environment variable (e.g. `GITLAB_API_TOKEN=<new token>`) for the run |
 | An environment variable | `--env NAME=value` |
 | Another option of `--install` | Pass it again (`--port`, `--host`, `--values`, …) |
 
-Also update the image version in your projects' `.gitlab-ci.yml` (`image: name`: or `AI_REVIEW_IMAGE`) to match the service— `--upgrade` does not modify project repositories.
+Tier 2: also update the image version in your projects' `.gitlab-ci.yml` (`image: name`: or `AI_REVIEW_IMAGE`) to match the service— `--upgrade` does not modify project repositories. Tier 3: a new image may change the agent packs; write them again with `--agent-pack <agent> --project <your project's folder>`.
 
 A new version may drop or rename a setting. Then `--upgrade` stops before it changes anything and names the line,
 for example `defaults.yaml line 50: 'triggers.pipeline' is not a known setting`. Compare your file with a fresh
@@ -638,7 +897,7 @@ one (`ai-review config init`, see [Write the file](#generate-the-file)), delete 
 
 **Backups:** Snapshot the `ai-review-data` volume  (Docker Compose) or the `ai-review` PersistentVolumeClaim (Helm). Because each MR's review state is stored in GitLab, a fresh service instance can continue reviewing without the old database.
 
-**Uninstall:** Run  `./setup-compose.sh --uninstall` (or `setup-k8s.sh`, `setup-aws.sh`). It deletes webhooks it created, stops and removes the service and its secrets, and preserves `/opt/ai-review/defaults.yaml` and the data volume (printing removal commands). Finally, delete the group CI/CD variable `AI_REVIEW_SERVICE_URL`.
+**Uninstall:** Run  `./setup-compose.sh --uninstall` (or `setup-k8s.sh`, `setup-aws.sh`). It deletes webhooks it created, stops and removes the service and its secrets, and preserves `/opt/ai-review/defaults.yaml` and the data volume (printing removal commands). In Tier 3 it also removes the GitLab OAuth application (with `GITLAB_OWNER_TOKEN`). Finally, Tier 2: delete the group CI/CD variable `AI_REVIEW_SERVICE_URL`; Tier 3: remove the agent packs from your projects.
 
 ## Configuration
 
@@ -841,6 +1100,63 @@ setting](#every-project-setting)).
 
 **`secrets`**: Secret store provider and settings (see [Secrets](#secrets)).
 
+### Tier 3: Review Service configuration
+
+A Tier 3 service is configured in the same four places as Tier 2—secrets, environment variables, container directories, and `/opt/ai-review/defaults.yaml`—by the same setup scripts; apply any change with `--upgrade`.
+
+#### Tier 3 secrets
+
+| Name | Required | Value |
+|---|---|---|
+| `GITLAB_API_TOKEN` | yes | Bot user's `api`-scoped token |
+| `AI_REVIEW_SIGNING_KEY` | yes | At least 32 characters, generated at install if unset. Signs the marks the service writes into GitLab (who asked for a review, the brief it answered), so nobody can forge them. Keep it: a new key no longer verifies earlier marks |
+
+They are read from the secret store that `secrets.provider` in `defaults.yaml` names, as in Tier 2. Tier 3 has no `GITLAB_WEBHOOK_SECRET`, `GITLAB_READ_TOKEN` or model key, and holds no secret for the developers' sign-in.
+
+#### Tier 3 environment variables
+
+| Variable | Required | Value | Default |
+|---|---|---|---|
+| `GITLAB_URL` | yes | Your GitLab's address as the service reaches it | — |
+| `AI_REVIEW_DEFAULTS_FILE` | yes | Path of `defaults.yaml` inside the container (`/config/defaults.yaml` in the bundles) | — |
+| `FORWARDED_ALLOW_IPS` | no | The addresses whose `X-Forwarded-Proto` and `X-Forwarded-For` the service believes, `*` for any: your TLS proxy's. The bundles set `*` | `127.0.0.1,::1` |
+| `AI_REVIEW_DATA_DIR` | no | Persistent data volume path | `/data` |
+| `LOG_LEVEL` | no | `DEBUG`, `INFO`, `WARNING` or `ERROR` | `INFO` |
+| `PORT` | no | Listening port inside the container | `8080` |
+
+The service accepts only HTTPS: a request that came over plain HTTP, by the proxy's word or directly, gets `403 https-required`. Only the health probes `/healthz` and `/readyz` answer over plain HTTP. (`AI_REVIEW_ALLOW_PLAIN_HTTP=1` accepts plain HTTP from anywhere; it is for tests and never for an installation.)
+
+Tier 3 uses `/data` (a version number for each MR it published to) and `/tmp`; `/work` stays empty.
+
+#### The Tier 3 settings file
+
+The setup script writes `/opt/ai-review/defaults.yaml` from the image's Tier 3 template. A file with `local_reviews` is a Tier 3 file; it may not have `model`. Every setting must be present.
+
+| Setting | Template value | Meaning |
+|---|---|---|
+| `local_reviews.min_access_level` | `30` | The lowest role in the project that may get a brief and publish: `30` Developer, `40` Maintainer, `50` Owner. The MR's own author, with that role, may publish too |
+| `local_reviews.lease_timeout_seconds` | `30` | A publish that holds an MR longer than this without a sign of life has stopped (its service was restarted), and the next publish takes over |
+| `local_reviews.per_person_per_hour` | `10` | Requests of one person in one hour; more get `429` |
+| `local_reviews.mcp.gitlab_client_id` | written by the setup script | The ID of the GitLab OAuth application the script created. Not a secret; do not change it |
+| `local_reviews.mcp.gitlab_public_url` | not set | GitLab's address as the developers reach it—GitLab's `external_url`, without a path. Needed only when the service reaches GitLab at another address (`GITLAB_URL`): an internal name or IP address, a cluster service name, or a container on GitLab's own machine. Not set: the agents sign in at `GITLAB_URL`, which then must be the developers' address too |
+| `local_reviews.mcp.min_skill_version` | `2` | An agent pack older than this is told to update. Version 2 is the first whose findings say whether they are about a secret: an installation upgraded from an earlier 1.1.0 build keeps `1` in its `defaults.yaml`; set `2` and write the agent packs again (`--agent-pack`) |
+| `local_reviews.mcp.callback_ports` | `[33419, 33420, 33421]` | The sign-in's callback port, then spares, for Claude Code, Gemini CLI and Kiro. After a change, `--upgrade` creates the GitLab OAuth application again; then write the agent packs again |
+
+The other settings of the file:
+
+| Setting | Template value | Meaning |
+|---|---|---|
+| `projects.enabled_by_default` | `false` | `false`: a project is reviewed once its `ai-review-rules.yaml` sets `enabled: true`. `true`: every project is reviewed unless it sets `enabled: false` |
+| `review.severity_threshold` | `high` | Every finding at or above it gets a thread; lower findings are listed in the summary note only |
+| `review.focus` | `[security, correctness, api-compatibility]` | What the developer's agent looks at first |
+| `ignore` | `["**/*.lock", "**/generated/**"]` | Files never reviewed; a project's own list replaces it |
+| `network.allowed_hosts` | `[]` | The host of the secret store, when `secrets.provider` is `vault` or `aws` |
+| `secrets` | `provider: environment` | Where the service reads `GITLAB_API_TOKEN` and `AI_REVIEW_SIGNING_KEY`: `environment`, `kubernetes`, `vault` or `aws` |
+
+The developer's agent reads the project's `ai-review-rules.yaml` in its own checkout and applies it over these defaults; the service never reads a project file. A Tier 3 file has only these settings: Tier 2's other `review` settings (`max_inline_comments`, `max_turns`, `investigations`, `questions`, …) and its `retention`, `budget`, `concurrency`, `review_process`, `triggers`, and `gate` are refused by name, because Tier 3 does not use them.
+
+A project can keep Tier 3 reviews out of GitLab with `local_reviews: { publish: false }` in its `ai-review-rules.yaml`: the agent then writes the review into a local file only.
+
 ### Project settings: `ai-review-rules.yaml`
 
 Place `ai-review-rules.yaml` in a project's repository root to customize review behavior. Both tiers load it from the MR's **target branch**, so an MR cannot weaken its own review. Every setting is optional and inherits the installation's default when omitted; only `triggers.forks` and `review.questions` are Tier 2-only. Validate edits locally with `ai-review config validate ai-review-rules.yaml`.
@@ -948,7 +1264,7 @@ This section covers building the reviewer image and operating Tier 2 deployments
 |---|---|
 | `Dockerfile` | Builds the reviewer image (target `runtime` is the production image)|
 | `ai_review/ci_jobs.yml` | CI job definition printed by `ai-review ci-template` |
-| `deploy/setup/` | The Tier 2 setup scripts `setup-compose.sh`, `setup-k8s.sh`, `setup-aws.sh` (with `common.sh` and `webhooks.py`) |
+| `deploy/setup/` | The Tier 2 and Tier 3 setup scripts `setup-compose.sh`, `setup-k8s.sh`, `setup-aws.sh` (with `common.sh`, `webhooks.py`, and `verify.py`) |
 | `deploy/compose/` | The Docker Compose bundle: `compose.yaml`, `Caddyfile.example` |
 | `deploy/helm/ai-review/` | The Helm chart; `values.yaml` describes every value |
 | `ai-review-rules.yaml` | Project rules used when reviewing the source repository's own MRs |
@@ -976,8 +1292,8 @@ Prerequisites: Docker (on Windows, Docker inside a WSL distribution) and GNU mak
    `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`. For example:
 
    ```
-   built ai-review:1.0.0
-   pushed registry.example.com/platform/ai-review:1.0.0
+   built ai-review:1.1.0
+   pushed registry.example.com/platform/ai-review:1.1.0
    ```
 
 That pushed name is the `<reviewer image>:<image tag>` the rest of this README uses. To build a different
@@ -993,9 +1309,11 @@ image tag once, give it on the command line: `make image image-scan image-push I
 | `image-scan` | Scans it with Trivy (`TRIVY_IMAGE`); fails on a HIGH or CRITICAL vulnerability that has a fix |
 | `image-push` | Tags it as `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG` and pushes it (run `docker login` first), then prints `pushed <registry>/<name>:<image tag>` |
 | `image-ci` | For the pipeline: builds with BuildKit without a Docker daemon into `image.tar`, and scans it into `trivy-report.json` |
-| `service-install` | Tier 2: `deploy/setup/setup-SETUP.sh --install --image <the deployed image> SETUP_ARGS` |
-| `service-upgrade` | Tier 2: the same with `--upgrade`: applies `/opt/ai-review/defaults.yaml`, the image, env and secrets; restarts |
-| `service-uninstall` | Tier 2: the same with `--uninstall`; the data and `/opt/ai-review/defaults.yaml` are kept |
+| `service-install` | Tiers 2 and 3: `deploy/setup/setup-SETUP.sh --install --tier TIER --image <the deployed image> SETUP_ARGS` (`--tier` only when `TIER` is set) |
+| `service-upgrade` | Tiers 2 and 3: the same with `--upgrade`: applies `/opt/ai-review/defaults.yaml`, the image, env and secrets; restarts. With `TIER` of the other tier, moves the installation to it |
+| `service-uninstall` | Tiers 2 and 3: the same with `--uninstall`; the data and `/opt/ai-review/defaults.yaml` are kept |
+| `service-verify` | Tiers 2 and 3: the same with `--verify`: checks that the service answers at its address, and in Tier 3 where the agents sign in |
+| `agent-pack` | Tier 3: the same with `--agent-pack AGENT --project PACK_PROJECT PACK_ARGS`: writes the agent's pack into the project; `AGENT=list` names the agents |
 | `openapi` | Writes `openapi.json` from the code |
 | `sync`, `lint`, `format`, `test-unit`, `test-functional`, `test-integration`, `test-all` | Development: dependencies, checks and tests |
 
@@ -1005,12 +1323,16 @@ The parameters in `.env.local`:
 |---|---|---|
 | `WSL_DISTRO` | Docker targets, on Windows | The WSL distribution with Docker, e.g. `Ubuntu-22.04` |
 | `IMAGE_NAME` | `image*`, deploying targets | The name of the reviewer image, e.g. `ai-review` |
-| `IMAGE_TAG` | `image*`, deploying targets | The image tag of the reviewer image, e.g. `1.0.0` |
+| `IMAGE_TAG` | `image*`, deploying targets | The image tag of the reviewer image, e.g. `1.1.0` |
 | `IMAGE_REGISTRY` | `image-push`, deploying targets | The registry path, e.g. `registry.example.com/platform`. Empty: the local image only |
 | `TRIVY_IMAGE` | `image-scan`, `image-ci` | Trivy's image, e.g. `aquasec/trivy:0.77.0` |
-| `DEPLOY_IMAGE` | deploying targets | The exact reviewer image to run, e.g. `registry.example.com/platform/ai-review@sha256:<digest>`. Empty: `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, or the local image without a registry |
+| `DEPLOY_IMAGE` | deploying targets | The reviewer image to run, e.g. `registry.example.com/platform/ai-review:1.1.0`. Empty: `IMAGE_REGISTRY/IMAGE_NAME:IMAGE_TAG`, or the local image without a registry |
 | `SETUP` | `service-*` | The platform: `compose`, `k8s` or `aws` |
-| `SETUP_ARGS` | `service-install`, `service-upgrade` | The script's options besides `--image`, e.g. `--gitlab-url https://gitlab.example.com --adapter openai --model <model id>` |
+| `SETUP_ARGS` | `service-install`, `service-upgrade` | The script's options besides `--image` and `--tier`, e.g. Tier 2: `--gitlab-url https://gitlab.example.com --adapter openai --model <model id>`; Tier 3: `--gitlab-url https://gitlab.example.com --oauth-group <group> --agents claude-code` |
+| `TIER` | `service-install`, `service-upgrade` | `2` or `3`. Empty: the installed tier, `2` at a first install |
+| `AGENT` | `agent-pack` | The coding agent, for example `claude-code`; `list` names them |
+| `PACK_PROJECT` | `agent-pack` | Your project's folder, as a Linux path |
+| `PACK_ARGS` | `agent-pack` | Optional: `--approval`, `--private-network` |
 
 Secrets never pass through Make or `.env.local`; the setup scripts read them from shell environment variables or interactive prompts.
 
@@ -1027,11 +1349,12 @@ When the source code is hosted as a GitLab project, its `.gitlab-ci.yml` runs `m
 
 The `product-image` job requires a runner with runner tag `image-build` allowed to run privileged containers (needed by BuildKit); all other jobs run on unprivileged runners.
 
-Reviewing the source repository's own MRs: Its `.gitlab-ci.yml` includes the `ai-review` job referencing `SELF_REVIEW_IMAGE`, which is unset by default so the job stays dormant until configured. To enable self-review:
+Reviewing the source repository's own MRs: Its `.gitlab-ci.yml` carries the `ai-review` job, referencing `SELF_REVIEW_IMAGE`, **commented out**: the repository's own pipeline has no AI review job. To enable self-review:
 
 1. Put a reviewer image into your registry (`make image image-push`).
-2. In **Settings → CI/CD → Variables**, add `SELF_REVIEW_IMAGE`: that image with its image tag,
-   `<reviewer image>:<image tag>`.
-3. Configure the Tier 1 CI/CD variables (Tier 1, Step 4) and register an `ai-review` runner (Tier 1, Step 3); the root `ai-review-rules.yaml` controls self-review rules.
+2. In `.gitlab-ci.yml`, remove the `#` in front of each line of the `ai-review` job.
+3. In **Settings → CI/CD → Variables**, add `SELF_REVIEW_IMAGE`: that image with its image tag,
+   `<reviewer image>:<image tag>`. The job runs only while this variable is set.
+4. Configure the Tier 1 CI/CD variables (Tier 1, Step 4) and register an `ai-review` runner (Tier 1, Step 3); the root `ai-review-rules.yaml` controls self-review rules.
 
-Delete `SELF_REVIEW_IMAGE` to disable self-review.
+Delete `SELF_REVIEW_IMAGE`, or comment the job out again, to disable self-review.

@@ -1,0 +1,5 @@
+interface:
+  display_name: "AI review"
+  short_description: "AI review of a GitLab merge request, only when you start it"
+policy:
+  allow_implicit_invocation: false  # only the developer starts it, with $ai-review

@@ -1,6 +1,7 @@
 """Everything gitlab-emu holds, and the operations the REST and control APIs perform on it."""
 
 import re
+import secrets
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,8 @@ from tests.emulators.gitlab_emu.model import (
     Job,
     MergeRequest,
     Note,
+    OAuthApp,
+    OAuthToken,
     Pipeline,
     Project,
     User,
@@ -56,6 +59,10 @@ class GitLabState:
     redirect_artifacts: bool = False  # answer artifact downloads with a redirect to object storage
     objects: dict[str, bytes] = field(default_factory=dict)  # the object storage those redirects point to
     object_requests: list[dict[str, Any]] = field(default_factory=list)  # what reached the object storage
+    # access token → what it is (design §5.9)
+    oauth_tokens: dict[str, OAuthToken] = field(default_factory=dict)
+    group_owners: dict[str, set[int]] = field(default_factory=dict)  # group path → its Owners' user ids
+    group_apps: dict[str, list[OAuthApp]] = field(default_factory=dict)  # group path → its OAuth applications
 
     # ── setup ────────────────────────────────────────────────────────────────
 
@@ -124,6 +131,20 @@ class GitLabState:
         )
         self.pipelines[pipeline.id] = pipeline
         return pipeline
+
+    def add_oauth_token(
+        self, user: User, application_uid: str, scopes: tuple[str, ...], expires_in_seconds: int = 7200
+    ) -> OAuthToken:
+        """An OAuth access token, as GitLab issues one after a sign-in (design §5.9)."""
+        found = OAuthToken(
+            token=f"oauth-{self.ids.next('oauth'):08d}",
+            user_id=user.id,
+            application_uid=application_uid,
+            scopes=scopes,
+            expires_in_seconds=expires_in_seconds,
+        )
+        self.oauth_tokens[found.token] = found
+        return found
 
     def job(self, project: Project, job_id: int) -> Job:
         for pipeline in self.pipelines.values():
@@ -214,7 +235,7 @@ class GitLabState:
                 "relative": f"!{mr.iid}",
                 "full": f"{project.path}!{mr.iid}",
             },
-            "detailed_merge_status": "mergeable",
+            "detailed_merge_status": mr.detailed_merge_status,
             "head_pipeline": self._head_pipeline(mr),
         }
 
@@ -291,6 +312,18 @@ class GitLabState:
             else:
                 self.add_note(mr, draft.note, author, individual=False)
         mr.drafts = kept
+
+    def add_group_app(self, group: str, payload: dict[str, Any]) -> OAuthApp:
+        app = OAuthApp(
+            id=self.ids.next("oauth_app"),
+            application_id=secrets.token_hex(32),
+            name=str(payload.get("name", "")),
+            callback_url=str(payload.get("redirect_uri", "")),
+            scopes=str(payload.get("scopes", "")).split(),
+            confidential=bool(payload.get("confidential", True)),
+        )
+        self.group_apps.setdefault(group, []).append(app)
+        return app
 
     def add_hook(self, project: Project, payload: dict[str, Any]) -> Hook:
         hook = Hook(

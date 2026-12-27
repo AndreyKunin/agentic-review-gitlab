@@ -8,16 +8,16 @@ GitLab is the developer's own, so I-FAIL-03 does not restart it: GitLab becomes 
 import json
 import os
 import subprocess
-import threading
-import time
+import uuid
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
+from tests.integration.events import Peak
 from tests.integration.harness import It, Mr
 from tests.integration.provision import LLM_HOST
-from tests.unit.engine.test_engine_with_emu import SCENARIO
+from tests.unit.engine.test_engine_with_emu import SCENARIO, SCENARIO_AGAIN
 
 SQL = "SQL built by concatenation"
 UNAVAILABLE = "⚠️ AI review could not finish"
@@ -29,7 +29,7 @@ BLOCKED = "❌ 1 blocking issue"
 def llm(it: It) -> Iterator[It]:
     """llm-emu to this test alone: faults match requests, not MRs, so a review still finishing from an earlier
     test (seen in a full run: it used up I-FAIL-01's slow verify) must be over before the faults are set."""
-    it.until(lambda: not it.running_reviews(), 900, "earlier reviews never finished")
+    it.until(lambda: not it.running_reviews())
     it.llm_reset()
     yield it
     it.llm_reset()
@@ -47,37 +47,26 @@ def _review_requests(it: It) -> int:
     return sum("Review step: review" in json.dumps(r) for r in it.llm_requests())
 
 
-def _slow_on_demand(it: It, delay_s: float) -> Mr:
-    """An MR (skip label: its pipeline does not review) whose on-demand review is held in its verify step."""
+HOLD_VERIFY = {"kind": "hang", "match": {"system_contains": "Review step: verify"}, "times": 1}
+
+
+def _held_on_demand(it: It) -> Mr:
+    """An MR (skip label: its pipeline does not review) whose on-demand review is held in its verify step
+    until the test releases it (``it.llm_release()``) or the request's connection ends with its pod."""
     it.scenario({"rules": SCENARIO["rules"] * 3})
-    it.llm_faults(
-        {"kind": "slow", "delay_s": delay_s, "match": {"system_contains": "Review step: verify"}, "times": 1}
-    )
-    mr = it.mr("tier2", labels=["ai-review::skip"])
-    it.wait_pipeline(mr)
+    it.llm_faults(HOLD_VERIFY)
+    mr = it.mr("tier2", labels=["ai-review::skip"])  # no pipeline: the label leaves it no job
     it.comment(mr, "/ai-review")
     it.wait_for_step("verify")
     return mr
 
 
-def _done(it: It, mr: Mr, timeout_s: float = 900) -> dict[str, Any]:
-    def finished() -> dict[str, Any] | None:
-        try:
-            reviews = it.reviews(mr)
-        except Exception:  # the service restarting
-            return None
-        return reviews[0] if reviews and reviews[0]["status"] not in ("queued", "running") else None
-
-    found: dict[str, Any] = it.until(finished, timeout_s, f"the review of !{mr.iid} never finished")
-    return found
-
-
 def test_i_fail_01_a_deleted_pod_and_the_new_one_resumes_the_review(it: It, llm: It) -> None:
-    mr = _slow_on_demand(it, 60)
+    mr = _held_on_demand(it)
     reviews = _review_requests(it)
     it.kubectl("-n", "ai-review", "delete", "pod", "-l", "app.kubernetes.io/name=ai-review", "--wait=false")
     it.service_ready()
-    review = _done(it, mr)
+    review = it.review_done(mr)
     assert review["status"] == "succeeded" and review["attempts"] == 2, review
     assert _review_requests(it) == reviews  # resumed from its saved steps: the review step was not redone
     assert len(it.threads(mr)) == 2  # no duplicates
@@ -98,7 +87,7 @@ def test_i_fail_02_a_model_outage_is_a_warning_and_the_retry_resumes(it: It, llm
     it.llm_reset()  # the model is back
     it.scenario(SCENARIO)
     retried = it._ok(it.dev.post(f"/projects/{job['pipeline']['project_id']}/jobs/{job['id']}/retry"))
-    done = it.until(lambda: _finished_job(it, retried), 900, "the retried job never finished")
+    done = it.wait_job(retried)
     log = it.job_log(mr, done)
     assert done["status"] == "failed" and "exit code 1" in log, log[-3000:]  # blocked
     assert BLOCKED in (it.summary(mr) or ""), log[-3000:]
@@ -113,34 +102,29 @@ def _finished_pipeline(it: It, pipeline: dict[str, Any]) -> dict[str, Any]:
         found: dict[str, Any] = it._ok(it.dev.get(path))
         return found if found["status"] in ("success", "failed", "canceled", "skipped", "manual") else None
 
-    done: dict[str, Any] = it.until(finished, 900, f"pipeline {pipeline['id']} never finished")
+    done: dict[str, Any] = it.until(finished)
     return done
-
-
-def _finished_job(it: It, job: dict[str, Any]) -> dict[str, Any] | None:
-    found: dict[str, Any] = it._ok(it.dev.get(f"/projects/{job['pipeline']['project_id']}/jobs/{job['id']}"))
-    return found if found["status"] in ("success", "failed", "canceled") else None
 
 
 def test_i_fail_03_gitlab_gone_while_the_review_publishes_then_a_clean_retry(
     it: It, llm: It, egress: list[dict[str, Any]]
 ) -> None:
-    it.scenario({"rules": SCENARIO["rules"] * 2})
-    it.llm_faults(
-        {"kind": "slow", "delay_s": 60, "match": {"system_contains": "Review step: verify"}, "times": 1}
-    )
+    it.scenario(SCENARIO_AGAIN)  # the retry reviews again
+    it.llm_faults(HOLD_VERIFY)
     mr = it.mr("tier2")
     it.wait_for_step("verify")
     it.patch_service_egress([rule for rule in egress if not any("ipBlock" in p for p in rule.get("to", []))])
-    it.until(lambda: not it.service_reaches_gitlab(), 120, "the NetworkPolicy never blocked GitLab")
-    pipeline = it.wait_pipeline(mr)  # the verify step ends; publishing finds no GitLab
+    it.until(lambda: not it.service_reaches_gitlab())
+    it.cut_connections(it.settings.host, 80)  # and the service keeps none it opened before
+    it.llm_release()  # the verify step ends; publishing finds no GitLab
+    pipeline = it.wait_pipeline(mr)
     job = it.jobs(mr, pipeline)["ai-review"]
     log = it.job_log(mr, job)
     assert job["status"] == "failed" and job["allow_failure"] is True, log[-3000:]  # a warning, exit 2
     it.patch_service_egress(egress)
-    it.until(it.service_reaches_gitlab, 120, "GitLab never came back for the service")
+    it.until(it.service_reaches_gitlab)
     retried = it._ok(it.dev.post(f"/projects/{job['pipeline']['project_id']}/jobs/{job['id']}/retry"))
-    done = it.until(lambda: _finished_job(it, retried), 900, "the retried job never finished")
+    done = it.wait_job(retried)
     log = it.job_log(mr, done)
     assert done["status"] == "failed" and "exit code 1" in log, log[-3000:]  # blocked
     ids = [t["notes"][0]["body"].split("<!-- ai-review:finding ")[1][:10] for t in it.threads(mr)]
@@ -160,10 +144,8 @@ def test_i_fail_04_the_job_stops_before_its_time_limit_and_the_retry_gets_the_ou
         {**it.review_jobs(timeout="3m"),
          "workflow": {"rules": [{"if": '$CI_PIPELINE_SOURCE == "merge_request_event"'}]}},
     )  # fmt: skip
-    it.scenario(SCENARIO)
-    it.llm_faults(
-        {"kind": "slow", "delay_s": 100, "match": {"system_contains": "Review step: verify"}, "times": 1}
-    )
+    it.scenario(SCENARIO_AGAIN)  # the retry reviews again
+    it.llm_faults(HOLD_VERIFY)  # held until the job has stopped itself
     mr = it.mr("tier2", project=project)
     it.wait_pipeline(mr)
     # GitLab may start two MR pipelines for a new project's first MR (seen in batch 2): the second waits for
@@ -174,10 +156,11 @@ def test_i_fail_04_the_job_stops_before_its_time_limit_and_the_retry_gets_the_ou
     assert stopped, [it.job_log(mr, j)[-1500:] for _, j in jobs]
     pipeline, job, log = stopped[0]
     assert job["allow_failure"] is True, log[-3000:]  # exit 2, 2 minutes before the 3 m limit
-    assert job["duration"] < 150 and pipeline["status"] == "success", (job["duration"], pipeline["status"])
-    assert _done(it, mr)["status"] == "succeeded"  # the review went on in the service
+    assert job["failure_reason"] != "job_execution_timeout" and pipeline["status"] == "success", job
+    it.llm_release()
+    assert it.review_done(mr)["status"] == "succeeded"  # the review went on in the service
     retried = it._ok(it.dev.post(f"/projects/{job['pipeline']['project_id']}/jobs/{job['id']}/retry"))
-    done = it.until(lambda: _finished_job(it, retried), 600, "the retried job never finished")
+    done = it.wait_job(retried)
     log = it.job_log(mr, done)
     # GitLab's Retry is a new job, a new check of the commit: it reviews the commit again (2026-12-13)
     assert done["status"] == "failed" and "exit code 1" in log and BLOCKED in log, log[-3000:]
@@ -189,7 +172,7 @@ def test_i_fail_05_a_policy_blocking_the_model_fails_only_the_review(
     to_llm = [r for r in egress if any("namespaceSelector" in p for p in r.get("to", []))]
     assert to_llm, egress
     it.patch_service_egress([r for r in egress if r not in to_llm])
-    it.until(lambda: not it.service_reaches(LLM_HOST, 8080), 120, "the NetworkPolicy never blocked llm-emu")
+    it.until(lambda: not it.service_reaches(LLM_HOST, 8080))
     it.scenario(SCENARIO)
     mr = it.mr("tier2")
     pipeline = it.wait_pipeline(mr)
@@ -202,21 +185,16 @@ def test_i_fail_05_a_policy_blocking_the_model_fails_only_the_review(
 
 
 def test_i_fail_07_a_helm_upgrade_during_a_review(it: It, llm: It) -> None:
-    mr = _slow_on_demand(it, 60)
-    most: list[Any] = [0, []]
-    stop = threading.Event()
+    mr = _held_on_demand(it)
+    seen: list[Any] = []
 
-    def count() -> None:  # Recreate: the old pod has stopped before the new one is created
-        while not stop.is_set():
-            # a stopped pod's object may still be listed (Succeeded/Failed): only pods that can run count
-            seen = [(p["metadata"]["name"], p["status"].get("phase")) for p in it.service_pods()]
-            live = [s for s in seen if s[1] in ("Pending", "Running")]
-            if len(live) > most[0]:
-                most[0], most[1] = len(live), seen
-            time.sleep(1)
+    def live() -> int:  # Recreate: the old pod has stopped before the new one is created
+        # a stopped pod's object may still be listed (Succeeded/Failed): only pods that can run count
+        pods = [(p["metadata"]["name"], p["status"].get("phase")) for p in it.service_pods()]
+        seen.append(pods)
+        return sum(phase in ("Pending", "Running") for _, phase in pods)
 
-    watcher = threading.Thread(target=count, daemon=True)
-    watcher.start()
+    pods = Peak(it.events, live)  # measured at each change of the service's pods
     try:
         upgrade = subprocess.run(
             ["docker", "run", "--rm", "--network", os.environ["IT_NETWORK"],
@@ -224,16 +202,16 @@ def test_i_fail_07_a_helm_upgrade_during_a_review(it: It, llm: It) -> None:
              "-v", f"{os.environ['IT_HOST_STATE']}/kubeconfig:/kube/config:ro",
              "-e", "KUBECONFIG=/kube/config",
              os.environ["IT_HELM_IMAGE"], "upgrade", "ai-review", "/charts/ai-review", "-n", "ai-review",
-             "--reuse-values", "--set-string", f"podAnnotations.it-upgrade={int(time.time())}", "--wait",
-             "--timeout", "5m"],
-            capture_output=True, text=True, timeout=600,
+             "--reuse-values", "--set-string", f"podAnnotations.it-upgrade={uuid.uuid4().hex}"],
+            capture_output=True, text=True,
         )  # fmt: skip
         assert upgrade.returncode == 0, upgrade.stderr[-2000:]
+        # the rollout's end, not helm's clock (--wait needs one): kubectl's --timeout=0s waits for ever
+        it.kubectl("-n", "ai-review", "rollout", "status", "deployment/ai-review", "--timeout=0s")
         it.service_ready()
-        review = _done(it, mr)
+        review = it.review_done(mr)
     finally:
-        stop.set()
-        watcher.join()
-    assert most[0] == 1, most  # never two service pods that can run at once (strategy Recreate)
+        most = pods.stop()
+    assert most == 1, seen  # never two service pods that can run at once (strategy Recreate)
     assert review["status"] == "succeeded" and review["attempts"] == 2, review  # resumed in the new pod
     assert len(it.threads(mr)) == 2

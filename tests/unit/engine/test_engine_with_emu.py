@@ -129,6 +129,19 @@ REPEAT_SCENARIO = {
     ]
 }
 
+# SCENARIO for each review of an MR, its first and any after it (a retry, a second pipeline, a comment): a
+# later review's one new candidate is the swallowed exception (C1, low — on a first review C1 is the critical
+# SQL), which it rejects as REPEAT_SCENARIO does; any other verification is SCENARIO's
+SCENARIO_AGAIN = {
+    "rules": [
+        SCENARIO["rules"][0],
+        SCENARIO["rules"][1],
+        {**REPEAT_SCENARIO["rules"][2], "match": {**REPEAT_SCENARIO["rules"][2]["match"],
+                                                   "message_contains": "### C1\nSeverity: low"}},
+        SCENARIO["rules"][2],
+    ]
+}  # fmt: skip
+
 
 # the next pipeline after the fix: nothing new; the SQL finding's code changed, so it is rechecked (O1)
 FIX_SCENARIO = {

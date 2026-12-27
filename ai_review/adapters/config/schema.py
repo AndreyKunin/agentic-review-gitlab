@@ -6,6 +6,7 @@ Validation rejects unknown keys, wrong types (no "5" for 5), an unknown adapter,
 file, line and field, never the value.
 """
 
+import dataclasses
 import re
 from collections.abc import Iterator
 from typing import Annotated, Any, Literal
@@ -604,6 +605,102 @@ class DefaultsFile(_Model):
     secrets: SecretsSettings = Field(description="Where the service reads its secrets (Tier 2).")
 
 
+# ── Tier 3: local reviews (design §9.1) ───────────────────────────────────────
+
+
+def _root_url(value: str) -> str:
+    _base_url(value)
+    if urlsplit(value).path not in {"", "/"}:
+        raise ValueError("must be GitLab's address without a path, such as https://gitlab.example.com")
+    return value
+
+
+def _ports(value: tuple[int, ...]) -> tuple[int, ...]:
+    if not value:
+        raise ValueError("must have at least 1 port")
+    if any(not 1024 <= port <= 65535 for port in value):
+        raise ValueError("must be a port from 1024 to 65535")
+    if len(set(value)) != len(value):
+        raise ValueError("must not repeat a port")
+    return value
+
+
+RootUrl = Annotated[StrictStr, AfterValidator(_root_url)]
+Ports = Annotated[tuple[StrictInt, ...], AfterValidator(_ports)]
+
+
+class McpSettings(_Model):
+    gitlab_client_id: Token = Field(
+        description="The client id of the installation's GitLab OAuth application (scope read_user, no "
+        "client secret). It is public, and the only tokens the service accepts are those issued to it."
+    )
+    gitlab_public_url: RootUrl | None = Field(
+        default=None,
+        description="GitLab's address as the developers reach it, named in the sign-in metadata; default: "
+        "GITLAB_URL.",
+    )
+    min_skill_version: PositiveInt = Field(
+        description="An ai-review skill older than this is told to update."
+    )
+    callback_ports: Ports = Field(
+        description="The sign-in's callback port for the agents whose port the installation chooses, then "
+        "the spare ports; all are registered in the GitLab OAuth application.",
+    )
+
+
+class LocalReviewsSettings(_Model):
+    """Every setting is required: its value is in defaults.yaml, never in the code."""
+
+    min_access_level: Literal[30, 40, 50] = Field(
+        description="Who may get a brief and publish: 30 Developer, 40 Maintainer, 50 Owner."
+    )
+    lease_timeout_seconds: Annotated[StrictInt, Field(ge=5, le=600)] = Field(
+        description="A publish that holds an MR longer than this has stopped, and is taken over."
+    )
+    per_person_per_hour: PositiveInt = Field(description="Requests of one person in one hour.")
+    mcp: McpSettings = Field(description="The MCP endpoint and its GitLab sign-in.")
+
+
+class Tier3ReviewSettings(_Model):
+    """Tier 3's ``review``: what the brief carries to the developer's agent (design §4.10); Tier 2's limits of
+    the review agent do not apply."""
+
+    severity_threshold: SeverityName = Field(
+        description="Findings below this only appear in the summary table; the others get a thread."
+    )
+    focus: tuple[Token, ...] = Field(
+        description="What the review concentrates on, e.g. security, correctness."
+    )
+
+
+class LocalDefaultsFile(_Model):
+    """defaults.yaml of a Tier 3 installation: no model; the developers' own agents review (design §2.1). It
+    holds only what Tier 3 reads (defect 2026-12-25: it carried Tier 2's review limits and retention)."""
+
+    version: Literal[1] = Field(description="Format version of the file; 1.")
+    local_reviews: LocalReviewsSettings = Field(description="Tier 3: reviews by the developers' own agents.")
+    network: NetworkSettings = Field(description="Outbound network settings.")
+    projects: ProjectsSettings = Field(description="Which projects are reviewed.")
+    review: Tier3ReviewSettings = Field(description="The review's defaults; projects may override.")
+    ignore: tuple[PathPattern, ...] = Field(
+        description="Path patterns never reviewed; a project's own list replaces this one."
+    )
+    secrets: SecretsSettings = Field(description="Where the service reads its secrets.")
+
+
+type Installation = DefaultsFile | LocalDefaultsFile
+
+# Tier 3 has no gate: a team that wants merges blocked turns on GitLab's "All threads must be resolved"
+# (design §3.5, user decision 2026-12-21)
+TIER2_ONLY_SECTIONS = ("budget", "concurrency", "review_process", "triggers", "gate", "retention")
+NOT_TIER3 = "does not apply to a Tier 3 installation (local_reviews)"
+BOTH_TIERS = (
+    "must not be set together with local_reviews: an installation is either Tier 1 or 2 (model) or Tier 3 "
+    "(local_reviews)"
+)
+CLIENT_ID_PATH = ("local_reviews", "mcp", "gitlab_client_id")  # public: never taken for a secret
+
+
 # ── project file ─────────────────────────────────────────────────────────────
 
 OPERATOR_ONLY_SECTIONS = frozenset(
@@ -707,6 +804,14 @@ class Component(_Model):
     )
 
 
+class LocalReviewOverrides(_Model):
+    publish: StrictBool | None = Field(
+        default=None,
+        description="Tier 3: false keeps every review a local file; nothing is posted. Read by the "
+        "developer's agent from its checkout, never by the service (design §1.2).",
+    )
+
+
 class ProjectFile(_Model):
     """ai-review-rules.yaml — a project's settings, read from the MR's target branch; all optional."""
 
@@ -738,6 +843,9 @@ class ProjectFile(_Model):
     )
     ignore: tuple[PathPattern, ...] | None = Field(
         default=None, description="Path patterns never reviewed; replaces the installation's list."
+    )
+    local_reviews: LocalReviewOverrides | None = Field(
+        default=None, description="Tier 3: whether reviews are published."
     )
 
 
@@ -782,7 +890,7 @@ def secret_errors(doc: LoadedYaml) -> list[ConfigError]:
     errors = []
     for path, value in _strings(doc.data):
         last = next((part for part in reversed(path) if isinstance(part, str)), "")
-        if last.endswith("_env"):
+        if last.endswith("_env") or tuple(path) == CLIENT_ID_PATH:
             continue
         if _looks_like_secret(value):
             errors.append(
@@ -813,6 +921,7 @@ _BETTER = {
 
 
 REPLACED_SETTINGS = {
+    ("local_reviews", "forks"): "is not a setting: Tier 3 never reviews fork MRs",
     ("review", "batching"): "was replaced by review.max_turns, review.max_review_diff_tokens and "
     "review.investigations when the review engine was redesigned: an MR is reviewed as a "
     "whole, never in batches",
@@ -892,7 +1001,7 @@ def diff_token_errors(review: ReviewSettings, model: AnyModel, doc: LoadedYaml) 
     return []
 
 
-def _secrets_errors(defaults: DefaultsFile, doc: LoadedYaml) -> list[ConfigError]:
+def _secrets_errors(defaults: Installation, doc: LoadedYaml) -> list[ConfigError]:
     """The chosen provider has its section, the others have none, and its host is an allowed host."""
     secrets = defaults.secrets
     errors: list[ConfigError] = []
@@ -943,12 +1052,23 @@ def _defaults_cross_errors(defaults: DefaultsFile, doc: LoadedYaml) -> list[Conf
                 "must be true: the reviewer needs a model server with tool calling",
             )
         )
-    errors.extend(_secrets_errors(defaults, doc))
+    errors.extend(_common_cross_errors(defaults, doc))
     for job in ("per_review", "per_question"):
         for limit in ("max_input_tokens", "max_output_tokens"):
             if getattr(getattr(defaults.budget, job), limit) > getattr(defaults.budget.daily, limit):
                 errors.append(_error(doc, ("budget", job, limit), f"must not exceed budget.daily.{limit}"))
-    if defaults.retention.review_records_days < defaults.retention.review_details_days:
+    errors.extend(diff_token_errors(defaults.review, defaults.model, doc))
+    return errors
+
+
+def _common_cross_errors(installation: Installation, doc: LoadedYaml) -> list[ConfigError]:
+    """What every installation checks: the secret provider, and (Tiers 1 and 2, which keep review records)
+    that records outlive their details."""
+    errors = _secrets_errors(installation, doc)
+    if (
+        isinstance(installation, DefaultsFile)
+        and installation.retention.review_records_days < installation.retention.review_details_days
+    ):
         errors.append(
             _error(
                 doc,
@@ -956,7 +1076,6 @@ def _defaults_cross_errors(defaults: DefaultsFile, doc: LoadedYaml) -> list[Conf
                 "must be at least retention.review_details_days (records outlive their details)",
             )
         )
-    errors.extend(diff_token_errors(defaults.review, defaults.model, doc))
     return errors
 
 
@@ -1006,3 +1125,45 @@ def validate_project(doc: LoadedYaml) -> ProjectFile:
     if errors:
         raise ConfigInvalid(errors)
     return project
+
+
+def validate_installation(doc: LoadedYaml) -> Installation:
+    """Validate an installation's defaults.yaml: Tier 3 when it has ``local_reviews``, else Tier 1 or 2.
+    Raises ConfigInvalid listing every problem."""
+    if not isinstance(doc.data, dict) or "local_reviews" not in doc.data:
+        try:
+            return validate_defaults(doc)
+        except ConfigInvalid as invalid:
+            neither = MODEL_REQUIRED + "; or, for Tier 3, a local_reviews section instead"
+            raise ConfigInvalid(
+                [
+                    dataclasses.replace(e, message=neither)
+                    if (e.field, e.message) == ("model", MODEL_REQUIRED)
+                    else e
+                    for e in invalid.errors
+                ]
+            ) from None
+    errors = secret_errors(doc)
+    try:
+        local = LocalDefaultsFile.model_validate(doc.data)
+    except ValidationError as error:
+        converted = convert_errors(error, doc, project_file=False)
+        raise ConfigInvalid(errors + [_tier3_message(e) for e in converted]) from None
+    errors += _common_cross_errors(local, doc)
+    if errors:
+        raise ConfigInvalid(errors)
+    return local
+
+
+def _tier3_message(error: ConfigError) -> ConfigError:
+    """A Tier 1 or 2 section in a Tier 3 file says so, instead of "is not a known setting"."""
+    if error.message != _BETTER["extra_forbidden"]:
+        return error
+    if error.field == "model":
+        return dataclasses.replace(error, message=BOTH_TIERS)
+    if error.field in TIER2_ONLY_SECTIONS:
+        return dataclasses.replace(error, message=NOT_TIER3)
+    section, _, key = error.field.partition(".")
+    if section == "review" and key in ReviewSettings.model_fields and "." not in key:
+        return dataclasses.replace(error, message=NOT_TIER3)  # one of Tier 2's review limits
+    return error

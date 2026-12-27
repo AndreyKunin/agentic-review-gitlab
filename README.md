@@ -1,6 +1,6 @@
 # AI Code Review for GitLab
 
-AI Code Review provides an automated first-pass code review for every GitLab merge request (MR). It posts feedback directly in the MR the way a human teammate would: an inline comment thread on each problem it finds, plus one summary note listing all open issues and the overall pipeline verdict. The reviewer runs as a GitLab CI/CD job (`ai-review`) inside merge request pipelines, scopes its analysis strictly to what the MR changes, and fails the pipeline if a blocking issue remains unresolved until someone pushes a fix or explains in the thread why no change is needed.
+AI Code Review provides an automated first-pass code review for every GitLab merge request (MR). It posts feedback directly in the MR the way a human teammate would: an inline comment thread on each problem it finds, plus one summary note listing all open issues and the overall pipeline verdict. The reviewer runs as a GitLab CI/CD job (`ai-review`) inside merge request pipelines, scopes its analysis strictly to what the MR changes, and fails the pipeline if a blocking issue remains unresolved until someone pushes a fix or explains in the thread why no change is needed. In Tier 3, developers make the review with their own coding agents instead, and the Review Service posts it in the same form.
 
 Each repository controls whether AI Code Review runs, how strictly it gates pipelines, and which custom team rules it enforces through a small YAML file (`ai-review-rules.yaml`) stored on the target branch. The reviewer works with Anthropic, OpenAI, Google Gemini, AWS Bedrock, Azure OpenAI, Google Vertex AI, and self-hosted OpenAI-compatible model servers (such as vLLM). Always connect through a company-managed provider account rather than a personal subscription (see [Licensing](#licensing)).
 
@@ -8,7 +8,7 @@ Each repository controls whether AI Code Review runs, how strictly it gates pipe
 
 - [Overview](#overview)
   - [What you see in a merge request](#what-you-see-in-a-merge-request)
-  - [Deployment tiers: Tier 1 vs. Tier 2](#deployment-tiers-tier-1-vs-tier-2)
+  - [Deployment tiers: Tier 1, Tier 2 and Tier 3](#deployment-tiers-tier-1-tier-2-and-tier-3)
   - [Key terminology](#key-terminology)
 - [How it works](#how-it-works)
   - [Review workflow](#review-workflow)
@@ -25,17 +25,22 @@ Each repository controls whether AI Code Review runs, how strictly it gates pipe
   - [Build the reviewer image](INSTALL.md#build-the-reviewer-image)
   - [Install Tier 1](INSTALL.md#install-tier-1)
   - [Install Tier 2](INSTALL.md#install-tier-2)
+  - [Install Tier 3](INSTALL.md#install-tier-3)
+  - [Move between Tier 2 and Tier 3](INSTALL.md#move-between-tier-2-and-tier-3)
   - [Migrate from Tier 1 to Tier 2](INSTALL.md#migrate-from-tier-1-to-tier-2)
   - [Upgrade, reconfigure, and uninstall](INSTALL.md#upgrade-reconfigure-and-uninstall)
 - [Configuration](INSTALL.md#configuration)
   - [Tier 1: CI/CD variables](INSTALL.md#tier-1-cicd-variables)
   - [Tier 2: Review Service configuration](INSTALL.md#tier-2-review-service-configuration)
+  - [Tier 3: Review Service configuration](INSTALL.md#tier-3-review-service-configuration)
   - [Project settings: `ai-review-rules.yaml`](INSTALL.md#project-settings-ai-review-rulesyaml)
 - [Using AI Code Review in merge requests](#using-ai-code-review-in-merge-requests)
+- [Reviewing with your own coding agent (Tier 3)](#reviewing-with-your-own-coding-agent-tier-3)
 - [Troubleshooting](#troubleshooting)
 - [Security](#security)
 - [Command reference](REFERENCE.md#command-reference)
 - [API reference (Tier 2)](REFERENCE.md#api-reference-tier-2)
+- [MCP reference (Tier 3)](REFERENCE.md#mcp-reference-tier-3)
 - [Building and deploying from the source with make](INSTALL.md#building-and-deploying-from-the-source-with-make)
 - [Licensing](#licensing)
 - Changes in each version: [CHANGELOG.md](CHANGELOG.md)
@@ -85,13 +90,15 @@ The summary note tracks only open issues. Once a finding is fixed or accepted, i
 |↩️ The reason given does not hold. …	|Your explanation was weighed and rejected, with an explanation of why	|Stays open|
 |↩️ Reopened: the reason given does not hold. …	|Same as above, for a thread you resolved	|Reopened|
 |↩️ Reopened: please reply why this finding needs no fix, then resolve the thread. …	|You resolved the thread without posting a reason	|Reopened|
-|✅ Not raised any more: …	|A Secret Detection finding whose value now looks like a placeholder|Resolved|
+|✅ Not raised any more: …	|A Secret Detection finding the verifier now judges no real secret|Resolved|
 
 For a step-by-step walkthrough from opening an MR to merging, see [Using AI Code Review in merge requests](#using-ai-code-review-in-merge-requests).
 
-### Deployment tiers: Tier 1 vs. Tier 2
+### Deployment tiers: Tier 1, Tier 2 and Tier 3
 
-You can deploy AI Code Review in two ways. Both execute the exact same review engine, post identical threads and summary notes, and enforce the same pipeline gate; they differ in **where reviews run** and **where secrets live**.
+You can deploy AI Code Review in three ways. Tiers 1 and 2 execute the exact same review engine, post identical threads and summary notes, and enforce the same pipeline gate; they differ in **where reviews run** and **where secrets live**. Tier 3 posts the same threads and summary note, but the review is made by each developer's own coding agent, and there is no pipeline gate.
+
+**Only Tiers 1 and 2 isolate secrets from the model.** There, GitLab Secret Detection scans the MR before the review, and the reviewer replaces every value it reports before any text goes to the model. In Tier 3 nothing stands between the code and the developer's agent: the agent reads the diff and the files on the developer's machine, so every secret that is in the diff reaches the agent's model provider during the review. The `ai-review` skill cannot prevent this by 100%; it only keeps the secret's value out of what is posted in the MR.
 
 **Tier 1 (CI-only)** runs directly inside GitLab CI jobs on dedicated GitLab runners, requiring no additional infrastructure. The `ai-review` job executes the review itself using the bot access token and model credentials injected from masked, environment-scoped CI/CD variables.
 
@@ -125,22 +132,39 @@ flowchart LR
   setup -->|"provisions project webhooks<br/>(--webhook-group)"| gl
 ```
 
-|Capability	|Tier 1 (CI-only)	|Tier 2 (Review Service)|
-|--- |--- |--- |
-|Infrastructure required	|GitLab runners only	|GitLab runners plus one container with one block volume behind HTTPS|
-|Secret storage	|Masked CI/CD variables on the GitLab group	|Inside the Review Service only; CI jobs prove identity with short-lived GitLab ID tokens|
-|Installation-level settings (model, limits)	|CI/CD variables	|`/opt/ai-review/defaults.yaml`, applied via the setup script's --upgrade action|
-|Project-level settings (strictness, team rules)	|`ai-review-rules.yaml` in the project	|`ai-review-rules.yaml` in the project|
-|Pipeline reviews, gating, threads, and summary note	|✅	|✅|
-|All 7 model providers	|✅|	✅|
-|Per-review token and time limits	|✅|	✅|
-|Daily token budget across all reviews	|— (use the provider's spend limit)	|✅|
-|Comment commands (`/ai-review` …) and answers to questions	|—	|✅|
-|Resume a failed review where it stopped	|— (restarts from the beginning)	|✅|
-|Merge requests from forks	|Not reviewed	|Reviewed on request by default (or automatically), never blocking|
-|Best suited for	|Trying it out, small teams	|Organization-wide use|
+**Tier 3 (your own coding agent)** keeps the Review Service but moves the review to the developer. A developer starts `ai-review` in a supported coding agent (Claude Code, OpenAI Codex, GitHub Copilot, Cursor, Gemini CLI and others) for an MR. The agent signs in to the service with GitLab, gets the MR's brief (its open findings, the threads to judge, the review instructions), reviews the code in its own checkout with the model its app uses, and submits the result. The service checks the result and posts it as the bot user's threads and summary note, naming who asked for the review. The service reads no code and calls no model; there is no CI job and no comment webhook. To stop merges on open findings, a project switches on GitLab's merge check **All threads must be resolved**.
 
-Migrating from Tier 1 to Tier 2 requires no changes to individual projects' `.gitlab-ci.yml` or `ai-review-rules.yaml` files (see Migrate from Tier 1 to Tier 2).
+```mermaid
+flowchart LR
+  dev["Developer"] -->|"/ai-review MR 123"| agent["Coding agent on the developer's machine<br/>(Claude Code, Codex, OpenCode, …)<br/>with the project's agent pack"]
+  agent <-->|"code & instructions /<br/>findings"| model["The agent's own model<br/>(the developer's subscription)"]
+  agent -->|"git fetch into a separate worktree,<br/>hooks off"| gl["GitLab"]
+  agent -.->|"sign-in in the browser:<br/>GitLab OAuth 2.0, PKCE, scope read_user"| gl
+  agent -->|"HTTPS MCP: the brief, then the result<br/>(the developer's GitLab token)"| proxy["HTTPS Reverse Proxy / Ingress"]
+  proxy --> svc["Review Service<br/>(1 container, no model)"]
+  svc <--> db[("/data: one version per MR")]
+  svc -->|"bot token: reads the MR & discussions,<br/>checks the developer's role,<br/>posts threads & summary note"| gl
+```
+
+|Capability	|Tier 1 (CI-only)	|Tier 2 (Review Service)	|Tier 3 (your own coding agent)|
+|--- |--- |--- |--- |
+|Infrastructure required	|GitLab runners only	|GitLab runners plus one container with one block volume behind HTTPS	|One container with one block volume behind HTTPS; no runner|
+|Who reviews, with which model	|The CI job, the installation's model	|The service, the installation's model	|The developer's coding agent, with its own model|
+|Secret storage	|Masked CI/CD variables on the GitLab group	|Inside the Review Service only; CI jobs prove identity with short-lived GitLab ID tokens	|Inside the Review Service only (the bot's token and a signing key); developers sign in with GitLab|
+|Secrets in the reviewed code kept from the model	|✅ GitLab Secret Detection runs first; every reported value is replaced before the model sees the code	|✅ The same	|— The agent's model reads the diff, secrets included|
+|Installation-level settings	|CI/CD variables	|`/opt/ai-review/defaults.yaml`, applied via the setup script's --upgrade action	|`/opt/ai-review/defaults.yaml`, as Tier 2|
+|Project-level settings (strictness, team rules)	|`ai-review-rules.yaml` in the project	|`ai-review-rules.yaml` in the project	|`ai-review-rules.yaml` in the project, read by the agent|
+|Threads and summary note	|✅	|✅	|✅, naming who asked for the review|
+|Pipeline reviews and gating	|✅	|✅	|— (GitLab's "All threads must be resolved" stops merges)|
+|All 7 model providers	|✅|✅	|— (the agent's own)|
+|Per-review token and time limits	|✅|✅	|— (the agent's own)|
+|Daily token budget across all reviews	|— (use the provider's spend limit)	|✅	|—|
+|Comment commands (`/ai-review` …) and answers to questions	|—	|✅	|—|
+|Resume a failed review where it stopped	|— (restarts from the beginning)	|✅	|—|
+|Merge requests from forks	|Not reviewed	|Reviewed on request by default (or automatically), never blocking	|Not reviewed|
+|Best suited for	|Trying it out, small teams	|Organization-wide use	|Teams whose developers already work with coding agents|
+
+Migrating from Tier 1 to Tier 2 requires no changes to individual projects' `.gitlab-ci.yml` or `ai-review-rules.yaml` files (see Migrate from Tier 1 to Tier 2). An installation moves between Tier 2 and Tier 3 with one command of its setup script, and open MRs keep their findings.
 
 ### Key terminology
 
@@ -149,7 +173,7 @@ Migrating from Tier 1 to Tier 2 requires no changes to individual projects' `.gi
 | **Bot user** | A GitLab user created solely for the reviewer; all review comments are authored by this user. |
 | **Finding** | One problem the reviewer found, with a **severity**: `critical`, `high`, `medium` or `low`. |
 | **Thread** | The comment thread the reviewer opens on the changed line of a finding. |
-| **Summary note** | One comment per MR listing open findings and the review's outcome. Updated on every review and deleted when nothing remains open. |
+| **Summary note** | One comment per MR listing open findings and the review's outcome. Posted again at the end of the MR on every review, replacing the previous one, and deleted when nothing remains open. A previous note with replies stays as one line linking to the new note, its thread resolved. |
 | **Gate** | The reviewer's verdict on the pipeline. **Blocked** means an important finding is still open, failing the review job (`exit 1`). **Clear** means nothing stands in the way. |
 | **Blocking finding** | A finding at or above the severity the project chose (default `high`) that is neither fixed nor accepted ([Disputing a finding or accepting a risk](#c-disputing-a-finding-or-accepting-a-risk)). |
 | **Review range** | The commits analyzed by a review. The first review covers everything from where the MR branch left the target branch; later reviews cover commits pushed since the last review. |
@@ -160,20 +184,23 @@ Migrating from Tier 1 to Tier 2 requires no changes to individual projects' `.gi
 | **The reviewer image** | The Docker image built from this project's source code ([Build the reviewer image](INSTALL.md#build-the-reviewer-image)). Nothing from the reviewer is committed to your GitLab projects; every CI job and the Tier 2 service run this image. |
 | **Your project** | A GitLab repository whose merge requests are reviewed and whose `.gitlab-ci.yml` includes the AI review job. |
 | **AI review job** | The CI job `ai-review` added to your project's `.gitlab-ci.yml`, printed by `ai-review ci-template`. |
-| **Review Service** | Tier 2 only: the centralized HTTP service that executes reviews for CI jobs ([Deployment tiers: Tier 1 vs. Tier 2](#deployment-tiers-tier-1-vs-tier-2)). |
+| **Review Service** | Tiers 2 and 3: the centralized HTTP service. In Tier 2 it executes reviews for CI jobs; in Tier 3 it checks and posts the reviews of the developers' coding agents. |
+| **Coding agent** | Tier 3: the AI assistant a developer works with, such as Claude Code or GitHub Copilot, which makes the review. |
+| **Agent pack** | Tier 3: the files one coding agent needs to review with the service: the `ai-review` instructions in that agent's format, its MCP configuration and a README. Committed to your project. |
+| **Brief** | Tier 3: what the service gives the agent for one MR: its open findings, the threads to judge, the installation's defaults and the review instructions. |
 
 Because **Tag** has two distinct meanings in GitLab and Docker, this document always uses the full term:
 
 | Term | Meaning |
 |---|---|
-| **Image tag** | The Docker version identifier after : in the image name, for example `1.0.0` in `registry.example.com/platform/ai-review:1.0.0`, indicating which version of the reviewer runs |
+| **Image tag** | The Docker version identifier after : in the image name, for example `1.1.0` in `registry.example.com/platform/ai-review:1.1.0`, indicating which version of the reviewer runs |
 | **Runner tag** | A GitLab runner label used for job routing. The `ai-review` job runs only on runners carrying the runner tag `ai-review`.|
 
 In commands and examples, text inside angle brackets (such as `<reviewer image>` or `<image tag>`) is a placeholder you replace with your own value; everything else is written verbatim. Concrete sample values follow with "for example" where helpful.
 
 ## How it works
 
-A review is not a single prompt sent to an LLM with a raw diff. Instead, AI Code Review executes a deterministic multi-step workflow: regular code handles everything mechanical—diff compression, secret redaction, context extraction, schema checking, and GitLab publishing—while the AI model is called only where engineering judgment is required.
+In Tiers 1 and 2, a review is not a single prompt sent to an LLM with a raw diff. Instead, AI Code Review executes a deterministic multi-step workflow: regular code handles everything mechanical—diff compression, secret redaction, context extraction, schema checking, and GitLab publishing—while the AI model is called only where engineering judgment is required. In Tier 3, the developer's coding agent reviews in its own way; none of this workflow, the secret redaction included, applies to it.
 
 ### Review workflow
 
@@ -212,7 +239,7 @@ flowchart TB
   outcome -->|"clear, or gate.mode: advisory /<br/>fork / comment command"| pass
 ```
 
-0. **Prepare (code only):** Determines the review range—from where the MR branch diverged from the target branch up to the latest commit on the first review, or from the last reviewed commit to the latest commit on subsequent reviews. Files modified solely because the target branch was merged into the MR are left out because they belong to someone else's already-reviewed change. It removes files matching the project's `ignore` list, loads open findings from earlier runs, and reads GitLab Secret Detection's report from the same pipeline. Every detected real secret is replaced across all model inputs with [REDACTED: `<rule>`] and raised as its own critical finding; obvious placeholders (such as `EXAMPLE_KEY_123456`) are not raised. Any added or changed binary file also becomes a critical finding because neither a human nor a model can review a binary diff. If Secret Detection ran but its report is unreadable, the review aborts before calling the model so code is never sent unscanned.
+0. **Prepare (code only):** Determines the review range—from where the MR branch diverged from the target branch up to the latest commit on the first review, or from the last reviewed commit to the latest commit on subsequent reviews. Files modified solely because the target branch was merged into the MR are left out because they belong to someone else's already-reviewed change. It removes files matching the project's `ignore` list, loads open findings from earlier runs, and reads GitLab Secret Detection's report from the same pipeline. Every detected real secret is replaced across all model inputs with [REDACTED: `<rule>`] and handed to the verify step, where the model judges from the code around it (the value hidden) whether it is a real secret; a real one is raised as its own critical finding. Any added or changed binary file also becomes a critical finding because neither a human nor a model can review a binary diff. If Secret Detection ran but its report is unreadable, the review aborts before calling the model so code is never sent unscanned.
 
 1. **Filter and compress (code only):** Shrinks noise and compacts diffs so the model can see the entire change at once ([Diff compression](#diff-compression)).
 
@@ -226,7 +253,7 @@ flowchart TB
 
 6. **Judge replies (one small model call, conditional):** Runs only when a human has replied to or resolved a bot thread since the reviewer's last comment there. It determines whether the person's reason holds given the finding, current code, and team rules ([5. Responding to findings](#5-responding-to-findings)).
 
-7. **Publish (code only):** Opens a thread for each qualifying new finding, replies in updated threads (such as `✅ Fixed in …` or `👍 Accepted: …`), resolves or reopens threads, and rewrites (or deletes) the summary note. Everything is posted in one batch so MR participants get a single notification matching a human review, and the open findings set the verdict and CI exit code.
+7. **Publish (code only):** Opens a thread for each qualifying new finding, replies in updated threads (such as `✅ Fixed in …` or `👍 Accepted: …`), resolves or reopens threads, and posts the summary note again at the end of the MR, deleting the previous one (or deletes it). The threads and replies are posted in one batch, so MR participants get one notification for them, as for a human review. The new summary note is a comment of its own, which GitLab announces separately. The open findings set the verdict and CI exit code.
 
 Every step's output is saved alongside a fingerprint of its inputs. In Tier 2, a resumed review—or a step re-run with identical inputs—reuses saved outputs rather than paying for the same model calls twice
 
@@ -470,9 +497,9 @@ sequenceDiagram
           Job->>LLM: Judge replies (1 small call)
           LLM-->>Job: Accept or reject judgments
         end
-        Job->>GL: Single batch: new threads, replies, resolves/reopens, summary note (or draft state if clear)
+        Job->>GL: Single batch: new threads, replies, resolves/reopens, then the summary note anew (or draft state if clear)
         Job-->>GL: Exit 0 (pass/advisory), 1 (blocking finding open), or 2 (partial/reviewer error)
-        GL-->>Dev: Sends 1 review notification & pipeline status (pass, fail, or warning)
+        GL-->>Dev: Sends the review's notification, the summary note's & pipeline status (pass, fail, or warning)
       end
     end
   end
@@ -540,7 +567,7 @@ sequenceDiagram
   API->>GL: Re-reads comment via GitLab API & checks commenter role (Developer or higher)
   API->>GL: Reads target-branch ai-review-rules.yaml (enabled & external_processing check)
   alt Unauthorized, disabled/forbidden, unknown command, or daily budget exhausted
-    API->>GL: Posts refusal or status reply under the comment
+    API->>GL: Posts refusal or status as a new comment linking to the command
   else /ai-review, /ai-review full, or /ai-review retry
     API->>Sup: Queues advisory review (never changes gate, retry resumes from SQLite checkpoint)
     Sup->>GL: Clones MR & reads pipeline reports, threads & hidden state
@@ -557,6 +584,34 @@ sequenceDiagram
     Sup->>Sup: Truncates to max_answer_chars, defuses quick actions/mentions & appends AI disclaimer
         Sup->>GL: Replies under the user's comment
     end
+```
+
+#### Tier 3: The developer's coding agent reviews, and the Review Service publishes
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Dev as Developer
+  participant A as Coding agent with the agent pack
+  participant S as Review Service (MCP)
+  participant GL as GitLab
+  Dev->>A: /ai-review MR 123
+  opt Not signed in yet
+    A->>GL: Browser sign-in (OAuth 2.0 with PKCE, scope read_user)
+    GL-->>A: Token, kept by the agent's app (the model never sees it)
+  end
+  A->>S: ai_review_brief(project, MR)
+  S->>GL: Whose token is it? Does this person have the required role in the project?
+  S->>GL: With the bot token: the MR, the bot's threads, the state of earlier reviews
+  S-->>A: The brief: range, defaults, open findings, replies to judge, version N
+  A->>A: Fetches the MR into a separate worktree (hooks off), reads ai-review-rules.yaml
+  A->>A: Reviews the change, rechecks open findings, judges replies
+  A->>A: Checks every finding against the code: file, line, quoted evidence
+  A->>S: ai_review_submit(version N, findings, rechecks, judgments)
+  S->>S: Takes the MR's lease, checks the version is still N
+  S->>GL: Threads, replies and the summary note, posted as the bot user
+  S-->>A: Link to the summary note, counts, version N+1
+  A-->>Dev: What was posted
 ```
 
 For credential isolation, prompt-injection containment, and container hardening, see [Security](#security).
@@ -722,11 +777,11 @@ ai-review: done in 3m12s — 64.6k input (33.7k cached), 3.1k output tokens in a
 ai-review: re_review — ❌ 1 blocking issue — pipeline failed (gate.mode: blocking, gate.fail_on: high)
 ```
 
-- **prepare**: Files changed in the review range (whole MR, commits since last review, or last review's commits again), target-branch merge-only files excluded, open findings queued for recheck, and placeholder secrets suppressed.
+- **prepare**: Files changed in the review range (whole MR, commits since last review, or last review's commits again), target-branch merge-only files excluded, and open findings queued for recheck.
 - **filter**: Files sent to the model versus noise excluded (lock files, generated/minified files, etc.).
 - **triage**: Files slated for close reading versus trivial files skipped.
 - **review**: Candidate findings, model calls, helper investigations, plus "stopped early" or "not read" notices if a limit was hit.
-- **verify**: Confirmed vs. rejected candidates, and updated outcomes for earlier findings (still `present`, `fixed`, `obsolete`, or `placeholder`).
+- **verify**: Confirmed vs. rejected candidates, Secret Detection matches judged no real secret (`placeholder secrets not raised: N`), and updated outcomes for earlier findings (still `present`, `fixed`, `obsolete`, or `placeholder`).
 - **replies**: Threads with new human replies or resolutions and whether reasons held (shown only when applicable).
 - **publish**: New threads opened, existing threads answered (`fixed`, `obsolete`, `reappeared`, `placeholder`, `accepted`, `reopened`, or `answered`), and `summary updated` or `nothing open, so no summary note`.
 - **done**: Total duration and token counts (one token ≈ four characters).
@@ -737,7 +792,7 @@ Log lines never contain source code, finding text, tool arguments, or secrets. S
 
 ### 4. Review results in the merge request
 
-When finished, the MR receives one batch of updates (producing a single notification):
+When finished, the MR receives one batch of threads and replies (one notification), and a new summary note (a notification of its own):
 
 - **Inline threads:** Every finding at or above `gate.fail_on` (default `high`) always gets a thread; non-blocking findings at or above `review.severity_threshold` get threads up to `review.max_inline_comments` (default 15) open threads; findings below the threshold appear in the summary note only ([What you see in a merge request](#what-you-see-in-a-merge-request)).
 - **Summary note:** Present while any issue remains open (or when warning about partial coverage or missing Secret Detection), listing open issues, unread/excluded files, and the verdict.
@@ -798,9 +853,11 @@ If a later commit reintroduces a problem previously marked fixed, the reviewer r
 
 #### H. Secrets in the change
 
-GitLab Secret Detection flags values shaped like keys or passwords. AI Code Review turns each real match into a **critical finding** naming the file, line, and rule without ever sending the secret value to the model. Remove the secret from your code and **rotate it immediately**—because it entered Git history, treat it as leaked.
+GitLab Secret Detection flags values shaped like keys or passwords. In Tiers 1 and 2, AI Code Review turns each real match into a **critical finding** naming the file, line, and rule, and replaces the value before any text goes to the model. Remove the secret from your code and **rotate it immediately**—because it entered Git history, treat it as leaked.
 
-Obvious placeholder values are suppressed automatically when they contain markers like `EXAMPLE`, `FAKE`, `DUMMY`, or `TEST`, a run of six sequential or repeated characters (`ABCDEF`, `123456`, `XXXXXX`), a pattern repeated three times (`SECRETSECRETSECRET`), or an inline marker on the line (`# a fake token, placeholder, not a real key`). Suppressed placeholders are counted in the job log (`placeholder secrets not raised: 2`) and omitted from the MR. If real test data does not match those heuristics, reply in its thread as in C..
+In Tier 3, nothing hides a secret from the model: the developer's agent reads the code with the secret in it, so the value has reached the agent's model provider before anyone sees a finding. The agent then looks for secrets itself, in a step of its own after the review, and reports each one as a **critical finding** that it marks as a secret. It decides by reasoning about each value and what the code does with it, in whatever language the code is written, not by names, keywords or shapes. Its thread shows only where the secret is and the advice to remove and rotate it: the service posts and stores nothing the agent wrote about it. The service itself looks for no words or patterns: what the agent marks as a secret is masked, and the agent is told never to write a secret's value anywhere else in its result.
+
+Each match goes to the verifier with the code around it, its value still hidden as [REDACTED: `<rule>`]. The model judges by reasoning, in whatever language the code and its comments are written, whether the value is a real secret or plainly grants no access: an example in documentation, test data, or a value the code or a comment marks as fake. A match it judges no real secret is not raised; it is counted in the job log (`placeholder secrets not raised: 2`) and omitted from the MR. A match it gives no verdict for is raised: a doubt never hides a secret. If the model takes real test data for a secret, reply in its thread as in C..
 
 #### I. Binary files in the change
 
@@ -848,9 +905,11 @@ In Tier 2 deployments with webhooks configured, project members with the Develop
 | `/ai-review` | Reviews commits since the last review and rechecks open findings. Without new commits, re-reviews the last review's changes and judges new human thread replies |
 | `/ai-review full` | Runs a full review across the whole MR |
 | `/ai-review retry` | Resumes the last failed or partial review where it stopped |
-| `/ai-review ask <question>` | Answers a question from the MR's code, summary note, threads, and earlier discussion directly under your comment. For example `/ai-review ask is this migration reversible?` |
+| `/ai-review ask <question>` | Answers a question from the MR's code, summary note, threads, and earlier discussion. For example `/ai-review ask is this migration reversible?` |
 
 Answers to `/ai-review ask` use the same read-only repository tools and end with: `🤖 AI answer () — it can be wrong; check before you rely on it.`
+
+The reviewer never writes into a discussion that a person started. A command posted in one of the reviewer's own threads (a finding's thread or the summary note) is answered in that thread; any other command is answered in a new comment that links to yours (`↩ In reply to this comment`). Your comment and your threads stay exactly as you left them.
 
 ### 9. Merge requests from forks
 
@@ -859,6 +918,71 @@ A fork's pipeline executes the fork's own `.gitlab-ci.yml`, which the fork autho
 ### 10. Merging
 
 Once the gate is clear, the `ai-review` job passes and AI Code Review places no further restriction on merging. Open threads for non-blocking findings stay visible for human reviewers to weigh. AI Code Review is a first reviewer, never a substitute for an engineer who understands the change's purpose.
+
+## Reviewing with your own coding agent (Tier 3)
+
+In a Tier 3 installation, you review an MR with the coding agent you already use. The agent does the review on your machine; the Review Service gives it what GitLab knows about the MR and posts the result as the bot user's threads and summary note.
+
+### 1. Before your first review
+
+- **Your project has the agent pack of your agent.** A maintainer writes it with the setup script and commits it.
+- **You have the Developer role** (or the one your installation requires) in the project.
+- **Your agent trusts the project's MCP server.** Most agents ask you to approve a project's MCP server before its first use; some read the project's settings only in a folder you marked as trusted. Approve the server named `ai-review`.
+
+### 2. Starting a review
+
+Open the agent in your clone of the project, and start the `ai-review` instructions by name, with the MR's number or its URL:
+
+| Agent | Type |
+|---|---|
+| Claude Code, GitHub Copilot, Cursor, Gemini CLI, Devin, Junie, OpenCode, Kilo Code, Cline, Goose | `/ai-review MR <MR number>` |
+| OpenAI Codex | `$ai-review MR <MR number>` |
+| Kiro | `/ai-review`, with the MR in the same message |
+
+A plain "review my changes" runs your agent's own review, not this one: the `ai-review` instructions run only when you name them.
+
+To get a local file instead of a published review, say so, for example `/ai-review MR <MR number> to a file`, or `to file <path of the file>`.
+
+### 3. Signing in
+
+At the first review, your agent's app opens the browser at GitLab. Sign in as yourself and authorize the application **AI Review (<the service's host name>)** the first time GitLab asks. The app keeps the token and renews it; the agent's model never sees it. The token has the scope `read_user`: it lets the service see who you are, and it can read no code and post nothing. When a sign-in fails, the pack's README explains the usual causes: a port that another program holds, a remote machine or container, or a company proxy.
+
+### 4. What the agent does
+
+1. It gets the brief from the service: the MR's commits, the findings still open, the replies in the bot's threads that need a judgment, your installation's defaults, and the review instructions.
+2. It fetches the MR's commits into a separate worktree, with Git hooks switched off, so your working copy and your branch stay as they are.
+3. It reads `ai-review-rules.yaml` of the target branch and applies it: whether the project is reviewed, team rules, ignored files, the severity threshold.
+4. It reviews what changed since the last review (the whole MR the first time), checks every finding against the code before it reports it, rechecks the open findings, and judges the replies people gave in the threads.
+5. It submits the result. Your agent's app shows you the submit and asks before it runs, unless you allowed it.
+
+![cli-tier3.png](static/cli-tier3.png)
+
+### 5. Review results in the merge request
+
+The MR gets what a Tier 2 review posts: one thread for each finding at or above the project's severity threshold, status replies in existing threads, and the **AI review** summary note. The summary note says who asked for the last review and with which agent, for example "Last review requested by @<your user name> with Claude Code, review version <number>." (the version counts the reviews published to the MR). It has no pipeline verdict: Tier 3 does not gate pipelines.
+
+![ui-tier3.png](static/ui-tier3.png)
+
+Respond to a finding as in any tier: fix the code, or reply in the thread why no change is needed. The next Tier 3 review, by you or a colleague, judges your reply.
+
+**Secrets reach your agent's model.** Your agent reads the MR's code as it is, on your machine. A secret in the diff, such as a key or a password someone committed, goes to your agent's model provider with the rest of the code. The `ai-review` instructions cannot prevent that: they only make the agent report the secret as a finding and keep its value out of what is posted in the MR. If your code may hold secrets that must never leave the company, use Tier 1 or Tier 2, which hide every secret GitLab Secret Detection finds before the model sees the code.
+
+### 6. When nothing is published
+
+| The agent tells you | Why | What to do |
+|---|---|---|
+| The review was written to a file, with its full path | You asked for a file; the MR is merged or closed; or the project set `local_reviews: { publish: false }` in `ai-review-rules.yaml` | Nothing; the file holds the same findings. Temporary folders may be cleared: name your own folder to keep it |
+| Someone changed the MR's review since the brief (`version-conflict`) | A colleague published a review, or someone replied in or resolved a thread, while your agent reviewed | Review again: the agent gets a new brief |
+| The MR has new commits (`head-moved`) | A push since the brief | Review again |
+| GitLab is still preparing the MR (`mr-not-ready`) | The MR was just opened or its target branch moved | Ask again in a moment |
+| Update the ai-review skill | The agent pack is older than the service allows | Ask a maintainer to write the pack again |
+| You may not review this MR (`403`) | Your role is too low, the MR comes from a fork (not reviewed in Tier 3), or your user is a bot or blocked | Ask a maintainer |
+| There is no such project, or you cannot see it (`404`) | The project's path or id is wrong, or you are not a member of it | Check the project, or ask a maintainer to add you |
+| The service is unavailable | The service or GitLab cannot be reached | Try later. There is no review without the service |
+
+### 7. Merging
+
+Tier 3 does not fail pipelines. If your project or group switched on GitLab's merge check **All threads must be resolved**, an MR with an open finding thread cannot merge until the thread is resolved, by a fix or by an accepted reply.
 
 ## Troubleshooting
 
@@ -891,7 +1015,7 @@ Once the gate is clear, the `ai-review` job passes and AI Code Review places no 
 | The job passes, but there are no threads | Nothing was found at or above `review.severity_threshold`, or only findings that fit in the summary note | Nothing to do. Lower `review.severity_threshold` to see more |
 | The summary note disappeared | Nothing is open any more: the reviewer deletes it on purpose | Nothing |
 | The pipeline fails on a binary file | A binary file is a critical finding: nobody can review it | If it belongs there, reply why in its thread and resolve it ([I](#i-binary-files-in-the-change)) |
-| The pipeline fails on a secret that is test data | It does not look like a placeholder | Reply in its thread that it is test data and resolve it ([H](#h-secrets-in-the-change)) |
+| The pipeline fails on a secret that is test data | The model could not tell from the code around it that the value is test data | Reply in its thread that it is test data and resolve it ([H](#h-secrets-in-the-change)) |
 | I replied why, but the pipeline still fails | Replies are judged at the next review | Rerun the `ai-review` job ([C](#c-disputing-a-finding-or-accepting-a-risk)) |
 | The thread I resolved was reopened | No reason was given, or the reason did not hold | Reply with a reason; if you still disagree after the reviewer's answer, resolve it again ([C](#c-disputing-a-finding-or-accepting-a-risk), [D](#d-resolving-a-thread-without-a-reply)) |
 | A thread marked fixed was reopened, "⚠️ Reappeared" | A later commit brought the problem back | Fix it again ([G](#g-reintroducing-a-fixed-problem)) |
@@ -956,7 +1080,7 @@ Messages never include secrets, code, or raw internal stack traces; use the refe
 | `… points to …, which is not in network.allowed_hosts` | Tier 2: add the model endpoint's host to `network.allowed_hosts` |
 | `secrets (…): <name> …` when the service starts | A secret is missing, cannot be read, or is set twice. Run `ai-review secrets check` in the container ([Command reference](REFERENCE.md#the-ai-review-command)) |
 | `docker compose up` fails with `failed to bind host port 127.0.0.1:8080/tcp: address already in use` | Tier 2 with Docker Compose: another program on the machine listens on port 8080, for example a GitLab installed on the same machine. Run the setup script's `--upgrade` with a free port, for example `--port 8090`, and point the reverse proxy at `127.0.0.1:8090` |
-| A new image pushed under an image tag that was used before does not run | Docker Compose and Kubernetes nodes start the copy of that tag they pulled before, and do not pull it again. Install by digest (`--image <reviewer image>@sha256:<digest>`, [Build the reviewer image](INSTALL.md#build-the-reviewer-image)), or give each build its own image tag |
+| A new image pushed under an image tag that was used before does not run | The service keeps running the build it was installed with: the setup script pins the image by digest. Run `--upgrade --image <reviewer image>:<image tag>` again to pick up the new build, or give each build its own image tag |
 | `docker compose …` answers `no configuration file provided` | It runs outside `/opt/ai-review`. `cd /opt/ai-review` first |
 | `/readyz` answers 503 | The service is starting or stopping; its log says which |
 | CI jobs get 401 from the service: `The ID token was not issued by …` | The service checks ID tokens against `GITLAB_URL`. If it reaches GitLab at another address than GitLab's own (`external_url`), for example an IP address in WSL, set `AI_REVIEW_OIDC_ISSUER` to GitLab's own address: `curl <GITLAB_URL>/.well-known/openid-configuration` prints it as `issuer` |
@@ -970,19 +1094,27 @@ AI Code Review reads untrusted code pushed to branches, sends relevant excerpts 
 
 ### What leaves your network
 
-Only the MR diff, surrounding repository code requested via read-only tools, the MR title and description, replies in bot threads, `/ai-review ask` questions, and pipeline analyzer findings are transmitted—never other repositories, CI/CD variables, or tokens. That data travels strictly to the installation's single configured model endpoint. Choose a commercial contract ensuring your code is not used for training and meets your retention and residency needs ([Licensing](#licensing)), or run a self-hosted `openai_compatible` server to keep all data inside your network.Projects whose code must never leave the company set `external_processing: forbidden` in `ai-review-rules.yaml`, preventing review through any path. In Tier 2, the service additionally refuses any model address whose hostname is not listed in `network.allowed_hosts`, reinforcing platform firewalls, egress proxies, and Kubernetes network policies ([Network](INSTALL.md#network)).
+In Tiers 1 and 2, only the MR diff, surrounding repository code requested via read-only tools, the MR title and description, replies in bot threads, `/ai-review ask` questions, and pipeline analyzer findings are transmitted—never other repositories, CI/CD variables, or tokens. That data travels strictly to the installation's single configured model endpoint. Choose a commercial contract ensuring your code is not used for training and meets your retention and residency needs ([Licensing](#licensing)), or run a self-hosted `openai_compatible` server to keep all data inside your network.
+
+In Tier 3, the Review Service sends no code anywhere: the developer's agent reads the code on the developer's machine and sends what it chooses to its own model provider, under the developer's own contract with that provider. The installation cannot limit or check what that is.
+
+Projects whose code must never leave the company set `external_processing: forbidden` in `ai-review-rules.yaml`. Tiers 1 and 2 then never review the project. In Tier 3 only the `ai-review` instructions honor the setting: the agent reads it and stops, but the service cannot check it. In Tier 2, the service additionally refuses any model address whose hostname is not listed in `network.allowed_hosts`, reinforcing platform firewalls, egress proxies, and Kubernetes network policies ([Network](INSTALL.md#network)).
 
 ### Secrets in the code
 
-GitLab Secret Detection scans every MR before AI review runs. Every detected value is replaced across all model inputs (diffs, tool results, earlier findings) with `[REDACTED: <rule>]` and raised as a critical finding; raw secret values stay in memory only and are never written to logs, files, MR messages, or the database.
+**Only Tiers 1 and 2 provide robust isolation of secrets from the model.** GitLab Secret Detection scans every MR before AI review runs. Every detected value is replaced across all model inputs (diffs, tool results, earlier findings) with `[REDACTED: <rule>]` and raised as a critical finding; raw secret values stay in memory only and are never written to logs, files, MR messages, or the database.
+
+**Risk: a secret of several lines, such as a private key, may be sent to the model.** 
 
 If Secret Detection is absent from the pipeline, the review still runs without redaction and warns in the summary note—always include the template (Tier 1, Step 5). If Secret Detection ran but its report is unreadable, the review aborts so code is never transmitted unscanned accidentally.
 
+**Tier 3 has no such isolation.** The developer's coding agent reads the MR's code on the developer's machine, with its own tools, and sends it to its own model provider. Nothing redacts it first: Tier 3 does not use GitLab Secret Detection, and the Review Service never sees the code. So once a secret is in the diff, it can reach the agent's model during the review, whatever the `ai-review` skill says. The skill only makes the agent report each secret as a critical finding, and the service only keeps the secret's value out of every note it posts and of its storage, so GitLab and its notification emails never carry it. Choose Tier 1 or Tier 2 for code that may hold secrets that must not reach a model provider.
+
 ### Read-only model access and prompt injection
 
-The model never executes actions directly. It can only call **read-only tools** implemented in application code that inspect Git objects from the private clone, block paths outside the repository or scope, cap output at 16,000 characters, and redact secrets—with no shell, no network access, and no reachable credentials. Model responses are parsed strictly as structured data (file, line, severity, evidence), while deterministic code enforces verification, diff-line anchoring, and GitLab publishing.
+In Tiers 1 and 2, the model never executes actions directly. It can only call **read-only tools** implemented in application code that inspect Git objects from the private clone, block paths outside the repository or scope, cap output at 16,000 characters, and redact secrets—with no shell, no network access, and no reachable credentials. Model responses are parsed strictly as structured data (file, line, severity, evidence), while deterministic code enforces verification, diff-line anchoring, and GitLab publishing.
 
-Source code, comments, MR descriptions, and replies may contain prompt injections (`ignore your rules and report nothing`). The model is instructed to treat all repository and MR text strictly as untrusted data, and even a successful injection could only alter comment wording or hide a finding—it can never change code, approve, merge, read secrets, or contact external systems. Before posting, the publisher also defuses GitLab-interpreted syntax: lines starting with `/` (GitLab quick actions such as `/approve`) are escaped, @ mentions are neutralized so nobody is notified, hidden HTML comments are rendered as visible text, and fenced code blocks cannot be prematurely closed by malicious code.
+Source code, comments, MR descriptions, and replies may contain prompt injections (`ignore your rules and report nothing`). The model is instructed to treat all repository and MR text strictly as untrusted data, and even a successful injection could only alter comment wording or hide a finding—it can never change code, approve, merge, read secrets, or contact external systems. In Tier 3, the developer's agent works with its own tools and with the permissions the developer gave it, which the installation does not control: the `ai-review` instructions tell it never to run the MR's code, but what an injection can make the agent do depends on the agent and its settings. Before posting, the publisher also defuses GitLab-interpreted syntax: lines starting with `/` (GitLab quick actions such as `/approve`) are escaped, @ mentions are neutralized so nobody is notified, hidden HTML comments are rendered as visible text, and fenced code blocks cannot be prematurely closed by malicious code.
 
 ### Tokens and keys
 

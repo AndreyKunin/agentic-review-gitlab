@@ -489,3 +489,31 @@ def test_a_thread_the_state_does_not_know_is_adopted() -> None:
     assert plan(state_of(), [accepted]).findings[FindingId(A.id)].state is FindingState.ACCEPTED
     no_details = thread(B)  # an old thread without details: nothing to adopt
     assert FindingId(B.id) not in plan(state_of(), [no_details]).findings
+
+
+# ── Tier 3: no limit on threads (design §4.11; plan T9) ───────────────────────
+
+NO_LIMIT = ThreadRules(
+    severity_threshold=Severity.HIGH, fail_on=Severity.CRITICAL, max_inline_comments=None, focus=("security",)
+)
+
+
+def test_u_t3_thr_01_without_a_limit_every_finding_at_or_above_the_threshold_gets_a_thread() -> None:
+    many = [finding(n, "high") for n in range(1, 41)]
+    result = plan(confirmed=many, rules=NO_LIMIT)
+    assert len(result.new_threads) == 40
+    assert all(f.has_thread for f in result.findings.values())
+
+
+def test_u_t3_thr_02_with_a_limit_nothing_changed() -> None:
+    many = [finding(n, "high") for n in range(1, 41)]
+    limited = plan(confirmed=many)  # max_inline_comments 15
+    assert len(limited.new_threads) == 15
+    assert sum(not f.has_thread for f in limited.findings.values()) == 25
+
+
+def test_u_t3_thr_03_below_the_threshold_a_summary_row_with_or_without_a_limit() -> None:
+    for rules in (RULES, NO_LIMIT):
+        result = plan(confirmed=[A, C], rules=rules)
+        assert [f.id for f in result.new_threads] == [A.id]
+        assert not result.findings[FindingId(C.id)].has_thread

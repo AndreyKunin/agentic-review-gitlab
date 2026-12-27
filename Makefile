@@ -31,10 +31,12 @@ endif
 IMAGE = $(call require,IMAGE_NAME IMAGE_TAG)$(IMAGE_NAME):$(IMAGE_TAG)
 REGISTRY_IMAGE = $(call require,IMAGE_REGISTRY)$(IMAGE_REGISTRY)/$(IMAGE)
 DEPLOYED = $(or $(DEPLOY_IMAGE),$(if $(IMAGE_REGISTRY),$(REGISTRY_IMAGE),$(IMAGE)))
-# Tier 2: the setup script of SETUP (compose, k8s or aws), with SETUP_ARGS; secrets never pass through make
+# The setup script of SETUP (compose, k8s or aws), with SETUP_ARGS; secrets never pass through make. TIER (2 or 3)
+# is passed as --tier when set: unset, the script keeps the installed tier (Tier 2 at a first install)
 SETUP_SCRIPT = $(call require,SETUP)$(IN_LINUX) sh deploy/setup/setup-$(SETUP).sh
+SETUP_TIER = $(if $(TIER), --tier $(TIER))
 
-.PHONY: help sync lint format test-unit test-functional test-env-check test-integration test-all test-live openapi image image-scan image-push image-ci service-install service-upgrade service-uninstall
+.PHONY: help sync lint format test-unit test-functional test-env-check test-integration test-all test-live openapi image image-scan image-push image-ci service-install service-upgrade service-uninstall service-verify agent-pack
 
 help:
 	@echo sync              install the locked dependencies into .venv
@@ -51,9 +53,11 @@ help:
 	@echo image-scan        scan that image with Trivy - fails on a fixable HIGH or CRITICAL vulnerability
 	@echo image-push        tag the image into IMAGE_REGISTRY and push it - after docker login
 	@echo image-ci          CI only: build without a Docker daemon - BuildKit - and scan, into image.tar
-	@echo service-install   Tier 2: install the service with deploy/setup/setup-SETUP.sh SETUP_ARGS
-	@echo service-upgrade   Tier 2: apply a changed image, /opt/ai-review/defaults.yaml, env or secrets, then restart
-	@echo service-uninstall Tier 2: remove the service - its data and /opt/ai-review/defaults.yaml are kept
+	@echo service-install   install the service, Tier TIER - default 2 - with deploy/setup/setup-SETUP.sh SETUP_ARGS
+	@echo service-upgrade   apply a changed image, /opt/ai-review/defaults.yaml, env or secrets - or move to Tier TIER
+	@echo service-uninstall remove the service - its data and /opt/ai-review/defaults.yaml are kept
+	@echo service-verify    check that the service answers at its address - Tier 3: and where the agents sign in
+	@echo agent-pack        Tier 3: write the pack of AGENT into the project folder PACK_PROJECT - AGENT=list: the agents
 
 sync:
 	$(UV) sync --locked
@@ -107,13 +111,20 @@ image-push:
 image-ci:
 	$(call require,TRIVY_IMAGE)sh ci/image-ci.sh $(IMAGE) $(TRIVY_IMAGE)
 
-# Tier 2 (INSTALL.md "Install Tier 2"): the image is the deployed one; the scripts ask for secrets or read them from
-# the environment
+# Tiers 2 and 3 (INSTALL.md "Install Tier 2", "Install Tier 3"): the image is the deployed one; the scripts ask for
+# secrets or read them from the environment
 service-install:
-	$(SETUP_SCRIPT) --install --image $(DEPLOYED) $(SETUP_ARGS)
+	$(SETUP_SCRIPT) --install$(SETUP_TIER) --image $(DEPLOYED) $(SETUP_ARGS)
 
 service-upgrade:
-	$(SETUP_SCRIPT) --upgrade --image $(DEPLOYED) $(SETUP_ARGS)
+	$(SETUP_SCRIPT) --upgrade$(SETUP_TIER) --image $(DEPLOYED) $(SETUP_ARGS)
 
 service-uninstall:
 	$(SETUP_SCRIPT) --uninstall
+
+service-verify:
+	$(SETUP_SCRIPT) --verify
+
+# Tier 3: AGENT (agent-pack list names them), PACK_PROJECT (a Linux path), PACK_ARGS (--approval, --private-network)
+agent-pack:
+	$(SETUP_SCRIPT) --agent-pack $(call require,AGENT)$(AGENT)$(if $(PACK_PROJECT), --project $(PACK_PROJECT))$(if $(PACK_ARGS), $(PACK_ARGS))

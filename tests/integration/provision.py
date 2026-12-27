@@ -13,7 +13,11 @@
 - a group runner (tag ``ai-review``) for the cluster's runner chart;
 - the group CI/CD variables of each tier;
 - GitLab's "allow requests to the local network from webhooks and integrations", which the webhooks to the
-  cluster need (the value before is kept and restored by ``remove``).
+  cluster need (the value before is kept and restored by ``remove``);
+- Tier 3 (test plan §5.3): ``<group>/tier3`` with the monorepo sample; a user ``review-it-out``, who is
+  in no group; an instance-wide, non-confidential OAuth application with the scope ``read_user`` and the
+  callback ``http://127.0.0.1/callback``; the Tier 3 service's ``local-defaults.yaml`` and secrets
+  (``service-local.env``). The users' passwords are kept in the state, for the scripted browser sign-in.
 
 ``python -m tests.integration.provision remove`` — deletes what ``create`` made and restores the setting.
 
@@ -39,7 +43,7 @@ import yaml
 
 from ai_review.cli import ci_template_text
 from tests.fixtures.samples import build_samples
-from tests.unit.config.helpers import defaults_data
+from tests.unit.config.helpers import defaults_data, local_defaults_data
 
 ROOT_TOKEN_FILE = Path("/secrets/gitlab-root-token")
 SAMPLES = ("sample-monorepo", "sample-small", "sample-forbidden")
@@ -51,6 +55,9 @@ MODEL = "qwen"
 LOCAL_REQUESTS = "allow_local_requests_from_web_hooks_and_services"
 # GitLab reserves user names starting with "ai-" for its own AI accounts (checked 2026-12-05 on 19.6.2)
 USER_PREFIX = "review-it"
+ROLES = ("bot", "dev", "ops", "out")  # out: a member of nothing (Tier 3, I-T3-03)
+OAUTH_CALLBACK = "http://127.0.0.1/callback"  # the scripted sign-in's; any port on 127.0.0.1 (design §5.9)
+LOCAL_SERVICE_HOST = "ai-review-local.it"  # the Tier 3 service's host name on the cluster's ingress
 
 
 class Settings:
@@ -109,12 +116,20 @@ class GitLab:
             time.sleep(3)
 
 
-def _user(gl: GitLab, username: str) -> dict[str, Any]:
+def _user(gl: GitLab, username: str, known: str | None) -> tuple[dict[str, Any], str]:
+    """The user and its password. A password is set only when the user is created: checked on 19.6.2, a
+    password the administrator sets at creation needs no change at sign-in, but one the administrator changes
+    later is expired at once ("Your password expired"), which also stops its tokens. So an existing user keeps
+    the password the run's state knows; one whose password is unknown is created again."""
     found = gl.find_one("/users", "username", username, username=username)
+    if found is not None and found.get("state") != "blocked" and known:
+        return found, known
     if found is not None and found.get("state") != "blocked":
-        return found
+        gl.call("DELETE", f"/users/{found['id']}", params={"hard_delete": "true"}, ok=(204, 404))
+        found = gl.find_one("/users", "username", username, username=username) or found
     if found is not None:  # blocked: a deletion GitLab has not finished (minutes, in the background)
         gl.wait_gone(f"/users/{found['id']}", f"user {username}", timeout=900)
+    password = secrets.token_urlsafe(24)
     created: dict[str, Any] = gl.call(
         "POST",
         "/users",
@@ -122,11 +137,11 @@ def _user(gl: GitLab, username: str) -> dict[str, Any]:
             "username": username,
             "name": username,
             "email": f"{username}@example.invalid",
-            "password": secrets.token_urlsafe(24),
+            "password": password,
             "skip_confirmation": True,
         },
     )
-    return created
+    return created, password
 
 
 def _token(gl: GitLab, user_id: int) -> str:
@@ -283,16 +298,17 @@ def create(settings: Settings, repo: Path) -> None:
     settings.save(state)
 
     users = {}
-    for role in ("bot", "dev", "ops"):
+    for role in ROLES:
         username = f"{USER_PREFIX}-{role}"
-        user = _user(gl, username)
-        users[role] = {"id": user["id"], "username": username, "token": _token(gl, user["id"])}
+        user, password = _user(gl, username, (state.get("users") or {}).get(role, {}).get("password"))
+        token = _token(gl, user["id"])
+        users[role] = {"id": user["id"], "username": username, "token": token, "password": password}
     state["users"] = users
     settings.save(state)
 
     top = _group(gl, settings.group)
     groups = {"top": top["id"]}
-    for name in (*TIERS, "platform"):
+    for name in (*TIERS, "tier3", "platform"):
         groups[name] = _group(gl, f"{settings.group}/{name}", top["id"])["id"]
     state["groups"] = groups
     _member(gl, top["id"], users["bot"]["id"], DEVELOPER)
@@ -317,6 +333,10 @@ def create(settings: Settings, repo: Path) -> None:
                 project = _project(gl, groups[tier], full, ci_config_path=ci_config)
                 _push(settings, users["ops"]["token"], bare[name], full)
                 projects[tier][name] = project["id"]
+        full = f"{settings.group}/tier3/sample-monorepo"  # Tier 3: no pipeline, no CI variables
+        project = _project(gl, groups["tier3"], full)
+        _push(settings, users["ops"]["token"], bare["sample-monorepo"], full)
+        projects["tier3"] = {"sample-monorepo": project["id"]}
     state["projects"] = projects
 
     defaults = defaults_file()
@@ -340,7 +360,48 @@ def create(settings: Settings, repo: Path) -> None:
         f"GITLAB_API_TOKEN={users['bot']['token']}\nGITLAB_WEBHOOK_SECRET={hook_secret}\n".encode(),
     )
     settings.save(state)
-    print(f"GitLab ready: group {settings.group}, {len(SAMPLES) * len(TIERS)} sample projects, runner")
+    _tier3(gl, settings, state)
+    print(f"GitLab ready: group {settings.group}, {len(SAMPLES) * len(TIERS) + 1} sample projects, runner")
+
+
+def _tier3(gl: GitLab, settings: Settings, state: dict[str, Any]) -> None:
+    """The OAuth application and the Tier 3 service's settings and secrets (test plan §5.3)."""
+    names = {"oauth": f"ai-review-it-{settings.group}", "oauth_other": f"other-it-{settings.group}"}
+    for (
+        key,
+        name,
+    ) in names.items():  # "other": a second application, whose tokens the service refuses (I-T3-02)
+        listed = gl.call("GET", "/applications") or []
+        application = next((a for a in listed if a["application_name"] == name), None)
+        if application is None:
+            application = gl.call(
+                "POST",
+                "/applications",
+                data={
+                    "name": name,
+                    "redirect_uri": OAUTH_CALLBACK,
+                    "scopes": "read_user",
+                    "confidential": "false",
+                },
+            )
+        state[key] = {"id": application["id"], "client_id": application["application_id"]}
+    client_id = state["oauth"]["client_id"]
+    data = local_defaults_data()
+    data["local_reviews"]["mcp"]["gitlab_client_id"] = client_id
+    data["local_reviews"]["mcp"]["gitlab_public_url"] = settings.gitlab
+    data["local_reviews"]["per_person_per_hour"] = 1000
+    data["local_reviews"]["lease_timeout_seconds"] = 5  # I-T3-09: a killed publish is taken over soon
+    _private_write(settings.state / "local-defaults.yaml", yaml.safe_dump(data, sort_keys=False).encode())
+    key = state.get("signing_key") or secrets.token_urlsafe(48)
+    state["signing_key"] = key
+    _private_write(
+        settings.state / "service-local.env",
+        (
+            f"GITLAB_API_TOKEN={state['users']['bot']['token']}\nAI_REVIEW_SIGNING_KEY={key}\n"
+            "AI_REVIEW_ALLOW_PLAIN_HTTP=1\n"  # the cluster's ingress is plain HTTP: tests only (design §5.9)
+        ).encode(),
+    )
+    settings.save(state)
 
 
 def _remove_group(gl: GitLab, full_path: str) -> None:
@@ -371,8 +432,13 @@ def remove(settings: Settings) -> None:
     if state.get("runner_id"):
         gl.call("DELETE", f"/runners/{state['runner_id']}", ok=(204, 404))
     _remove_group(gl, settings.group)
+    for key in ("oauth", "oauth_other"):
+        if state.get(key):
+            gl.call("DELETE", f"/applications/{state[key]['id']}", ok=(204, 404))
+            if any(a["id"] == state[key]["id"] for a in gl.call("GET", "/applications") or []):
+                raise SystemExit("an OAuth application is still listed after its deletion")
     deleted = []
-    for role in ("bot", "dev", "ops"):
+    for role in ROLES:
         user = gl.find_one("/users", "username", f"{USER_PREFIX}-{role}", username=f"{USER_PREFIX}-{role}")
         if user is not None:
             gl.call("DELETE", f"/users/{user['id']}", params={"hard_delete": "true"}, ok=(204, 404))
@@ -383,7 +449,14 @@ def remove(settings: Settings) -> None:
         gl.wait_gone(f"/users/{user['id']}", f"user {user['username']}", timeout=900)
     if LOCAL_REQUESTS in state:
         gl.call("PUT", "/application/settings", json={LOCAL_REQUESTS: state[LOCAL_REQUESTS]})
-    for name in ("state.json", "runner-token", "service.env", "defaults.yaml"):
+    for name in (
+        "state.json",
+        "runner-token",
+        "service.env",
+        "defaults.yaml",
+        "local-defaults.yaml",
+        "service-local.env",
+    ):
         (settings.state / name).unlink(missing_ok=True)
     print(f"GitLab cleaned: group {settings.group}, its users and runner removed; settings restored")
 

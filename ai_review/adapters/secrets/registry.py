@@ -17,7 +17,13 @@ from pathlib import Path
 
 import httpx
 
-from ai_review.adapters.config.schema import DefaultsFile, SecretsSettings, model_environment_names
+from ai_review.adapters.config.schema import (
+    DefaultsFile,
+    Installation,
+    LocalDefaultsFile,
+    SecretsSettings,
+    model_environment_names,
+)
 from ai_review.adapters.secrets.aws import AwsSecretProvider
 from ai_review.adapters.secrets.environment import EnvironmentSecretProvider
 from ai_review.adapters.secrets.kubernetes import KubernetesSecretProvider
@@ -27,12 +33,15 @@ from ai_review.ports.secrets import SecretProblem, SecretProvider, SecretsUnavai
 
 GITLAB_SECRETS_REQUIRED = ("GITLAB_API_TOKEN", "GITLAB_WEBHOOK_SECRET")
 GITLAB_SECRETS_OPTIONAL = ("GITLAB_READ_TOKEN",)
+LOCAL_SECRETS_REQUIRED = ("GITLAB_API_TOKEN", "AI_REVIEW_SIGNING_KEY")  # Tier 3: no webhooks, clones or model
 ATTEMPTS = 3
 RETRY_DELAYS_S = (3.0, 6.0)  # about 10 s in all before the service gives up
 
 
-def secret_names(defaults: DefaultsFile) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """(required, optional) secret names of the Tier 2 service."""
+def secret_names(defaults: Installation) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(required, optional) secret names of the service: Tier 2, or Tier 3 (design §2.1)."""
+    if isinstance(defaults, LocalDefaultsFile):
+        return LOCAL_SECRETS_REQUIRED, ()
     required = list(GITLAB_SECRETS_REQUIRED)
     optional = list(GITLAB_SECRETS_OPTIONAL)
     for setting, name, needed, _ in model_environment_names(defaults.model):
@@ -93,7 +102,7 @@ def create(
 
 
 async def load_service_secrets(
-    defaults: DefaultsFile,
+    defaults: Installation,
     environ: Mapping[str, str],
     *,
     provider: SecretProvider | None = None,

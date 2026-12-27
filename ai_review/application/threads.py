@@ -61,7 +61,7 @@ ASKED_MARKER = "<!-- ai-review:asked -->"  # the reviewer asked why a thread was
 class ThreadRules:
     severity_threshold: Severity  # review.severity_threshold: below it, a summary row only
     fail_on: Severity  # gate.fail_on: at or above it, a finding blocks and always gets a thread
-    max_inline_comments: int  # review.max_inline_comments
+    max_inline_comments: int | None  # review.max_inline_comments; None: no limit (Tier 3, design §4.11)
     focus: tuple[str, ...]  # review.focus: category order for ties
 
 
@@ -292,8 +292,11 @@ def plan_threads(
         ),
         key=lambda f: selection_key(f, rules.focus),
     )
-    places = max(0, rules.max_inline_comments - open_threads - len(blocking))
-    threaded = [*blocking, *others[:places]]
+    if rules.max_inline_comments is None:
+        threaded = [*blocking, *others]
+    else:
+        places = max(0, rules.max_inline_comments - open_threads - len(blocking))
+        threaded = [*blocking, *others[:places]]
     with_thread = {f.id for f in threaded}
     for finding, change in needing:
         finding_id = FindingId(finding.id)

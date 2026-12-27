@@ -287,7 +287,7 @@ ANSWER_RULE = {
 }
 
 
-def test_f_cmd_04_a_question_is_answered_in_its_thread(service: Harness) -> None:
+def test_f_cmd_04_a_question_is_answered_in_a_note_of_its_own(service: Harness) -> None:
     service.scenario({"rules": [ANSWER_RULE]})
     mr = service.mr()
     service.hook(mr)
@@ -298,8 +298,8 @@ def test_f_cmd_04_a_question_is_answered_in_its_thread(service: Harness) -> None
         reply["body"].startswith(ANSWER)
         and f"<!-- ai-review:reply {delivered['note_id']} -->" in reply["body"]
     )
-    thread = next(d for d in service.inspect(mr)["discussions"] if d["id"] == delivered["discussion_id"])
-    assert thread["resolved"]  # the thread the reply made does not hold the merge back
+    asked_in = next(d for d in service.inspect(mr)["discussions"] if d["id"] == delivered["discussion_id"])
+    assert len(asked_in["notes"]) == 1  # the person's comment is left as it was (user decision 2026-12-20)
     asked = [r for r in service.llm_requests() if "Review step: answer" in json.dumps(r)]
     assert asked and "is the SQL in db.py safe?" in json.dumps(asked[0])
     assert service.reviews(mr) == []  # a question is not a review

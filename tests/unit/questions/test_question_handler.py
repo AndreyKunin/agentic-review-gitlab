@@ -19,8 +19,6 @@ from ai_review.application.question_handler import (
 from ai_review.domain.review_state import StateBlockMissing
 from ai_review.ports.config import ComponentSpec
 from ai_review.ports.gitlab import (
-    GitLabError,
-    GitLabErrorKind,
     GitLabUser,
     MrDiscussion,
     MrNote,
@@ -148,6 +146,8 @@ def test_the_conversation_holds_the_summary_threads_earlier_questions_and_this_t
             "f", note(2, "SQL injection\n\n<!-- ai-review:finding F-0000aaaa -->", by=BOT), note(3, "Fixed?")
         ),
         discussion("q", note(10, "/ai-review ask why?"), note(11, f"Because.\n\n{reply_marker(10)}", by=BOT)),
+        discussion("q2", note(12, "/ai-review ask and how?"), individual=True),  # answered in its own note
+        discussion("a2", note(13, f"Like this.\n\n<sub>↩ link</sub>\n\n{reply_marker(12)}", by=BOT)),
         discussion("p", note(20, "A person's remark")),
         discussion("own", note(30, "Is this safe?", by="maintainer"), question),
         discussion("sys", note(50, "added 1 commit", system=True)),
@@ -159,9 +159,29 @@ def test_the_conversation_holds_the_summary_threads_earlier_questions_and_this_t
     assert (
         "## Earlier questions and answers\n**@dev:** /ai-review ask why?\n**AI reviewer:** Because." in text
     )
+    assert "**@dev:** /ai-review ask and how?\n**AI reviewer:** Like this." in text
     assert "## The thread this question is in\n**@maintainer:** Is this safe?" in text
     assert "<!--" not in text and "A person's remark" not in text and "added 1 commit" not in text
     assert "is the fix enough?" not in text  # the question itself comes separately
+
+
+def test_a_follow_up_in_a_persons_thread_sees_the_answer_to_the_question_before() -> None:
+    """The review of the Tier 3 MR, 2026-12-25: since 2026-12-20 a question in a person's thread is answered
+    in a note of its own, outside the thread, so a follow-up there ("why?") lost the earlier answer."""
+    first = note(31, "/ai-review ask is this reversible?", by="maintainer")
+    question = note(40, "/ai-review ask why?", by="maintainer")
+    discussions = [
+        discussion("own", note(30, "Is this safe?"), first, question),
+        discussion(
+            "a", note(32, f"Yes, by the down migration.\n\n<sub>↩ link</sub>\n\n{reply_marker(31)}", by=BOT)
+        ),
+    ]
+    text = conversation(SNAPSHOT, None, discussions, BOT, question, **LIMITS)
+    assert (
+        "## The thread this question is in\n**@dev:** Is this safe?\n"
+        "**@maintainer:** /ai-review ask is this reversible?\n**AI reviewer:** Yes, by the down migration."
+    ) in text
+    assert "## Earlier questions and answers" not in text  # the answer is shown once, in its thread
 
 
 def test_without_a_review_the_conversation_says_so() -> None:
@@ -220,16 +240,19 @@ def test_without_a_component_map_only_the_changed_files_are_in_scope() -> None:
 
 
 class Replies:
-    """GitLab's side of ``post_reply``: discussions to read, replies and resolutions it is asked for."""
+    """GitLab's side of ``post_reply``: discussions to read, and the notes it is asked to post."""
 
-    def __init__(self, *discussions: MrDiscussion, resolve_fails: bool = False) -> None:
+    def __init__(self, *discussions: MrDiscussion) -> None:
         self.discussions = list(discussions)
-        self.posted: list[tuple[str, str]] = []
+        self.posted: list[tuple[str, str]] = []  # replies in a discussion
+        self.notes: list[str] = []  # new notes of the MR
         self.resolved: list[str] = []
-        self.resolve_fails = resolve_fails
 
     async def bot(self) -> GitLabUser:
         return GitLabUser(id=1, username=BOT)
+
+    async def get_merge_request(self, mr: MrRef) -> MrSnapshot:
+        return SNAPSHOT
 
     async def list_discussions(self, mr: MrRef) -> list[MrDiscussion]:
         return self.discussions
@@ -238,41 +261,58 @@ class Replies:
         self.posted.append((discussion_id, body_md))
         return NoteRef(note_id=100 + len(self.posted), discussion_id=discussion_id)
 
+    async def create_note(self, mr: MrRef, body_md: str) -> NoteRef:
+        self.notes.append(body_md)
+        return NoteRef(note_id=200 + len(self.notes))
+
     async def resolve_discussion(self, mr: MrRef, discussion_id: str) -> None:
-        if self.resolve_fails:
-            raise GitLabError(GitLabErrorKind.UNAVAILABLE)
         self.resolved.append(discussion_id)
 
 
-async def test_a_reply_to_a_plain_comment_resolves_the_thread_it_makes() -> None:
+LINK = f"<sub>↩ In reply to [this comment]({SNAPSHOT.web_url}#note_5).</sub>"
+
+
+async def test_a_plain_comment_is_answered_in_a_new_note_that_links_to_it() -> None:
+    """User decision 2026-12-20: the reviewer never writes into a discussion a person started."""
     gitlab = Replies(discussion("d", note(5, "/ai-review ask x"), individual=True))
     posted = await post_reply(gitlab, MR, "d", 5, "Answer")  # type: ignore[arg-type]
-    assert posted == NoteRef(note_id=101, discussion_id="d")
-    assert gitlab.posted == [("d", f"Answer\n\n{reply_marker(5)}")] and gitlab.resolved == ["d"]
+    assert posted == NoteRef(note_id=201)
+    assert gitlab.notes == [f"Answer\n\n{LINK}\n\n{reply_marker(5)}"]
+    assert gitlab.posted == [] and gitlab.resolved == []
 
 
-async def test_a_reply_in_a_thread_leaves_it_open() -> None:
+async def test_a_comment_in_a_persons_thread_is_answered_outside_it() -> None:
     gitlab = Replies(discussion("d", note(4, "Odd?"), note(5, "/ai-review ask x")))
     await post_reply(gitlab, MR, "d", 5, "Answer")  # type: ignore[arg-type]
-    assert len(gitlab.posted) == 1 and gitlab.resolved == []
+    assert len(gitlab.notes) == 1 and gitlab.posted == [] and gitlab.resolved == []
+
+
+async def test_a_comment_in_the_reviewers_own_thread_is_answered_there() -> None:
+    finding = note(4, "SQL injection\n\n<!-- ai-review:finding F-0000aaaa -->", by=BOT)
+    gitlab = Replies(discussion("d", finding, note(5, "/ai-review ask x")))
+    posted = await post_reply(gitlab, MR, "d", 5, "Answer")  # type: ignore[arg-type]
+    assert posted == NoteRef(note_id=101, discussion_id="d")
+    assert gitlab.posted == [("d", f"Answer\n\n{reply_marker(5)}")] and gitlab.notes == []
 
 
 async def test_a_comment_is_replied_to_once() -> None:
     earlier = note(6, f"Answer\n\n{reply_marker(5)}", by=BOT)
     gitlab = Replies(discussion("d", note(5, "/ai-review ask x"), earlier))
     assert await post_reply(gitlab, MR, "d", 5, "Again") == NoteRef(note_id=6, discussion_id="d")  # type: ignore[arg-type]
-    assert gitlab.posted == []
+    assert gitlab.posted == [] and gitlab.notes == []
+
+
+async def test_a_comment_answered_in_a_note_of_its_own_is_replied_to_once() -> None:
+    answer = note(6, f"Answer\n\n{reply_marker(5)}", by=BOT)
+    gitlab = Replies(
+        discussion("d", note(5, "/ai-review ask x"), individual=True),
+        discussion("a", answer, individual=True),
+    )
+    assert await post_reply(gitlab, MR, "d", 5, "Again") == NoteRef(note_id=6, discussion_id="a")  # type: ignore[arg-type]
+    assert gitlab.posted == [] and gitlab.notes == []
 
 
 async def test_no_reply_when_the_discussion_is_gone() -> None:
     gitlab = Replies()
     assert await post_reply(gitlab, MR, "d", 5, "Answer") is None  # type: ignore[arg-type]
-    assert gitlab.posted == []
-
-
-async def test_a_thread_that_cannot_be_resolved_does_not_fail_the_reply(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    gitlab = Replies(discussion("d", note(5, "/ai-review ask x"), individual=True), resolve_fails=True)
-    assert await post_reply(gitlab, MR, "d", 5, "Answer") is not None  # type: ignore[arg-type]
-    assert "stays open" in caplog.text
+    assert gitlab.posted == [] and gitlab.notes == []

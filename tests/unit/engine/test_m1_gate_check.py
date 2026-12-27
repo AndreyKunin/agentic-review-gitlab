@@ -37,7 +37,14 @@ from tests.support import git_commits
 from tests.support.fakes import FakeClock
 from tests.support.gitlab_world import TOKENS, World, client_for
 from tests.unit.config.helpers import complete_defaults
-from tests.unit.engine.test_engine_with_emu import FIX_SCENARIO, REPEAT_SCENARIO, SCENARIO, rule, tool
+from tests.unit.engine.test_engine_with_emu import (
+    FIX_SCENARIO,
+    REPEAT_SCENARIO,
+    SCENARIO,
+    SCENARIO_AGAIN,
+    rule,
+    tool,
+)
 from tests.unit.llm.test_adapters_with_emu import _adapter
 
 
@@ -97,6 +104,27 @@ async def note_body(gitlab: GitLabClient, world: World) -> str:
     note = await gitlab.find_summary_note(world.ref)
     assert note is not None
     return note.body
+
+
+async def test_scenario_again_scripts_a_first_review_and_every_one_after_it(
+    world: World,
+    http: httpx.AsyncClient,
+    llm: Emulator,
+    llm_http: httpx.AsyncClient,
+    served: str,
+    tmp_path: Path,
+) -> None:
+    # the integration tests that review one MR twice load one script for both (plan T12, 2026-12-24)
+    llm.state.load_scenario(Scenario.model_validate(SCENARIO_AGAIN))
+    gitlab = client_for(http)
+    first = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (first.decision, first.outcome) == (GateDecision.FULL_REVIEW, GateOutcome.BLOCK)
+    found = {t.finding_id for t in await gitlab.list_bot_threads(world.ref)}
+    assert len(found) == 2  # the critical SQL and the high query-string finding
+    again = await gate_check(world, http, llm_http, served, tmp_path)
+    assert (again.decision, again.outcome) == (GateDecision.RE_REVIEW, GateOutcome.BLOCK)
+    assert {t.finding_id for t in await gitlab.list_bot_threads(world.ref)} == found  # nothing new
+    assert "**Verdict:** ❌ 1 blocking issue" in await note_body(gitlab, world)
 
 
 async def test_the_life_of_an_mr(

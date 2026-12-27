@@ -224,7 +224,7 @@ async def review(mr: Mr, present: set[int], **options: Any) -> Any:
         gitlab=mr.gitlab, store=mr.store, mr=mr.snapshot,
         result=result.model_copy(update={"replies": judged}),
         rules=options.get("rules", RULES), gate=GateState.BLOCKED, gate_sha=mr.snapshot.head_sha,
-        extras=options.get("extras", SummaryExtras()),
+        extras=options.get("extras", SummaryExtras()), attribution=options.get("attribution"),
     )  # fmt: skip
 
 
@@ -632,7 +632,7 @@ def test_reply_bodies_make_the_reviewers_reason_safe() -> None:
 async def test_the_summary_leaves_out_placeholder_secrets_and_says_how_to_dispute(mr: Mr) -> None:
     result = _result(mr.snapshot, [POOL[0]], [])
     secrets = (
-        SecretLocation(rule="AWS access token", file="app/keys.py", line=1, commit=None, placeholder="p1"),
+        SecretLocation(rule="AWS access token", file="app/keys.py", line=1, commit=None),
         SecretLocation(rule="GitLab token", file="app/keys.py", line=2, commit=None),
     )
     result = result.model_copy(update={"prepared": result.prepared.model_copy(update={"secrets": secrets})})

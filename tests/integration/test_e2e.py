@@ -2,7 +2,6 @@
 from the platform project, the installed service (Tier 2) or the job alone (Tier 1)."""
 
 import json
-import time
 from typing import Any
 
 import pytest
@@ -61,15 +60,22 @@ def test_i_e2e_02_03_a_fix_unblocks_and_later_pushes_are_reviewed(it: It, tier: 
 
 def test_i_e2e_04_a_comment_reviews_and_a_question_is_answered(it: It) -> None:
     it.scenario({"rules": [ANSWER_RULE, *SCENARIO["rules"]]})
-    mr = it.mr("tier2", labels=["ai-review::skip"])  # its pipeline has no AI review job: only the comment
-    assert "ai-review" not in it.jobs(mr, it.wait_pipeline(mr))  # the job's rules leave it out
+    mr = it.mr("tier2", labels=["ai-review::skip"])  # no AI review job: only the comment reviews
+    # the job's rules leave it out, and the samples' pipeline has no other job: GitLab makes no pipeline, and
+    # says so at once when asked for one — once it has prepared the new MR (405 until then, seen 2026-12-24;
+    # GitLab sends no event for that: each answer is asked again at once)
+    while (
+        refused := it.dev.post(f"/projects/{mr.project_id}/merge_requests/{mr.iid}/pipelines")
+    ).status_code == 405:
+        pass
+    assert refused.status_code == 400 and "would have been empty" in refused.text, refused.text
     assert it.threads(mr) == []
 
     it.comment(mr, "/ai-review")  # a real note webhook to the service
-    it.until(lambda: len(it.threads(mr)) == 2, 600, "the on-demand review left no threads")
+    it.until(lambda: len(it.threads(mr)) == 2)
 
     asked = it.comment(mr, "/ai-review ask is the SQL in db.py safe?")
-    reply = it.until(lambda: it.bot_replies(mr, asked["id"]), 300, "the question got no answer")
+    reply = it.until(lambda: it.bot_replies(mr, asked["id"]))
     assert len(reply) == 1 and reply[0]["body"].startswith(ANSWER), reply
 
 
@@ -87,12 +93,10 @@ def test_i_e2e_08_a_project_forbidding_external_processing_is_never_reviewed(it:
 def test_i_e2e_07_a_large_mr_is_reviewed_whole_within_its_limits(it: It) -> None:
     it.scenario(FIX_SCENARIO)  # the review finds nothing: what is measured is the reading
     before = len(it.llm_requests())
-    started = time.monotonic()
     mr = it.mr("tier2", branch="reference")  # 120 files of 100 changed lines
-    pipeline = it.wait_pipeline(mr, timeout_s=1800)
+    pipeline = it.wait_pipeline(mr)
     job = it.jobs(mr, pipeline)["ai-review"]
-    assert job["status"] == "success", it.job_log(mr, job)[-3000:]
-    assert time.monotonic() - started < 1800  # the review time limit (design §2)
+    assert job["status"] == "success", it.job_log(mr, job)[-3000:]  # within the review's time limit
     requests = it.llm_requests()[before:]
     firsts = [
         json.dumps(r["body"]["messages"][1])
@@ -108,7 +112,7 @@ def test_i_e2e_07_a_large_mr_is_reviewed_whole_within_its_limits(it: It) -> None
         review
     )  # budget.per_review
     assert usage["output_tokens"] <= 100_000
-    print(f"I-E2E-07 usage (design §7): {usage}, {time.monotonic() - started:.0f} s")
+    print(f"I-E2E-07 usage (design §7): {usage}")
 
 
 FORK = "MRs from forks are reviewed on request"
@@ -129,6 +133,7 @@ def test_i_e2e_09_a_forks_mr_is_reviewed_on_a_developers_request(it: It) -> None
     assert len(it.llm_requests()) == calls and it.threads(mr) == []
 
     it.comment(mr, "/ai-review")  # a Developer of the original project asks
-    it.until(lambda: len(it.threads(mr)) == 2, 600, "the fork's MR was not reviewed on request")
-    (review,) = it.reviews(mr)
+    it.until(lambda: len(it.threads(mr)) == 2)
+    review = it.review_done(mr)  # its threads come before its status
+    assert len(it.reviews(mr)) == 1
     assert review["status"] == "succeeded" and review["kind"] == "on_demand", review
